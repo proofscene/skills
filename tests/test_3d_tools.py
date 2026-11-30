@@ -7,6 +7,7 @@ import zipfile
 
 import pytest
 
+import media_samples as media
 from conftest import load
 from mock_api import png_bytes
 
@@ -356,12 +357,37 @@ def mvhd_box(seconds, timescale=1000, version=0):
     return box(b"mvhd", payload)
 
 
+def full_box(kind, payload):
+    return box(kind, b"\0\0\0\0" + payload)
+
+
+def sample_table(w, h, codec, chunk_offset, sample_size):
+    """stbl: one sample description (a VisualSampleEntry, ISO/IEC 14496-12 12.1.3), one sample in one chunk."""
+    entry = box(codec, b"\0" * 6 + struct.pack(">H", 1) + b"\0" * 16 + struct.pack(">HH", w, h) +
+                struct.pack(">II", 0x00480000, 0x00480000) + b"\0" * 4 + struct.pack(">H", 1) + b"\0" * 32 +
+                struct.pack(">Hh", 0x18, -1))
+    return box(b"stbl", full_box(b"stsd", struct.pack(">I", 1) + entry) +
+               full_box(b"stts", struct.pack(">III", 1, 1, 1000)) + full_box(b"stsc", struct.pack(">IIII", 1, 1, 1, 1)) +
+               full_box(b"stsz", struct.pack(">II", sample_size, 1)) + full_box(b"stco", struct.pack(">II", 1, chunk_offset)))
+
+
+def track(w, h, version, track_id, handler, chunk_offset, sample_size):
+    hdlr = full_box(b"hdlr", b"\0" * 4 + handler + b"\0" * 12 + b"\0")
+    minf = box(b"minf", sample_table(w or 16, h or 16, b"avc1" if handler == b"vide" else b"mp4a", chunk_offset,
+                                     sample_size))
+    return box(b"trak", tkhd_box(w, h, version, track_id=track_id) +
+               box(b"mdia", box(b"mdhd", b"\0" * 24) + hdlr + minf))
+
+
 def mp4_bytes(w, h, seconds, timescale=1000, version=0):
-    """An MP4 header in the real box layout: an audio track first (no size), then the video track."""
-    audio = box(b"trak", tkhd_box(0, 0, version, track_id=2) + box(b"mdia", box(b"mdhd", b"\0" * 24)))
-    video = box(b"trak", tkhd_box(w, h, version, track_id=1) + box(b"mdia", box(b"mdhd", b"\0" * 24)))
+    """An MP4 in the real box layout: the media data first, then the moov with an audio track (no size) and the video
+    track, each with a sample table whose one sample sits in the mdat."""
+    ftyp = box(b"ftyp", b"isom\0\0\x02\0isomiso2mp41")
+    offset = len(ftyp) + 8
+    audio = track(0, 0, version, 2, b"soun", offset, 32)
+    video = track(w, h, version, 1, b"vide", offset + 32, 32)
     moov = box(b"moov", mvhd_box(seconds, timescale, version) + audio + video)
-    return box(b"ftyp", b"isom\0\0\x02\0isomiso2mp41") + box(b"mdat", b"\0" * 64) + moov
+    return ftyp + box(b"mdat", b"\0" * 64) + moov
 
 
 @pytest.mark.parametrize("version", [0, 1])
@@ -409,7 +435,8 @@ def test_video_cli(run, tmp_path):
 
 
 def test_gif_email_budget(run, tmp_path):
-    gif = b"GIF89a" + struct.pack("<HH", 640, 640) + b"\0" * 60000
+    gif = media.gif_bytes(640, 640)  # a whole 640 x 640 GIF, over the 50 KB email budget
+    assert len(gif) > 60000
     (tmp_path / "spin.gif").write_bytes(gif)
     r = run("embed_snippet", "spin.gif", "--use", "email", "--alt", "Acme logo")
     assert r.code == 0
@@ -440,8 +467,8 @@ def usdz_file(path, name="logo.usdc"):
 
 
 def test_glb_and_usdz_model_viewer_pinned(run, tmp_path):
-    (tmp_path / "logo.glb").write_bytes(glb_bytes())
-    usdz_file(tmp_path / "logo.usdz")
+    (tmp_path / "logo.glb").write_bytes(media.GLB)
+    (tmp_path / "logo.usdz").write_bytes(media.USDZ)
     r = run("embed_snippet", "logo.glb", "--usdz", "logo.usdz")
     assert r.code == 0, r.err
     html = r.json["html"]
@@ -450,8 +477,10 @@ def test_glb_and_usdz_model_viewer_pinned(run, tmp_path):
 
 
 def test_usdz_alone_with_usda_entry(run, tmp_path):
-    usdz_file(tmp_path / "l.usdz", "scene.usda")
+    (tmp_path / "l.usdz").write_bytes(media.USDZ)  # three.js's USDZExporter: model.usda first
     assert run("embed_snippet", "l.usdz").code == 0
+    usdz_file(tmp_path / "fake.usdz", "scene.usda")  # an 8-byte scene that is not USD
+    assert run("embed_snippet", "fake.usdz").code == 2
 
 
 def test_bad_model_and_unknown_type(run, tmp_path):
@@ -488,12 +517,13 @@ def test_usdz_must_be_a_zip_with_a_usd_entry(run, tmp_path):
     assert run("embed_snippet", "a.usdz").code == 2
     usdz_file(tmp_path / "b.usdz", "readme.txt")
     assert run("embed_snippet", "b.usdz").code == 2
-    (tmp_path / "ok.glb").write_bytes(glb_bytes())
+    (tmp_path / "ok.glb").write_bytes(media.GLB)
+    assert run("embed_snippet", "ok.glb").code == 0
     assert run("embed_snippet", "ok.glb", "--usdz", "b.usdz").code == 2
 
 
 def test_missing_usdz_companion_exit_2(run, tmp_path):
-    (tmp_path / "ok.glb").write_bytes(glb_bytes())
+    (tmp_path / "ok.glb").write_bytes(media.GLB)
     r = run("embed_snippet", "ok.glb", "--usdz", "missing.usdz")
     assert r.code == 2 and "missing.usdz" in r.err and "does not exist" in r.err and r.out == ""
 
@@ -526,9 +556,13 @@ def test_corrupt_mov_and_webm_exit_2(run, tmp_path):
     assert run("embed_snippet", "bad.mov").code == 2
     (tmp_path / "bad.webm").write_bytes(b"x" * 100)
     assert run("embed_snippet", "bad.webm").code == 2
-    # an EBML header with its webm doctype, then the Segment (unknown size) that holds the video
-    (tmp_path / "ok.webm").write_bytes(b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm" + b"\x18\x53\x80\x67\x01" + b"\xff" * 7)
+    # an EBML header with its webm doctype and an empty Segment: no tracks, no frames
+    (tmp_path / "empty.webm").write_bytes(b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm" + b"\x18\x53\x80\x67\x01" + b"\xff" * 7)
+    assert run("embed_snippet", "empty.webm").code == 2
+    (tmp_path / "ok.webm").write_bytes(media.WEBM)
     assert run("embed_snippet", "ok.webm").code == 0
+    (tmp_path / "ok.mov").write_bytes(media.MOV)
+    assert run("embed_snippet", "ok.mov").code == 0
 
 
 def test_snippet_escapes_paths(run, tmp_path):

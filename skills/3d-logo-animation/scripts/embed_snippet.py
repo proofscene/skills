@@ -7,17 +7,24 @@
   PNG               an <img> with its real size
   GLB / USDZ        a <model-viewer> element on a pinned version, with AR on Android (GLB) and iPhone (USDZ)
 
+Each file is checked whole first, so a cut-off or empty export never gets embed code: a video needs a video track
+with a sample description and frames in its media data (a WebM: Tracks and a Cluster with a block), a GIF an image and
+its trailer, a PNG every chunk to its end chunk and image data that inflates to its size, a GLB a glTF 2.0 asset with
+a mesh, a USDZ an uncompressed, 64-byte-aligned ZIP whose first file is a USD scene.
+
 Python 3.9+ standard library only. Reads local files only; ffprobe is optional.
 """
 import argparse
 import html
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import zipfile
+import zlib
 
 VERSION = "1.0.0"
 MODEL_VIEWER = "https://cdn.jsdelivr.net/npm/@google/model-viewer@4.4.0/dist/model-viewer.min.js"
@@ -27,9 +34,10 @@ EMAIL_BUDGET_BYTES = 50 * 1024
 EPILOG = """exit codes:
   0  the snippet was printed
   1  unexpected error
-  2  the file is missing, damaged (an MP4 or MOV whose boxes do not add up, a GLB whose header or JSON chunk is wrong,
-     a USDZ that is not a ZIP with a .usd/.usda/.usdc scene), or its type is not one of MP4, WebM, MOV, GIF, PNG, GLB
-     or USDZ; also a --usdz file that does not exist or is not a USDZ
+  2  the file is missing, cut off, empty or damaged (a video without a video track and its frames, a GIF or PNG
+     without its image data or end, a GLB without a glTF 2.0 asset and a mesh, a USDZ that is not an uncompressed,
+     aligned ZIP with a USD scene first), or its type is not one of MP4, WebM, MOV, GIF, PNG, GLB or USDZ; also a
+     --usdz file that does not exist or is not a USDZ
 
 examples:
   python3 embed_snippet.py public/media/logo-1920x1080.mp4 --poster /media/logo-poster.png
@@ -125,28 +133,144 @@ def ffprobe_info(path):
     return out or None
 
 
-def gif_png_size(path):
-    """(width, height) of a GIF or PNG, read from its header; ValueError when the header is cut short or the size is 0
-    (a PNG must open with its IHDR chunk)."""
+MAX_IMAGE_BYTES = 128 * 1024 * 1024
+MAX_PNG_ROW_BYTES = 512 * 1024 * 1024
+_PNG_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+_PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+_ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+
+
+def _read_image(path):
     with open(path, "rb") as fh:
-        head = fh.read(32)
-    if head[:6] in (b"GIF87a", b"GIF89a"):
-        if len(head) < 10:
-            raise ValueError("the GIF is cut short")
-        size = struct.unpack("<HH", head[6:10])
-    elif head[:8] == b"\x89PNG\r\n\x1a\n":
-        if len(head) < 24 or head[12:16] != b"IHDR":
-            raise ValueError("the PNG is cut short or has no IHDR header")
-        size = int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
-    else:
-        return None
-    if not (size[0] and size[1]):
+        data = fh.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError("the image is larger than %d MB" % (MAX_IMAGE_BYTES >> 20))
+    return data
+
+
+def gif_size(data):
+    """A whole GIF: header, screen descriptor and color table, then extensions and images (each with its LZW data)
+    up to the trailer, with at least one image. Returns (width, height)."""
+    if len(data) < 13:
+        raise ValueError("the GIF is cut short")
+    w, h, flags = struct.unpack("<HHB", data[6:11])
+    pos, images = 13 + (3 << ((flags & 7) + 1) if flags & 0x80 else 0), 0
+
+    def blocks(p):
+        while True:
+            if p >= len(data):
+                raise ValueError("the GIF is cut short (no trailer)")
+            n = data[p]
+            p += 1
+            if not n:
+                return p
+            p += n
+
+    while True:
+        if pos >= len(data):
+            raise ValueError("the GIF is cut short (no trailer)")
+        kind = data[pos]
+        if kind == 0x3B:
+            break
+        if kind == 0x21:
+            pos = blocks(pos + 2)
+        elif kind == 0x2C:
+            if pos + 11 > len(data):
+                raise ValueError("the GIF is cut short")
+            iw, ih, iflags = struct.unpack("<HHB", data[pos + 5:pos + 10])
+            pos += 10 + (3 << ((iflags & 7) + 1) if iflags & 0x80 else 0)
+            if pos >= len(data) or not 2 <= data[pos] <= 8 or not (iw and ih):
+                raise ValueError("the GIF has a damaged image")
+            start = pos + 1
+            pos = blocks(start)
+            if pos - start < 2:
+                raise ValueError("the GIF has an image without data")
+            images += 1
+        else:
+            raise ValueError("the GIF is damaged (an unknown block)")
+    if not images:
+        raise ValueError("the GIF holds no image")
+    if not (w and h):
         raise ValueError("the image's size is 0")
-    return size
+    return w, h
+
+
+def png_size(data):
+    """A whole PNG: the header chunk first and valid, every chunk's length, name and checksum, a palette where needed,
+    the image data in one run that inflates to exactly the rows the header promises, and the end chunk."""
+    pos, ihdr, idat, plte, closed = 8, None, [], False, False
+    while True:
+        if pos + 12 > len(data):
+            raise ValueError("the PNG is cut short (no end chunk)")
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        if length > 0x7FFFFFFF or pos + 12 + length > len(data):
+            raise ValueError("the PNG is cut short")
+        body = data[pos + 8:pos + 8 + length]
+        if zlib.crc32(kind + body) & 0xFFFFFFFF != struct.unpack(">I", data[pos + 8 + length:pos + 12 + length])[0]:
+            raise ValueError("a PNG chunk is damaged (its checksum is wrong)")
+        if not kind.isalpha() or (ihdr is None) != (kind == b"IHDR"):
+            raise ValueError("the PNG is damaged (it must start with one IHDR header chunk)")
+        if kind == b"IHDR":
+            if length != 13:
+                raise ValueError("the PNG header chunk is not valid")
+            ihdr = body
+        elif kind == b"PLTE":
+            plte = True
+        elif kind == b"IDAT":
+            if closed:
+                raise ValueError("the PNG image data is split by other chunks")
+            idat.append(body)
+        elif kind == b"IEND":
+            break
+        elif not kind[0] & 0x20:
+            raise ValueError("the PNG has a critical chunk no decoder knows")
+        closed = closed or bool(idat) and kind != b"IDAT"
+        pos += 12 + length
+    width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", ihdr)
+    if not (width and height):
+        raise ValueError("the image's size is 0")
+    if (depth not in _PNG_DEPTHS.get(color, ()) or compression or filtering or interlace > 1
+            or (color == 3 and not plte)):
+        raise ValueError("the PNG header is not valid")
+    if not idat:
+        raise ValueError("the PNG has no image data")
+    bits, total = _PNG_CHANNELS[color] * depth, 0
+    for x0, y0, dx, dy in (_ADAM7 if interlace else ((0, 0, 1, 1),)):
+        pw, ph = (width - x0 + dx - 1) // dx, (height - y0 + dy - 1) // dy
+        if pw and ph:
+            total += ph * ((pw * bits + 7) // 8 + 1)
+    if total > MAX_PNG_ROW_BYTES:
+        raise ValueError("the PNG is too large to check")
+    d, got, pending = zlib.decompressobj(), 0, b"".join(idat)
+    try:
+        while True:
+            piece = d.decompress(pending, 1 << 20)
+            pending = d.unconsumed_tail
+            got += len(piece)
+            if got > total or (not piece and (not pending or d.eof)):
+                break
+    except zlib.error:
+        raise ValueError("the PNG image data is damaged")
+    if got != total or not d.eof or d.unused_data:
+        raise ValueError("the PNG image data is damaged (it does not inflate to the size its header gives)")
+    return width, height
+
+
+def gif_png_size(path):
+    """(width, height) of a whole GIF or PNG, None for another type; ValueError when the file is damaged or cut
+    short anywhere, not only in its header."""
+    with open(path, "rb") as fh:
+        head = fh.read(8)
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return gif_size(_read_image(path))
+    if head == b"\x89PNG\r\n\x1a\n":
+        return png_size(_read_image(path))
+    return None
 
 
 MAX_JSON_CHUNK = 64 * 1024 * 1024
 MAX_MOOV_BYTES = 64 * 1024 * 1024
+MAX_TOP_BOXES = 200000
 MOV_FIRST_BOXES = (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot")
 
 
@@ -176,20 +300,71 @@ def _boxes(read_at, start, end, label):
         pos += size
 
 
+def _child(data, start, end, kind):
+    """(body_start, end) of the first child box of that kind inside data[start:end], else None."""
+    for k, body, stop in _boxes(lambda p, n: data[p:p + n], start, end, "the video's %s box" % kind.decode()):
+        if k == kind:
+            return body, stop
+    return None
+
+
+def _video_track(moov, body, end):
+    """The track facts of the first video track in a moov: its sample description count, sample count and the
+    offsets of its first chunk; None when the moov holds no video track."""
+    for kind, tbody, tend in _boxes(lambda p, n: moov[p:p + n], body, end, "the video's moov box"):
+        if kind != b"trak":
+            continue
+        mdia = _child(moov, tbody, tend, b"mdia")
+        hdlr = mdia and _child(moov, mdia[0], mdia[1], b"hdlr")
+        if not hdlr or moov[hdlr[0] + 8:hdlr[0] + 12] != b"vide":
+            continue
+        minf = _child(moov, mdia[0], mdia[1], b"minf")
+        stbl = minf and _child(moov, minf[0], minf[1], b"stbl")
+        if not stbl:
+            raise ValueError("the video track has no sample table")
+        facts = {}
+        for k, b, e in _boxes(lambda p, n: moov[p:p + n], stbl[0], stbl[1], "the video's sample table"):
+            if k == b"stsd" and e - b >= 16:
+                count, entry = struct.unpack(">I", moov[b + 4:b + 8])[0], struct.unpack(">I", moov[b + 8:b + 12])[0]
+                facts["descriptions"] = count if 16 <= entry <= e - b - 8 else 0
+            elif k in (b"stsz", b"stz2") and e - b >= 12:
+                facts["samples"] = struct.unpack(">I", moov[b + 8:b + 12])[0]
+            elif k in (b"stco", b"co64") and e - b >= 8:
+                n = struct.unpack(">I", moov[b + 4:b + 8])[0]
+                width = 4 if k == b"stco" else 8
+                if b + 8 + n * width > e:
+                    raise ValueError("the video's chunk offset table is cut short")
+                facts["chunks"] = [int.from_bytes(moov[b + 8 + i * width:b + 8 + (i + 1) * width], "big")
+                                   for i in range(min(n, 1000))]
+        return facts
+    return None
+
+
 def mp4_ok(path):
-    """The MP4/MOV box structure holds together: sizes add up to the file, an ftyp comes first, and a moov holding an
-    mvhd and a trak is present."""
+    """The MP4/MOV holds a playable video track: box sizes add up to the file, an ftyp comes first (or a QuickTime
+    atom in a MOV), and the moov holds an mvhd and a video track whose sample table has a sample description and
+    samples whose data sit in an mdat (or, in a fragmented file, movie fragments with samples and data)."""
     total = os.path.getsize(path)
     with open(path, "rb") as fh:
         def read_at(pos, n):
             fh.seek(pos)
             return fh.read(n)
-        first, moov = None, None
-        for kind, body, end in _boxes(read_at, 0, total, "the video"):
+        first, moov, mdats, fragments = None, None, [], 0
+        for i, (kind, body, end) in enumerate(_boxes(read_at, 0, total, "the video")):
+            if i > MAX_TOP_BOXES:
+                raise ValueError("the video has implausibly many boxes")
             if first is None:
                 first = kind
             if kind == b"moov" and moov is None:
                 moov = (body, end)
+            elif kind == b"mdat" and end > body:
+                mdats.append((body, end))
+            elif kind == b"moof" and end - body <= 1 << 20:
+                frag = read_at(body, end - body)
+                traf = _child(frag, 0, len(frag), b"traf")
+                trun = traf and _child(frag, traf[0], traf[1], b"trun")
+                if trun and trun[1] - trun[0] >= 8 and struct.unpack(">I", frag[trun[0] + 4:trun[0] + 8])[0]:
+                    fragments += 1
         if first is None:
             raise ValueError("the video file is empty")
         allowed = (b"ftyp",) if not path.lower().endswith(".mov") else MOV_FIRST_BOXES
@@ -199,10 +374,49 @@ def mp4_ok(path):
             raise ValueError("the video has no moov box (the file is cut off or not an MP4/MOV)")
         if moov[1] - moov[0] > MAX_MOOV_BYTES:
             raise ValueError("the video's moov box is implausibly large")
-        kinds = {k for k, _, _ in _boxes(read_at, moov[0], moov[1], "the video's moov box")}
-        for need in (b"mvhd", b"trak"):
-            if need not in kinds:
-                raise ValueError("the video's moov box has no %s box" % need.decode())
+        data = read_at(moov[0], moov[1] - moov[0])
+    kinds = {k for k, _, _ in _boxes(lambda p, n: data[p:p + n], 0, len(data), "the video's moov box")}
+    for need in (b"mvhd", b"trak"):
+        if need not in kinds:
+            raise ValueError("the video's moov box has no %s box" % need.decode())
+    track = _video_track(data, 0, len(data))
+    if track is None:
+        raise ValueError("the video has no video track")
+    if not track.get("descriptions"):
+        raise ValueError("the video track has no sample description (no codec)")
+    if not mdats:
+        raise ValueError("the video has no media data (no mdat box with content)")
+    if b"mvex" in kinds and fragments:
+        return
+    if not track.get("samples") or not track.get("chunks"):
+        raise ValueError("the video track has no samples")
+    if not all(any(b <= off < e for b, e in mdats) for off in track["chunks"]):
+        raise ValueError("the video track's samples point outside its media data")
+
+
+def _ebml_id(read_at, pos):
+    """(element id with its marker bits, length) at pos, or ValueError."""
+    first = read_at(pos, 1)
+    if not first or not first[0] or first[0] < 0x10:
+        raise ValueError("not a WebM file (a damaged element id)")
+    n = 8 - first[0].bit_length() + 1
+    raw = read_at(pos, n)
+    if len(raw) < n:
+        raise ValueError("not a WebM file (cut short)")
+    return int.from_bytes(raw, "big"), n
+
+
+def _ebml_size(read_at, pos):
+    """(size or None when unknown, length) of the size field at pos."""
+    first = read_at(pos, 1)
+    if not first or not first[0]:
+        raise ValueError("not a WebM file (a damaged element size)")
+    n = 8 - first[0].bit_length() + 1
+    raw = read_at(pos, n)
+    if len(raw) < n:
+        raise ValueError("not a WebM file (cut short)")
+    value = int.from_bytes(raw, "big") & ((1 << (7 * n)) - 1)
+    return (None if value == (1 << (7 * n)) - 1 else value), n
 
 
 def _vint(data, pos):
@@ -219,23 +433,89 @@ def _vint(data, pos):
     return value, length
 
 
+EBML_SEGMENT, EBML_TRACKS, EBML_TRACK_ENTRY, EBML_TRACK_TYPE = 0x18538067, 0x1654AE6B, 0xAE, 0x83
+EBML_CLUSTER, EBML_SIMPLE_BLOCK, EBML_BLOCK_GROUP = 0x1F43B675, 0xA3, 0xA0
+EBML_TOP = {0x114D9B74, 0x1549A966, EBML_TRACKS, EBML_CLUSTER, 0x1C53BB6B, 0x1941A469, 0x1043A770, 0x1254C367}
+MAX_EBML_ELEMENTS = 100000
+
+
+def _ebml_children(read_at, start, end, stop_ids=()):
+    """Yield (id, body start, body end or None when the size is unknown) of the elements from start to end (None: the
+    end of the file); an element of unknown size runs to the next element whose id is in stop_ids."""
+    pos, count = start, 0
+    while end is None or pos < end:
+        if not read_at(pos, 1):
+            return
+        count += 1
+        if count > MAX_EBML_ELEMENTS:
+            raise ValueError("the WebM has implausibly many elements")
+        ident, n = _ebml_id(read_at, pos)
+        if ident in stop_ids:
+            return
+        size, m = _ebml_size(read_at, pos + n)
+        body = pos + n + m
+        if size is not None and end is not None and body + size > end:
+            raise ValueError("the WebM is cut short (an element runs past its end)")
+        yield ident, body, (body + size if size is not None else None)
+        if size is None:
+            return
+        pos = body + size
+
+
 def webm_ok(path):
-    """An EBML header with a webm (or matroska) doctype, followed by its Segment."""
+    """An EBML header with a webm (or matroska) doctype, then the Segment, holding Tracks with a video track and a
+    Cluster with at least one block of frames (sizes may be unknown, as in a live recording)."""
+    total = os.path.getsize(path)
     with open(path, "rb") as fh:
-        head = fh.read(4096)
-    if head[:4] != b"\x1a\x45\xdf\xa3":
-        raise ValueError("not a WebM file (no EBML header)")
-    size, n = _vint(head, 4)
-    body = head[4 + n:4 + n + size]
-    if len(body) < size or b"\x42\x82" not in body or (b"webm" not in body and b"matroska" not in body):
-        raise ValueError("not a WebM file (no EBML header with a webm doctype)")
-    if head[4 + n + size:4 + n + size + 4] != b"\x18\x53\x80\x67":
-        raise ValueError("not a WebM file (no Segment after the header)")
+        def read_at(pos, n):
+            if pos >= total:
+                return b""
+            fh.seek(pos)
+            return fh.read(n)
+        head = read_at(0, 4096)
+        if head[:4] != b"\x1a\x45\xdf\xa3":
+            raise ValueError("not a WebM file (no EBML header)")
+        size, n = _vint(head, 4)
+        body = head[4 + n:4 + n + size]
+        if len(body) < size or b"\x42\x82" not in body or (b"webm" not in body and b"matroska" not in body):
+            raise ValueError("not a WebM file (no EBML header with a webm doctype)")
+        seg_at = 4 + n + size
+        if _ebml_id(read_at, seg_at)[0] != EBML_SEGMENT:
+            raise ValueError("not a WebM file (no Segment after the header)")
+        seg_size, m = _ebml_size(read_at, seg_at + 4)
+        seg_body = seg_at + 4 + m
+        seg_end = seg_body + seg_size if seg_size is not None else None
+        if seg_end is not None and seg_end > total:
+            raise ValueError("the WebM is cut short (its Segment runs past the end of the file)")
+        video, block = False, False
+        # a Segment or Cluster of unknown size (a live recording) still ends at the end of the file
+        for ident, b, e in _ebml_children(read_at, seg_body, seg_end if seg_end is not None else total, ()):
+            if ident == EBML_TRACKS and e is not None:
+                for tid, tb, te in _ebml_children(read_at, b, e):
+                    if tid == EBML_TRACK_ENTRY and te is not None:
+                        for fid, fb, fe in _ebml_children(read_at, tb, te):
+                            if fid == EBML_TRACK_TYPE and fe is not None and read_at(fb, fe - fb) == b"\x01":
+                                video = True
+            elif ident == EBML_CLUSTER:
+                for cid, cb, ce in _ebml_children(read_at, b, e if e is not None else total, EBML_TOP):
+                    if cid in (EBML_SIMPLE_BLOCK, EBML_BLOCK_GROUP) and ce is not None and ce > cb:
+                        block = True
+                        break
+                if e is None:
+                    break  # a cluster of unknown size: what follows is read only to here
+            if video and block:
+                return
+        if video and block:
+            return
+        if not video:
+            raise ValueError("the WebM has no video track")
+        raise ValueError("the WebM holds no frames (no Cluster with a block)")
 
 
 def glb_ok(path):
-    """A binary glTF 2.0: magic, version 2, a declared length equal to the file length, a JSON chunk first that parses,
-    and chunks that fill the file exactly."""
+    """A binary glTF 2.0: magic, version 2, a declared length equal to the file length, a JSON chunk first that parses
+    into a glTF document (an asset object with a 2.x version, at least one mesh with a primitive), a binary chunk at
+    least as long as the buffer it holds, and chunks that fill the file exactly."""
     total = os.path.getsize(path)
     with open(path, "rb") as fh:
         head = fh.read(12)
@@ -246,7 +526,7 @@ def glb_ok(path):
             raise ValueError("the GLB is version %d; glTF 2.0 is needed" % version)
         if length != total:
             raise ValueError("the GLB declares %d bytes but the file holds %d; it is cut off or damaged" % (length, total))
-        pos, first = 12, True
+        pos, doc, binary = 12, None, None
         while pos < total:
             fh.seek(pos)
             ch = fh.read(8)
@@ -255,7 +535,7 @@ def glb_ok(path):
             clen, ctype = struct.unpack("<I4s", ch)
             if pos + 8 + clen > total or clen % 4:
                 raise ValueError("a GLB chunk has an impossible length (%d bytes)" % clen)
-            if first:
+            if doc is None:
                 if ctype != b"JSON":
                     raise ValueError("the first GLB chunk is not JSON")
                 if clen > MAX_JSON_CHUNK:
@@ -266,21 +546,71 @@ def glb_ok(path):
                     raise ValueError("the GLB's JSON chunk does not parse")
                 if not isinstance(doc, dict):
                     raise ValueError("the GLB's JSON chunk is not a glTF document")
-                first = False
+            elif ctype == b"BIN\0" and binary is None:
+                binary = clen
             pos += 8 + clen
-        if first:
+        if doc is None:
             raise ValueError("the GLB has no JSON chunk")
+    asset = doc.get("asset")
+    if not isinstance(asset, dict) or not isinstance(asset.get("version"), str):
+        raise ValueError("the GLB's glTF document has no asset object with a version")
+    if not re.fullmatch(r"2\.\d+", asset["version"]):
+        raise ValueError("the GLB's glTF document is version %s; 2.0 is needed" % asset["version"][:20])
+    meshes = doc.get("meshes")
+    if not isinstance(meshes, list) or not any(isinstance(m, dict) and isinstance(m.get("primitives"), list) and
+                                               m["primitives"] for m in meshes):
+        raise ValueError("the GLB holds no mesh to show")
+    buffers = doc.get("buffers") if isinstance(doc.get("buffers"), list) else []
+    first = buffers[0] if buffers and isinstance(buffers[0], dict) else None
+    if first is not None and "uri" not in first:
+        need = first.get("byteLength")
+        if not isinstance(need, int) or need < 0 or binary is None or binary < need:
+            raise ValueError("the GLB's binary chunk is missing or shorter than its buffer")
+
+
+USD_EXTS = (".usd", ".usda", ".usdc")
 
 
 def usdz_ok(path):
-    """A USDZ is a ZIP package with at least one .usd, .usda or .usdc file."""
+    """A USDZ package as the format defines it: a ZIP whose files are stored without compression or encryption, each
+    one's data starting on a 64-byte boundary, the first file a USD scene (.usd, .usda or .usdc) that reads as one: a
+    text layer that starts with #usda, or a binary crate (PXR-USDC) whose table of contents lies inside it."""
     try:
         with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-    except (zipfile.BadZipFile, OSError):
+            infos = z.infolist()
+            if not infos or len(infos) > 10000:
+                raise ValueError("%s is a ZIP file but holds no .usd, .usda or .usdc scene" % path)
+            with open(path, "rb") as fh:
+                for info in infos:
+                    if info.compress_type != zipfile.ZIP_STORED or info.flag_bits & 1:
+                        raise ValueError("%s: a USDZ stores its files uncompressed and unencrypted (%s is not)"
+                                         % (path, info.filename))
+                    fh.seek(info.header_offset)
+                    local = fh.read(30)
+                    if len(local) < 30 or local[:4] != b"PK\x03\x04":
+                        raise ValueError("%s is not a USDZ package (a damaged ZIP entry)" % path)
+                    start = info.header_offset + 30 + sum(struct.unpack("<HH", local[26:30]))
+                    if start % 64:
+                        raise ValueError("%s: a USDZ aligns each file's data to 64 bytes (%s is not)"
+                                         % (path, info.filename))
+            first = infos[0]
+            if not first.filename.lower().endswith(USD_EXTS):
+                if any(i.filename.lower().endswith(USD_EXTS) for i in infos):
+                    raise ValueError("%s: the first file of a USDZ must be its USD scene" % path)
+                raise ValueError("%s is a ZIP file but holds no .usd, .usda or .usdc scene" % path)
+            if first.file_size > MAX_JSON_CHUNK:
+                raise ValueError("%s: its USD scene is implausibly large" % path)
+            scene = z.read(first)  # the ZIP's checksum of the scene is checked as it is read
+    except (zipfile.BadZipFile, OSError, EOFError):
         raise ValueError("%s is not a USDZ package (not a ZIP file)" % path)
-    if not any(n.lower().endswith((".usd", ".usda", ".usdc")) for n in names):
-        raise ValueError("%s is a ZIP file but holds no .usd, .usda or .usdc scene" % path)
+    if scene.startswith(b"#usda "):
+        return
+    if scene.startswith(b"PXR-USDC") and len(scene) >= 88:
+        toc = struct.unpack("<q", scene[16:24])[0]
+        if 88 <= toc < len(scene):
+            return
+    raise ValueError("%s: its first file %s is not a USD scene (no #usda text layer or PXR-USDC crate)"
+                     % (path, first.filename))
 
 
 def video_snippet(path, args):
