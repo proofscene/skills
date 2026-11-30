@@ -1,0 +1,89 @@
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SKILLS = os.path.join(ROOT, "skills")
+FIXTURES = os.path.join(ROOT, "tests", "fixtures")
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+
+SCRIPTS = {
+    "find_logo": "company-logo-finder/scripts/find_logo.py",
+    "logo_wall": "company-logo-finder/scripts/logo_wall.py",
+    "svg_recolor": "company-logo-finder/scripts/svg_recolor.py",
+    "stl_info": "3d-logo-animation/scripts/stl_info.py",
+    "tool_link": "3d-logo-animation/scripts/tool_link.py",
+    "embed_snippet": "3d-logo-animation/scripts/embed_snippet.py",
+    "proofscene_proof": "print-proof-to-3d/scripts/proofscene_proof.py",
+}
+
+
+def pytest_addoption(parser):
+    parser.addoption("--live", action="store_true", help="also run the checks against the live proofscene.com")
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "live: talks to the live proofscene.com (run with --live)")
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.getoption("--live") or os.environ.get("PROOFSCENE_LIVE") == "1":
+        return
+    skip = pytest.mark.skip(reason="live check: run with --live")
+    for item in items:
+        if "live" in item.keywords:
+            item.add_marker(skip)
+
+
+def load(name):
+    """Import a skill script as a module (scripts are files, not a package)."""
+    path = os.path.join(SKILLS, SCRIPTS[name])
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Result:
+    def __init__(self, proc):
+        self.code = proc.returncode
+        self.out = proc.stdout
+        self.err = proc.stderr
+
+    @property
+    def json(self):
+        return json.loads(self.out)
+
+
+@pytest.fixture
+def run(tmp_path):
+    """Run a skill script as the agent would: a list of arguments, a clean environment, the temp folder as cwd."""
+
+    def _run(name, *args, key=None, base=None, cwd=None, env_extra=None, timeout=120):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_")}
+        if key is not None:
+            env["PROOFSCENE_API_KEY"] = key
+        if base is not None:
+            # a local test server is honoured only with this flag (the scripts ignore any other address)
+            env["PROOFSCENE_API_BASE"] = base
+            env["PROOFSCENE_TEST_SERVER"] = "1"
+        env.update(env_extra or {})
+        proc = subprocess.run([sys.executable, os.path.join(SKILLS, SCRIPTS[name])] + [str(a) for a in args],
+                              capture_output=True, text=True, env=env, cwd=str(cwd or tmp_path), timeout=timeout)
+        return Result(proc)
+
+    return _run
+
+
+@pytest.fixture
+def api():
+    from mock_api import make_server
+
+    server = make_server()
+    server.url = "http://127.0.0.1:%d" % server.server_address[1]
+    yield server
+    server.shutdown()

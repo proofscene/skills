@@ -1,0 +1,244 @@
+"""logo_wall.py and svg_recolor.py: local files only."""
+import json
+import math
+import struct
+import xml.etree.ElementTree as ET
+
+import pytest
+
+from conftest import load
+from mock_api import png_bytes
+
+lw = load("logo_wall")
+rc = load("svg_recolor")
+
+SVG_NS = "{http://www.w3.org/2000/svg}"
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, str):
+        path.write_text(data, encoding="utf-8")
+    else:
+        path.write_bytes(data)
+    return path
+
+
+def gif_bytes(w, h):
+    return b"GIF89a" + struct.pack("<HH", w, h) + b"\x00\x00\x00" + b"\x3b"
+
+
+def jpeg_bytes(w, h):
+    sof = b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, h, w, 1) + b"\x01\x11\x00"
+    return b"\xff\xd8" + b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" + sof + b"\xff\xd9"
+
+
+def webp_vp8x(w, h):
+    body = b"VP8X" + struct.pack("<I", 10) + b"\x10\x00\x00\x00" + (w - 1).to_bytes(3, "little") + (h - 1).to_bytes(3, "little")
+    return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WEBP" + body
+
+
+# ---------------------------------------------------------------- logo wall
+
+def test_equal_visual_weight_math(tmp_path):
+    sq = write(tmp_path / "logos" / "square.com.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"/>')
+    wide = write(tmp_path / "logos" / "wide.com.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100"/>')
+    tall = write(tmp_path / "logos" / "tall.com.png", png_bytes(50, 100))
+    logos = lw.size_logos([str(sq), str(wide), str(tall)], 32, 0)
+    assert (logos[0]["width"], logos[0]["height"]) == (32, 32)
+    assert (logos[1]["width"], logos[1]["height"]) == (64, 16)
+    assert (logos[2]["width"], logos[2]["height"]) == (23, 45)
+    # every logo gets the same area (within rounding)
+    for l in logos:
+        assert abs(l["width"] * l["height"] - 1024) / 1024 < 0.05
+
+
+def test_max_width_caps_very_wide_marks(tmp_path):
+    w = write(tmp_path / "w.com.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 100"/>')
+    l = lw.size_logos([str(w)], 32, 80)[0]
+    assert l["width"] == 80 and l["height"] == round(32 / math.sqrt(8) * 80 / (32 * math.sqrt(8)))
+
+
+@pytest.mark.parametrize("name,data,size", [
+    ("a.com.gif", gif_bytes(300, 100), (300, 100)),
+    ("b.com.jpg", jpeg_bytes(640, 160), (640, 160)),
+    ("c.com.webp", webp_vp8x(512, 256), (512, 256)),
+    ("d.com.png", png_bytes(120, 60), (120, 60)),
+    ("e.com.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="240px" height="80"/>', (240, 80)),
+])
+def test_reads_true_sizes(tmp_path, name, data, size):
+    assert lw.image_size(str(write(tmp_path / name, data))) == size
+
+
+@pytest.mark.parametrize("fmt,needle", [("html", '<ul class="logo-wall"'), ("css", ".logo--"), ("react", "export function LogoWall"),
+                                        ("json", '"logos"')])
+def test_formats(run, tmp_path, fmt, needle):
+    write(tmp_path / "public" / "logos" / "stripe.com.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 50"/>')
+    r = run("logo_wall", "public/logos/stripe.com.svg", "--format", fmt, "--grayscale")
+    assert r.code == 0, r.err
+    assert needle in r.out
+    if fmt == "html":
+        assert 'src="/logos/stripe.com.svg"' in r.out and 'alt="Stripe logo"' in r.out
+        assert "grayscale(1)" in r.out and "prefers-reduced-motion" in r.out
+    if fmt == "json":
+        assert json.loads(r.out)["logos"][0]["width"] == round(32 * math.sqrt(120 / 50))
+
+
+def test_alt_text_from_the_finder_manifest_and_escaped(run, tmp_path):
+    write(tmp_path / "l" / "acme.io.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>')
+    write(tmp_path / "l" / "acme.io.logo.json", json.dumps({"name": 'Acme "Rockets" <Inc>'}))
+    r = run("logo_wall", "l/acme.io.svg", "--format", "html", "--src-prefix", "/img/logos")
+    assert 'alt="Acme &quot;Rockets&quot; &lt;Inc&gt; logo"' in r.out
+    assert 'src="/img/logos/acme.io.svg"' in r.out
+
+
+def test_wildcards_expand_without_a_shell(run, tmp_path):
+    # PowerShell and cmd hand the pattern over as it is; the script expands it (names in order, images only)
+    write(tmp_path / "public" / "logos" / "stripe.com.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"/>')
+    write(tmp_path / "public" / "logos" / "acme.com.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"/>')
+    write(tmp_path / "public" / "logos" / "shop.com.png", png_bytes(80, 40))
+    write(tmp_path / "public" / "logos" / "stripe.com.logo.json", '{"name": "Stripe"}')
+    r = run("logo_wall", "public/logos/*.svg", "public/logos/*", "--format", "json")
+    assert r.code == 0, r.err
+    files = [x["file"] for x in json.loads(r.out)["logos"]]
+    assert files == ["public/logos/acme.com.svg", "public/logos/stripe.com.svg", "public/logos/shop.com.png"]
+    none = run("logo_wall", "public/logos/*.gif")
+    assert none.code == 2 and "no SVG, PNG" in none.err
+
+
+def test_missing_or_unreadable_file_exit_2(run, tmp_path):
+    write(tmp_path / "bad.svg", "<svg><path></svg")
+    assert run("logo_wall", "nope.svg").code == 2
+    r = run("logo_wall", "bad.svg")
+    assert r.code == 2 and "does not parse" in r.err
+
+
+# ---------------------------------------------------------------- recolor
+
+ONE_COLOR = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g fill="#635BFF">'
+             '<path d="M0 0h5v5H0z"/><rect x="5" y="5" width="5" height="5" style="fill:#635bff"/></g></svg>')
+MULTI = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0h5v5H0z" fill="#000"/>'
+         '<path d="M5 5h5v5H5z" fill="#ff0000"/></svg>')
+GRADIENT = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><linearGradient id="g"><stop offset="0" '
+            'stop-color="#fff"/></linearGradient></defs><path d="M0 0h10v10H0z" fill="url(#g)"/></svg>')
+UNPAINTED_PLUS_RED = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0h5v5H0z"/>'
+                      '<path d="M5 5h5v5H5z" fill="red"/></svg>')
+
+
+def paints(path):
+    root = ET.fromstring(path.read_text(encoding="utf-8"))
+    out = set()
+    for el in root.iter():
+        for prop in ("fill", "stroke"):
+            if prop in el.attrib:
+                out.add(el.attrib[prop])
+        out.update(rc.style_paints(el.attrib.get("style")) and [v.strip() for _, v in rc.style_paints(el.attrib.get("style"))] or [])
+    return out
+
+
+@pytest.mark.parametrize("color,expect", [("white", "#ffffff"), ("black", "#000000"), ("currentColor", "currentColor"),
+                                          ("#2E6BE6", "#2e6be6")])
+def test_one_color_logo_recolored(run, tmp_path, color, expect):
+    write(tmp_path / "in.svg", ONE_COLOR)
+    r = run("svg_recolor", "--color", color, "in.svg", "out.svg")
+    assert r.code == 0, r.err
+    assert paints(tmp_path / "out.svg") == {expect}
+
+
+@pytest.mark.parametrize("svg", [MULTI, GRADIENT, UNPAINTED_PLUS_RED])
+def test_multi_color_logo_refused_with_link(run, tmp_path, svg):
+    write(tmp_path / "in.svg", svg)
+    r = run("svg_recolor", "--color", "white", "in.svg", "out.svg")
+    assert r.code == 4
+    assert "https://proofscene.com/tools/white-logo-maker/?ref=skill-logo-finder" in r.err
+    assert not (tmp_path / "out.svg").exists()
+
+
+CURRENT = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g fill="currentColor"><path d="M0 0h5v5H0z"/>'
+           '<rect x="5" y="5" width="5" height="5" style="fill: currentcolor"/></g>'
+           '<path d="M0 9h10v1H0z" fill="none" stroke="CurrentColor"/></svg>')
+
+
+@pytest.mark.parametrize("color,expect", [("white", "#ffffff"), ("black", "#000000"), ("#2E6BE6", "#2e6be6")])
+def test_current_color_is_a_paint_and_is_replaced(run, tmp_path, color, expect):
+    write(tmp_path / "in.svg", CURRENT)
+    assert rc.colors_used(ET.fromstring(CURRENT)) == {"currentColor"}
+    r = run("svg_recolor", "--color", color, "in.svg", "out.svg")
+    assert r.code == 0, r.err
+    assert paints(tmp_path / "out.svg") - {"none"} == {expect}
+    assert "currentcolor" not in (tmp_path / "out.svg").read_text(encoding="utf-8").lower()
+
+
+def test_current_color_beside_another_color_is_two_colors(run, tmp_path):
+    write(tmp_path / "in.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path fill="currentColor" '
+                               'd="M0 0h5v5H0z"/><path fill="#ff0000" d="M5 5h5v5H5z"/></svg>')
+    r = run("svg_recolor", "--color", "white", "in.svg", "out.svg")
+    assert r.code == 4 and "currentColor" in r.err
+
+
+def test_unpainted_logo_counts_as_black_and_recolors(run, tmp_path):
+    write(tmp_path / "in.svg", '<svg viewBox="0 0 10 10"><path d="M0 0h10v10H0z"/></svg>')
+    r = run("svg_recolor", "--color", "white", "in.svg", "out.svg")
+    assert r.code == 0
+    out = (tmp_path / "out.svg").read_text(encoding="utf-8")
+    assert 'fill="#ffffff"' in out and 'xmlns="http://www.w3.org/2000/svg"' in out
+
+
+def test_style_block_recolored(run, tmp_path):
+    write(tmp_path / "in.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style>.a{fill:#123456}</style>'
+                               '<path class="a" fill="#123456" d="M0 0h10v10H0z"/></svg>')
+    r = run("svg_recolor", "--color", "black", "in.svg", "out.svg")
+    assert r.code == 0
+    assert "#123456" not in (tmp_path / "out.svg").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("svg", [
+    '<style>.a{fill:#123456}</style><path class="a" d="M0 0h10v10H0z"/>',
+    '<style>.a, .b { fill: #123456 }</style><path class="a" d="M0 0h5v5H0z"/><rect class="x b" width="2" height="2"/>',
+    '<style>path.a{fill:#123456}</style><path class="a" d="M0 0h10v10H0z"/>',
+    '<style>#mark{fill:#123456}</style><path id="mark" d="M0 0h10v10H0z"/>',
+    '<style>g .a{fill:#123456}</style><g><path class="a" d="M0 0h10v10H0z"/></g>',
+    '<style>.w > path{fill:#123456}</style><g class="w"><path d="M0 0h10v10H0z"/></g>',
+    '<style>.a{fill:#123456}</style><g class="a"><path d="M0 0h10v10H0z"/><circle r="2"/></g>',
+    '<style>@media screen{.a{fill:#123456}}</style><path class="a" d="M0 0h10v10H0z"/>',
+])
+def test_class_applied_css_paint_counts_as_that_color(run, tmp_path, svg):
+    text = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">%s</svg>' % svg
+    assert rc.colors_used(ET.fromstring(text)) == {"#123456"}
+    write(tmp_path / "in.svg", text)
+    r = run("svg_recolor", "--color", "white", "in.svg", "out.svg")
+    assert r.code == 0, r.err
+    out = (tmp_path / "out.svg").read_text(encoding="utf-8")
+    assert "#123456" not in out and "#ffffff" in out
+
+
+def test_class_paint_beside_an_unpainted_shape_is_two_colors(run, tmp_path):
+    write(tmp_path / "in.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style>.a{fill:#ff0000}</style>'
+                               '<path class="a" d="M0 0h5v5H0z"/><path class="b" d="M5 5h5v5H5z"/></svg>')
+    r = run("svg_recolor", "--color", "white", "in.svg", "out.svg")
+    assert r.code == 4 and "#000000" in r.err and "#ff0000" in r.err
+
+
+def test_recolor_output_is_clean(run, tmp_path):
+    write(tmp_path / "in.svg", '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                               'viewBox="0 0 10 10" onload="alert(1)"><script>alert(2)</script>'
+                               '<style>@import url(https://evil.example/x.css);.a{fill:#000;behavior:url(x.htc)}</style>'
+                               '<a href="javascript:alert(3)"><path class="a" d="M0 0h10v10H0z" onclick="alert(4)"/></a>'
+                               '<image href="https://evil.example/t.png" width="1" height="1"/>'
+                               '<use xlink:href="https://evil.example/s.svg#a"/>'
+                               '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject></svg>')
+    r = run("svg_recolor", "--color", "white", "in.svg", "out.svg")
+    assert r.code == 0, r.err
+    out = (tmp_path / "out.svg").read_text(encoding="utf-8")
+    for gone in ("script", "onload", "onclick", "evil", "@import", "behavior", "foreignObject", "javascript"):
+        assert gone not in out, gone
+    assert "<path" in out and "#ffffff" in out
+    root = ET.fromstring(out)
+    assert root.tag == SVG_NS + "svg"
+
+
+def test_bad_inputs(run, tmp_path):
+    write(tmp_path / "dtd.svg", '<!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="http://www.w3.org/2000/svg">&x;</svg>')
+    assert run("svg_recolor", "--color", "white", "dtd.svg", "o.svg").code == 2
+    assert run("svg_recolor", "--color", "white", "missing.svg", "o.svg").code == 2
+    assert run("svg_recolor", "--color", "url(#x)", "dtd.svg", "o.svg").code == 2  # argparse error

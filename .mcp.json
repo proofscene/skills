@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "proofscene": {
+      "type": "http",
+      "url": "https://proofscene.com/api/mcp"
+    }
+  }
+}

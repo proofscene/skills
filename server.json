@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.proofscene/proofscene",
+  "title": "Proofscene",
+  "description": "Any company's logo in 3D, its logo files, and 3D proofs for print clients.",
+  "version": "1.0.0",
+  "websiteUrl": "https://proofscene.com/apps/",
+  "repository": {
+    "url": "https://github.com/proofscene/skills",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://proofscene.com/api/mcp"
+    }
+  ]
+}

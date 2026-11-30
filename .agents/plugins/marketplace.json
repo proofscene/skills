@@ -1,0 +1,20 @@
+{
+  "name": "proofscene",
+  "interface": {
+    "displayName": "Proofscene"
+  },
+  "plugins": [
+    {
+      "name": "proofscene",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Design"
+    }
+  ]
+}

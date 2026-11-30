@@ -1,0 +1,141 @@
+"""Every manifest the directories read: Claude Code, Cursor, Codex, Gemini CLI, the MCP Registry and .mcp.json."""
+import json
+import os
+import re
+
+import pytest
+
+from conftest import ROOT, FIXTURES
+
+MCP_URL = "https://proofscene.com/api/mcp"
+
+
+def load(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def test_claude_plugin():
+    p = load(".claude-plugin/plugin.json")
+    assert p["name"] == "proofscene" and p["displayName"] == "Proofscene" and p["version"] == "1.0.0"
+    assert p["license"] == "MIT" and p["repository"] == "https://github.com/proofscene/skills"
+    assert p["homepage"] == p["documentationUrl"] == "https://proofscene.com/apps/"
+    assert p["supportUrl"] == "https://proofscene.com/contact/"
+    assert p["privacyPolicyUrl"] == "https://proofscene.com/privacy/"
+    assert p["termsOfServiceUrl"] == "https://proofscene.com/terms/"
+    assert p["icon"] == "./assets/icon.png" and os.path.isfile(os.path.join(ROOT, "assets", "icon.png"))
+    pkg = ["3d logo", "logo animation", "3d logo animation", "logo intro", "spinning logo gif", "logo to stl",
+           "3d print logo", "logo finder", "company logo", "logo download", "svg logo", "card mockup", "3d proof",
+           "print proof", "packaging mockup"]
+    assert set(pkg) | {"logo api", "logo finder", "3d mockup"} <= set(p["keywords"])
+    assert "mcpServers" not in p, "the server comes from .mcp.json only, so it is never listed twice"
+
+
+def test_claude_marketplace():
+    m = load(".claude-plugin/marketplace.json")
+    assert m["name"] == "proofscene"
+    assert m["owner"] == {"name": "Proofscene", "email": "hello@proofscene.com"}
+    assert m["plugins"] == [{"name": "proofscene", "source": "./"}]
+    assert m["description"]
+
+
+def test_mcp_json():
+    assert load(".mcp.json") == {"mcpServers": {"proofscene": {"type": "http", "url": MCP_URL}}}
+
+
+def test_cursor_plugin():
+    c = load(".cursor-plugin/plugin.json")
+    assert re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", c["name"]) and c["name"] == "proofscene"
+    assert c["mcpServers"] == {"proofscene": {"url": MCP_URL}}
+    assert c["skills"] == "skills" and os.path.isfile(os.path.join(ROOT, c["logo"]))
+    assert c["version"] == "1.0.0" and c["license"] == "MIT"
+
+
+def test_codex_marketplace():
+    m = load(".agents/plugins/marketplace.json")
+    assert m["name"] == "proofscene" and m["interface"]["displayName"] == "Proofscene"
+    entry = m["plugins"][0]
+    assert entry["source"] == {"source": "local", "path": "./"}
+    assert entry["policy"]["installation"] == "AVAILABLE" and entry["category"]
+
+
+def test_gemini_extension():
+    g = load("gemini-extension.json")
+    assert g["name"] == "proofscene" and g["version"] == "1.0.0"
+    assert g["mcpServers"] == {"proofscene": {"httpUrl": MCP_URL}}
+    assert g["contextFileName"] == "GEMINI.md" and os.path.isfile(os.path.join(ROOT, "GEMINI.md"))
+
+
+def test_server_json_for_the_mcp_registry():
+    s = load("server.json")
+    assert s["$schema"] == "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
+    assert s["name"] == "com.proofscene/proofscene"
+    assert re.fullmatch(r"[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+", s["name"]) and 3 <= len(s["name"]) <= 200
+    assert 1 <= len(s["title"]) <= 100 and 1 <= len(s["description"]) <= 100
+    assert s["description"] == "Any company's logo in 3D, its logo files, and 3D proofs for print clients."
+    assert s["version"] == "1.0.0" and s["websiteUrl"] == "https://proofscene.com/apps/"
+    assert s["repository"] == {"url": "https://github.com/proofscene/skills", "source": "github"}
+    assert s["remotes"] == [{"type": "streamable-http", "url": MCP_URL}]
+    assert len(json.dumps(s).encode()) < 128 * 1024
+
+
+def test_versions_agree():
+    versions = {load(f)["version"] for f in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json",
+                                             "gemini-extension.json", "server.json")}
+    assert versions == {"1.0.0"}
+    assert "## 1.0.0" in open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()
+
+
+@pytest.mark.parametrize("schema", ["Error", "Me", "Proof", "Job", "Published", "LinkLimit", "Quota", "LogoResult",
+                                    "LogoCandidate", "LogoLimit"])
+def test_openapi_fixture_has_the_shapes_the_mock_uses(schema):
+    spec = json.load(open(os.path.join(FIXTURES, "openapi.json"), encoding="utf-8"))
+    assert schema in spec["components"]["schemas"]
+    assert spec["info"]["version"] == "1.1.0"
+
+
+def test_eval_suite_shape():
+    evals = os.path.join(ROOT, "evals")
+    cases = [d for d in os.listdir(evals) if os.path.isfile(os.path.join(evals, d, "prompt.md"))]
+    for skill in ("company-logo-finder", "3d-logo-animation", "print-proof-to-3d"):
+        positives = [c for c in cases if "positive, %s" % skill in open(os.path.join(evals, c, "prompt.md"), encoding="utf-8").read()]
+        assert len(positives) >= 3, skill
+    negatives = [c for c in cases if c.startswith("negative-")]
+    assert len(negatives) >= 2
+    mocks = os.path.join(evals, "mocks", "proofscene")
+    for tool in ("show_logo_in_3d", "find_company_logo", "explain_3d_proofs"):
+        assert os.path.isfile(os.path.join(mocks, tool + ".md"))
+    listed = json.load(open(os.path.join(mocks, "_tools.json"), encoding="utf-8"))["tools"]
+    assert sorted(t["name"] for t in listed) == ["explain_3d_proofs", "find_company_logo", "show_logo_in_3d"]
+    for c in cases:
+        graders = os.listdir(os.path.join(evals, c, "graders"))
+        assert graders and all(g.endswith(".md") for g in graders)
+
+
+def test_codex_marketplace_policy_has_both_fields():
+    """The Codex marketplace docs: always include policy.installation, policy.authentication and category."""
+    policy = load(".agents/plugins/marketplace.json")["plugins"][0]["policy"]
+    assert policy == {"installation": "AVAILABLE", "authentication": "ON_USE"}  # the MCP server needs no sign-in; a key only on use
+
+
+def test_every_github_action_is_pinned_to_a_full_commit_sha():
+    text = open(os.path.join(ROOT, ".github", "workflows", "validate.yml"), encoding="utf-8").read()
+    uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)(.*)$", text, re.M)
+    assert len(uses) >= 6
+    for ref, rest in uses:
+        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", ref), ref
+        assert re.fullmatch(r"\s+# v\d+\.\d+\.\d+\s*", rest), (ref, rest)
+
+
+@pytest.mark.parametrize("rel", ["assets/icon.svg", "skills/company-logo-finder/assets/icon-small.svg",
+                                 "skills/3d-logo-animation/assets/icon-small.svg",
+                                 "skills/print-proof-to-3d/assets/icon-small.svg"])
+def test_icons_are_exactly_square(rel):
+    """OpenAI rejects a non-square SVG icon (svg_dimensions_not_square)."""
+    head = open(os.path.join(ROOT, rel), encoding="utf-8").read().split(">", 1)[0]
+    width = float(re.search(r'\swidth="([\d.]+)"', head).group(1))
+    height = float(re.search(r'\sheight="([\d.]+)"', head).group(1))
+    vb = [float(v) for v in re.search(r'viewBox="([^"]+)"', head).group(1).split()]
+    assert width == height and vb[2] == vb[3]
+    # the drawing (11.92..510.41 by 6.75..505.25) stays inside the box
+    assert vb[0] <= 11.92 and vb[0] + vb[2] >= 510.41 and vb[1] <= 6.75 and vb[1] + vb[3] >= 505.25

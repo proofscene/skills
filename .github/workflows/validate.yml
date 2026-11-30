@@ -1,0 +1,88 @@
+name: validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # the skills CLI's documented opt-out: our own installs never count as skills.sh installs
+  DISABLE_TELEMETRY: "1"
+
+jobs:
+  tests:
+    name: pytest (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install pytest==8.3.5 pyyaml==6.0.2
+      - name: the private word list, when the repository holds it as a secret
+        shell: bash
+        env:
+          PRIVATE_WORDS: ${{ secrets.PROOFSCENE_PRIVATE_WORDS }}
+        run: |
+          if [ -n "$PRIVATE_WORDS" ]; then
+            printf '%s\n' "$PRIVATE_WORDS" > "$RUNNER_TEMP/private-words.txt"
+            echo "PROOFSCENE_PRIVATE_WORDS_FILE=$RUNNER_TEMP/private-words.txt" >> "$GITHUB_ENV"
+          else
+            echo "::warning::The PROOFSCENE_PRIVATE_WORDS secret is not set: the private-word check is skipped in this run."
+          fi
+      - run: python -m pytest -q -rs
+      - name: every script answers --help
+        shell: bash
+        run: for f in skills/*/scripts/*.py; do python "$f" --help > /dev/null; done
+
+  spec:
+    name: Agent Skills spec and plugin manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: skills-ref validate (the agentskills CLI)
+        run: |
+          python -m pip install skills-ref==0.1.1
+          for s in skills/*/; do agentskills validate "$s"; done
+      - name: claude plugin validate --strict
+        run: |
+          npm install -g @anthropic-ai/claude-code@2.1.332
+          claude plugin validate --strict .
+          claude plugin validate --strict .claude-plugin/plugin.json
+      - name: the skills CLI finds exactly 3 skills
+        run: |
+          npx --yes skills@1.9.1 add . --list | tee list.txt
+          grep -q "Found 3 skills" list.txt
+      - name: well-known discovery bundle builds
+        run: python tools/build_wellknown.py --out dist/site
+
+  links:
+    name: links and live facts (no key)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest==8.3.5 pyyaml==6.0.2
+      - name: every link returns 200 and carries its ref= token
+        run: python tools/check_links.py
+      - name: the live MCP server, the API's 401 and every link the scripts print
+        run: python -m pytest -q --live -m live

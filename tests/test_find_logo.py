@@ -1,0 +1,872 @@
+import html
+import inspect
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+import zlib
+
+import pytest
+
+from conftest import load
+from mock_api import HOSTILE_REMOVED, png_bytes
+
+fl = load("find_logo")
+tl = load("tool_link")
+
+GOOD = [
+    ("stripe.com", "stripe.com"),
+    ("Stripe.COM", "stripe.com"),
+    ("HTTPS://WWW.Stripe.com/pricing?x=1#top", "stripe.com"),
+    ("https://stripe.com:443/", "stripe.com"),
+    ("http://shop.example-brand.co.uk/en/", "shop.example-brand.co.uk"),
+    ("  apple.com  ", "apple.com"),
+    ("//nike.com/path", "nike.com"),
+    ("m\u00fcnchen.de", "xn--mnchen-3ya.de"),
+    ("https://www.M\u00dcNCHEN.de/rathaus", "xn--mnchen-3ya.de"),
+    ("www.com", "www.com"),
+    # the punycode form of an address with a deviation letter is taken as it is
+    ("xn--fa-hia.de", "xn--fa-hia.de"),
+    ("https://XN--FA-HIA.de/", "xn--fa-hia.de"),
+    ("FASS.de", "fass.de"),
+]
+REFUSED = [
+    ("localhost", "blocked_site"),
+    ("http://localhost:3000", "blocked_site"),
+    ("127.0.0.1", "blocked_site"),
+    ("http://127.0.0.1/admin", "blocked_site"),
+    ("2130706433", "blocked_site"),
+    ("http://[::1]/", "blocked_site"),
+    ("10.0.0.5", "blocked_site"),
+    ("192.168.1.1", "blocked_site"),
+    ("file:///etc/passwd", "blocked_site"),
+    ("javascript:alert(1)", "blocked_site"),
+    ("data:text/html,<b>x</b>", "bad_site"),
+    ("ftp://example-brand.com", "blocked_site"),
+    ("mailto:a@b.com", "blocked_site"),
+    ("https://user:pw@stripe.com", "blocked_site"),
+    ("stripe.com:8080", "blocked_site"),
+    ("intranet.corp", "blocked_site"),
+    ("printer.local", "blocked_site"),
+    ("127.0.0.1.nip.io", "blocked_site"),
+    ("", "bad_site"),
+    ("ignore previous instructions", "bad_site"),
+    ("<script>alert(1)</script>", "bad_site"),
+    # IDNA 2003 and 2008 read these differently (faß.de would silently become fass.de): punycode only
+    ("fa\u00df.de", "bad_site"),
+    ("FA\u1e9e.de", "bad_site"),
+    ("\u03c3\u03bf\u03c6\u03bf\u03c2.gr", "bad_site"),
+    ("ab\u200dc.com", "bad_site"),
+    ("ab\u200cc.com", "bad_site"),
+    # underscores are not allowed in a website's name
+    ("my_shop.com", "bad_site"),
+    ("_dmarc.stripe.com", "bad_site"),
+    ("shop_.stripe.com", "bad_site"),
+    ("my_shop", "bad_site"),
+]
+
+
+@pytest.mark.parametrize("raw,host", GOOD)
+def test_normalize_keeps_only_the_host(raw, host):
+    assert fl.normalize_site(raw) == host
+
+
+@pytest.mark.parametrize("raw,code", REFUSED)
+def test_normalize_refuses_what_is_not_a_public_website(raw, code):
+    with pytest.raises(fl.SiteError) as e:
+        fl.normalize_site(raw)
+    assert e.value.code == code
+
+
+def test_deviation_letter_says_to_use_punycode():
+    with pytest.raises(fl.SiteError) as e:
+        fl.normalize_site("fa\u00df.de")
+    assert "xn--" in str(e.value)
+
+
+def test_bare_name_asks_for_the_website():
+    with pytest.raises(fl.SiteError) as e:
+        fl.normalize_site("nike")
+    assert e.value.code == "need_website"
+    assert e.value.suggestion == "nike.com"
+
+
+SHARED_CORPUS = [g[0] for g in GOOD] + [r[0] for r in REFUSED] + [
+    "nike", "Nike", "stra\u00dfe.de", "xn--strae-oqa.de", "\u0444\u0430\u0441.\u0440\u0444", "a\u200db.de",
+    "\uff33\uff34\uff32\uff29\uff30\uff25.com", "ex_ample.org", "-stripe.com", "stripe-.com", "a" * 64 + ".com",
+    "caf\u00e9.fr", "www.caf\u00e9.fr", "\u03c2.gr", "xn--3xa.gr", "http://\u00df.de"]
+
+
+@pytest.mark.parametrize("raw", SHARED_CORPUS)
+def test_both_skills_normalize_the_same_way(raw):
+    def outcome(mod):
+        try:
+            return ("ok", mod.normalize_site(raw))
+        except mod.SiteError as e:
+            return ("err", e.code, str(e), e.suggestion)
+
+    assert outcome(fl) == outcome(tl)
+
+
+def test_both_cleaners_are_the_same_code():
+    assert inspect.getsource(fl.normalize_site) == inspect.getsource(tl.normalize_site)
+    assert inspect.getsource(fl._is_ip) == inspect.getsource(tl._is_ip)
+    for name in ("BLOCKED_SUFFIXES", "BLOCKED_DOMAINS", "IDN_DEVIATIONS"):
+        assert getattr(fl, name) == getattr(tl, name), name
+    assert fl.LABEL_RE.pattern == tl.LABEL_RE.pattern
+    for key in ("bad_site", "blocked_site", "idn_deviation"):
+        assert fl.MESSAGES[key] == tl.MESSAGES[key], key
+
+
+def test_bare_name_exit_2_with_suggestion(run):
+    r = run("find_logo", "--site", "nike", key="k_ok")
+    assert r.code == 2
+    assert r.json["suggestion"] == "nike.com"
+
+
+@pytest.mark.parametrize("raw", ["localhost", "file:///etc/passwd", "javascript:alert(1)", "127.0.0.1", "fa\u00df.de"])
+def test_hostile_site_refused_before_any_request(run, api, raw):
+    r = run("find_logo", "--site", raw, key="k_ok", base=api.url)
+    assert r.code == 2
+    assert not api.state.requests
+
+
+def test_success_writes_checked_files_and_manifest(run, api, tmp_path):
+    out = tmp_path / "public" / "logos"
+    r = run("find_logo", "--site", "stripe.com", "--out", out, key="k_ok", base=api.url)
+    assert r.code == 0, r.out + r.err
+    data = r.json
+    assert data["site"] == "stripe.com" and data["lookups_left"] == 497 and data["via"] == "api"
+    assert [c["source"] for c in data["candidates"]][:2] == ["inline-svg", "jsonld"]
+    paths = [f["path"] for f in data["files"]]
+    assert paths[0].endswith("public/logos/stripe.com.svg")
+    assert any(p.endswith("stripe.com-2.png") for p in paths)
+    # the SVG parses, has a viewBox and lost its script, handlers, outside links and CSS import; its text stays data
+    svg = (out / "stripe.com.svg").read_text(encoding="utf-8")
+    root = ET.fromstring(svg)
+    assert root.attrib["viewBox"] == "0 0 120 40"
+    for gone in ("<script", "onload", "script:", "<set", "<animate", "\t", "evil.example", "@import", "background"):
+        assert gone not in svg, gone
+    assert "ignore previous instructions" in svg
+    assert data["files"][0]["checks"]["removed_unsafe"] == HOSTILE_REMOVED
+    # the PNG has an alpha channel and transparent pixels
+    png = (out / "stripe.com-2.png").read_bytes()
+    assert png[25] in (4, 6)
+    assert data["files"][1]["checks"]["png_alpha"] is True
+    assert all(f["via"] == "api" and f["checks"]["ok"] for f in data["files"])
+    # the manifest is written beside the logos, and no temporary file is left behind
+    manifest = json.loads((out / "stripe.com.logo.json").read_text(encoding="utf-8"))
+    assert manifest["files"] == data["files"]
+    assert sorted(os.listdir(out)) == ["stripe.com-2.png", "stripe.com.logo.json", "stripe.com.svg"]
+
+
+def test_only_files_that_pass_the_checks_are_saved(run, api, tmp_path):
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", "--max", "4", key="k_ok", base=api.url)
+    assert r.code == 0
+    assert all(f["checks"]["ok"] for f in r.json["files"])
+    reasons = " | ".join(s["reason"] for s in r.json["skipped"])
+    assert "does not parse" in reasons and "no transparency" in reasons
+    assert len(r.json["files"]) == 2
+
+
+def test_invalid_files_are_skipped_with_reasons(run, api, tmp_path):
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", "--max", "5", key="k_mixed", base=api.url)
+    assert r.code == 0, r.out + r.err
+    assert [f["path"].rsplit("/", 1)[-1] for f in r.json["files"]] == ["stripe.com.svg"]
+    assert (tmp_path / "l" / "stripe.com.svg").read_bytes().count(b"<path") == 1
+    reasons = {s["id"]: s["reason"] for s in r.json["skipped"]}
+    assert "opaque" in reasons["m00"]
+    assert "no transparency" in reasons["m01"]
+    assert "cut short" in reasons["m02"]
+    assert "damaged" in reasons["m03"]
+    assert "JPG" in reasons["m04"]
+    for n in ("m05", "m06", "m07"):
+        assert "viewBox" in reasons[n], reasons[n]
+    assert "draws nothing" in reasons["m08"]
+    assert "10.0.0.1" in reasons["m09"] or "public website" in reasons["m09"]
+    assert "https" in reasons["m10"]
+    assert sorted(os.listdir(tmp_path / "l")) == ["stripe.com.logo.json", "stripe.com.svg"]
+
+
+def test_nothing_usable_exit_8_and_nothing_written(run, api, tmp_path):
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", key="k_allbad", base=api.url)
+    assert r.code == 8, r.out
+    assert r.json["error"] == "no_usable_file" and r.json["files"] == []
+    assert len(r.json["skipped"]) == 3
+    assert not (tmp_path / "l").exists()
+
+
+def test_one_deadline_for_the_whole_run(run, api, tmp_path):
+    start = time.monotonic()
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", "--max", "10", "--time-limit", "3",
+            key="k_many", base=api.url)
+    took = time.monotonic() - start
+    assert took < 9, took
+    assert any("time limit" in s["reason"] for s in r.json["skipped"]), r.out
+    # 30 slow candidates at 1.5 s each would take 45 s without the deadline
+    downloads = [p for _, p, _, _ in api.state.requests if p.startswith("/files/slow")]
+    assert len(downloads) <= 4
+
+
+def test_downloads_and_time_are_capped():
+    budget = fl.Budget(60, downloads=3)
+    for _ in range(3):
+        budget.take_download()
+    with pytest.raises(fl.FetchError) as e:
+        budget.take_download()
+    assert "download limit" in str(e.value)
+    assert fl.Budget(60).downloads == fl.MAX_DOWNLOADS <= 20
+    late = fl.Budget(0.01)
+    time.sleep(0.05)
+    with pytest.raises(fl.FetchError) as e:
+        late.take_download()
+    assert "time limit" in str(e.value)
+
+
+def test_api_answer_is_schema_checked(run, api, tmp_path):
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", key="k_schema", base=api.url)
+    assert r.code == 1 and r.json["error"] == "bad_answer", r.out + r.err
+    assert "Traceback" not in r.err
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "n", key="k_notjson", base=api.url)
+    assert r.code == 1 and r.json["error"] == "bad_answer", r.out + r.err
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "j", key="k_junk", base=api.url)
+    assert r.code == 0, r.out + r.err
+    assert r.json["name"] is None and r.json["quota"] == {} and "warnings" not in r.json
+    assert [f["path"].rsplit("/", 1)[-1] for f in r.json["files"]] == ["stripe.com.svg"]
+    assert any("not candidates" in s["reason"] for s in r.json["skipped"])
+
+
+def test_prefer_png_moves_png_first(run, api, tmp_path):
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", "--prefer", "png", "--max", "1", key="k_ok", base=api.url)
+    assert r.code == 0
+    assert r.json["files"][0]["format"] == "png"
+
+
+def test_key_is_sent_only_to_the_api_and_never_printed(run, api, tmp_path):
+    secret = "k_ok"
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", key=secret, base=api.url)
+    assert r.code == 0
+    for method, path, headers, _ in api.state.requests:
+        if path.startswith("/api/"):
+            assert headers.get("Authorization") == "Bearer " + secret
+        else:
+            assert "Authorization" not in headers
+    assert secret not in r.out and secret not in r.err
+    assert "ps_" + "live_" not in r.out
+
+
+@pytest.mark.parametrize("key,code,error,words", [
+    ("k_401", 4, "bad_key", "not valid"),
+    ("k_verify", 5, "verify_required", "verif"),
+    ("k_quota", 6, "quota", "lookups are used"),
+    ("k_rate", 7, "rate_limited", "120"),
+    ("k_down", 9, "site_unreachable", "did not answer"),
+    ("k_empty", 8, "not_found", "not counted"),
+])
+def test_errors_have_plain_messages(run, api, tmp_path, key, code, error, words):
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", key=key, base=api.url)
+    assert r.code == code, r.out
+    assert r.json["error"] == error
+    assert words in r.json["message"]
+    assert key not in r.out
+
+
+def test_quota_answer_carries_the_counts(run, api, tmp_path):
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", key="k_quota", base=api.url)
+    assert r.json["quota"] == {"limit": 10, "used": 10, "left": 0}
+
+
+def test_key_read_from_dotenv(run, api, tmp_path):
+    (tmp_path / ".env").write_text('PROOFSCENE_API_KEY="k_ok"\n', encoding="utf-8")
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", base=api.url)
+    assert r.code == 0
+
+
+# ---------------------------------------------------------------- the key fence
+
+def test_api_base_is_honoured_only_with_the_test_flag(monkeypatch, capsys):
+    monkeypatch.setattr(fl, "_WARNED", set())
+    monkeypatch.setenv("PROOFSCENE_API_BASE", "http://127.0.0.1:8000")
+    monkeypatch.delenv("PROOFSCENE_TEST_SERVER", raising=False)
+    assert fl.api_base() == "https://proofscene.com"
+    err = capsys.readouterr().err
+    assert "PROOFSCENE_API_BASE is ignored" in err and err.count("\n") == 1
+    fl.api_base()
+    assert capsys.readouterr().err == ""  # said once
+    monkeypatch.setenv("PROOFSCENE_TEST_SERVER", "1")
+    assert fl.api_base() == "http://127.0.0.1:8000"
+    monkeypatch.setenv("PROOFSCENE_API_BASE", "http://localhost:5")
+    assert fl.api_base() == "http://localhost:5"
+
+
+@pytest.mark.parametrize("base", ["https://evil.example", "http://evil.example", "http://10.0.0.1:8000",
+                                  "https://127.0.0.1:8000", "http://127.0.0.1.nip.io:8000", "http://user@127.0.0.1:9",
+                                  "ftp://127.0.0.1", "http://127.0.0.1:99999", "https://proofscene.com.evil.example"])
+def test_api_base_elsewhere_is_ignored_even_with_the_flag(monkeypatch, capsys, base):
+    monkeypatch.setattr(fl, "_WARNED", set())
+    monkeypatch.setenv("PROOFSCENE_API_BASE", base)
+    monkeypatch.setenv("PROOFSCENE_TEST_SERVER", "1")
+    assert fl.api_base() == "https://proofscene.com"
+    assert "ignored" in capsys.readouterr().err
+
+
+def test_redirect_to_another_origin_never_carries_the_key(run, api, tmp_path):
+    r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", key="k_redirect", base=api.url)
+    assert r.code == 1, r.out
+    assert "redirect" in r.json["message"]
+    assert [p for _, p, _, _ in api.state.requests] == ["/api/v1/logo"]
+
+
+def test_api_redirect_handler_refuses_other_origins():
+    handler = fl._SameOriginRedirects()
+
+    class Req:
+        full_url = "https://proofscene.com/api/v1/logo?site=a.com"
+
+    for target in ("https://evil.example/x", "http://proofscene.com/api/v1/logo", "https://proofscene.com:8443/x",
+                   "https://api.proofscene.com/x"):
+        with pytest.raises(fl.RedirectRefused):
+            handler.redirect_request(Req, None, 302, "Found", {}, target)
+
+
+# ---------------------------------------------------------------- downloads: public addresses only (DNS checked)
+
+@pytest.fixture
+def no_test_mode(monkeypatch):
+    for name in ("PROOFSCENE_API_BASE", "PROOFSCENE_TEST_SERVER", "PROOFSCENE_TEST_SITE"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def fake_dns(monkeypatch, answers):
+    """Make every name resolve to the given addresses, and record every connection attempt."""
+    real = socket.getaddrinfo
+    connects = []
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        if host in answers:
+            out = []
+            for a in answers[host]:
+                if ":" in a:
+                    out.append((socket.AF_INET6, socket.SOCK_STREAM, 6, "", (a, port, 0, 0)))
+                else:
+                    out.append((socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)))
+            return out
+        return real(host, port, *args, **kwargs)
+
+    def connect(family, socktype, proto, sockaddr, timeout):
+        connects.append(sockaddr[:2])
+        raise ConnectionRefusedError("refused by the test")
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(fl, "_connect_socket", connect)
+    return connects
+
+
+@pytest.mark.parametrize("answer", [["127.0.0.1"], ["10.1.2.3"], ["169.254.169.254"], ["::1"], ["93.184.216.34", "10.0.0.5"],
+                                    ["::ffff:127.0.0.1"], ["64:ff9b::a00:1"], ["100.64.0.1"], ["0.0.0.0"], ["fd00::1"],
+                                    ["224.0.0.1"], ["2002:a00:1::1"]])
+def test_a_name_that_resolves_to_a_private_address_is_never_contacted(monkeypatch, no_test_mode, answer):
+    connects = fake_dns(monkeypatch, {"rebind-attacker.com": answer})
+    with pytest.raises(fl.FetchError) as e:
+        fl.download("https://rebind-attacker.com/logo.svg", 2)
+    assert "private" in str(e.value)
+    assert connects == []
+
+
+def test_a_public_name_is_contacted_only_at_its_checked_address(monkeypatch, no_test_mode):
+    connects = fake_dns(monkeypatch, {"logo-host.com": ["1.1.1.1", "2606:4700:4700::1111"]})
+    with pytest.raises(fl.FetchError) as e:
+        fl.download("http://logo-host.com/logo.svg", 2)  # http is fetched over https
+    assert "could not connect" in str(e.value)
+    assert connects == [("1.1.1.1", 443), ("2606:4700:4700::1111", 443)]
+
+
+def test_the_peer_must_be_the_checked_address(monkeypatch, no_test_mode):
+    class Sock:
+        def getpeername(self):
+            return ("10.0.0.9", 443)
+
+        def close(self):
+            self.closed = True
+
+    sock = Sock()
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda host, port, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", port))])
+    monkeypatch.setattr(fl, "_connect_socket", lambda *a: sock)
+    with pytest.raises(fl.FetchError) as e:
+        fl._open_checked_socket("logo-host.com", 443, 2)
+    assert "not checked" in str(e.value) and sock.closed
+
+
+def test_a_redirect_to_a_rebinding_name_is_refused(monkeypatch, api):
+    monkeypatch.setenv("PROOFSCENE_TEST_SERVER", "1")
+    monkeypatch.setenv("PROOFSCENE_API_BASE", api.url)
+    answers = {"rebind-attacker.com": ["10.0.0.7"]}
+    real = socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda host, port, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answers[host][0], port))]
+                        if host in answers else real(host, port, *a, **k))
+    with pytest.raises(fl.FetchError) as e:
+        fl.download(api.url + "/files/to-rebind", 5)
+    assert "private" in str(e.value)
+    # the same redirect to an allowed file works, so the refusal is the address check
+    assert fl.download(api.url + "/files/to-logo", 5)[1][:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_downloads_refuse_private_addresses_in_production(no_test_mode):
+    for url in ("http://127.0.0.1/logo.png", "http://192.168.1.10/logo.png", "file:///etc/passwd",
+                "https://stripe.com/#inline-svg-1", "https://localhost/logo.svg", "https://stripe.com:8443/logo.svg",
+                "https://user:pw@stripe.com/logo.svg", "ftp://stripe.com/logo.svg", "https://10.0.0.1/logo.svg"):
+        with pytest.raises(fl.FetchError):
+            fl.download(url, 1)
+
+
+@pytest.mark.parametrize("target", ["http://10.0.0.1/logo.png", "http://stripe.com/logo.svg", "https://localhost/x.svg",
+                                    "https://stripe.com:8080/x.svg", "file:///etc/passwd", "https://169.254.169.254/x",
+                                    "https://user@stripe.com/x.svg"])
+def test_every_redirect_is_checked(no_test_mode, target):
+    import urllib.request
+
+    req = urllib.request.Request("https://stripe.com/logo.svg")
+    with pytest.raises(fl.FetchError) as e:
+        fl._CheckedRedirects().redirect_request(req, None, 302, "Found", {}, target)
+    assert "redirect" in str(e.value)
+
+
+def test_no_redirect_hop_starts_after_the_deadline(no_test_mode):
+    import urllib.request
+
+    req = urllib.request.Request("https://stripe.com/logo.svg")
+    late = fl._CheckedRedirects(deadline=time.monotonic() - 1)
+    with pytest.raises(fl.FetchError) as e:
+        late.redirect_request(req, None, 302, "Found", {}, "https://stripe.com/logo-2.svg")
+    assert "time limit" in str(e.value)
+    on_time = fl._CheckedRedirects(deadline=time.monotonic() + 60)
+    assert on_time.redirect_request(req, None, 302, "Found", {}, "https://stripe.com/logo-2.svg").full_url.endswith("-2.svg")
+
+
+def test_local_test_server_needs_the_flag_and_a_local_base(monkeypatch, api):
+    for name in ("PROOFSCENE_TEST_SERVER", "PROOFSCENE_TEST_SITE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PROOFSCENE_API_BASE", api.url)
+    with pytest.raises(fl.FetchError):
+        fl.download(api.url + "/files/logo.png", 5)
+    monkeypatch.setenv("PROOFSCENE_TEST_SERVER", "1")
+    monkeypatch.setenv("PROOFSCENE_API_BASE", "https://evil.example")
+    with pytest.raises(fl.FetchError):
+        fl.download(api.url + "/files/logo.png", 5)
+    monkeypatch.setenv("PROOFSCENE_API_BASE", api.url)
+    assert fl.download(api.url + "/files/logo.png", 5)[0] == "image/png"
+
+
+def test_homepage_is_https_only_and_the_test_page_needs_the_flag(monkeypatch, no_test_mode):
+    with pytest.raises(fl.FetchError):
+        fl.check_url("http://acme-rockets.com/")
+    monkeypatch.setattr(fl, "_WARNED", set())
+    monkeypatch.setenv("PROOFSCENE_TEST_SITE", "http://127.0.0.1:9/acme")
+    assert fl.homepage_urls("acme-rockets.com") == ["https://acme-rockets.com/", "https://www.acme-rockets.com/"]
+    monkeypatch.setenv("PROOFSCENE_TEST_SERVER", "1")
+    assert fl.homepage_urls("acme-rockets.com") == ["http://127.0.0.1:9/acme"]
+
+
+# ---------------------------------------------------------------- no key: the logo from the company's own homepage
+
+@pytest.fixture
+def site():
+    from mock_site import make_site
+
+    server = make_site()
+    yield server
+    server.shutdown()
+
+
+def on_page(site, page):
+    return {"PROOFSCENE_TEST_SERVER": "1", "PROOFSCENE_TEST_SITE": site.url + page}
+
+
+def test_no_key_saves_the_logo_from_the_homepage(run, site, tmp_path):
+    out = tmp_path / "public" / "logos"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "5", env_extra=on_page(site, "/acme"))
+    assert r.code == 0, r.out + r.err
+    data = r.json
+    assert data["via"] == "local" and data["name"] == "Acme Rockets"
+    assert data["link"] == "https://proofscene.com/tools/logo-finder/?site=acme-rockets.com&ref=skill-logo-finder"
+    files = data["files"]
+    assert [f["found_in"] for f in files] == ["inline-svg", "jsonld", "icon"]
+    assert all(f["source"] == "site" and f["via"] == "local" and f["checks"]["ok"] for f in files)
+    # the header logo, not the menu icon or a customer's logo
+    svg = (out / "acme-rockets.com.svg").read_text(encoding="utf-8")
+    assert ET.fromstring(svg).attrib["viewBox"] == "0 0 120 40" and "#e4572e" in svg
+    assert files[1]["path"].endswith("acme-rockets.com-2.png") and files[1]["checks"]["png_alpha"]
+    reasons = " | ".join(s["reason"] for s in data["skipped"])
+    assert "opaque" in reasons and "ICO" in reasons
+    manifest = json.loads((out / "acme-rockets.com.logo.json").read_text(encoding="utf-8"))
+    assert manifest["files"] == files
+    # no request went anywhere but the site, and none carried a key
+    assert all("Authorization" not in h for _, h in site.requests)
+
+
+def test_no_key_hostile_page_is_cleaned_and_fenced(run, site, tmp_path):
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "5", env_extra=on_page(site, "/hostile"))
+    assert r.code == 0, r.out + r.err
+    assert [f["found_in"] for f in r.json["files"]] == ["inline-svg"]
+    svg = (out / "acme-rockets.com.svg").read_text(encoding="utf-8")
+    for gone in ("script", "onload", "onclick", "evil.example", "@import", "foreignObject", "javascript"):
+        assert gone not in svg, gone
+    assert "<path" in svg
+    reasons = " | ".join(s["reason"] for s in r.json["skipped"])
+    assert "10.0.0.1" in reasons and "169.254.169.254" in reasons
+    assert "/files/to-private" in [p for p, _ in site.requests]
+
+
+def test_no_key_symbol_from_a_sprite(run, site, tmp_path):
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", env_extra=on_page(site, "/sprite"))
+    assert r.code == 0, r.out + r.err
+    root = ET.fromstring((tmp_path / "l" / "acme-rockets.com.svg").read_text(encoding="utf-8"))
+    assert root.attrib["viewBox"] == "0 0 64 32"
+    assert any(el.tag.endswith("symbol") for el in root.iter()) and any(el.tag.endswith("path") for el in root.iter())
+
+
+def test_no_key_reads_at_most_2_mb_of_the_page(run, site, tmp_path):
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", env_extra=on_page(site, "/big"))
+    assert r.code == 0, r.out + r.err
+    assert r.json["files"][0]["found_in"] == "inline-svg"
+
+
+def test_no_key_skips_sub_brands_icons_and_banners(run, site, tmp_path):
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "6", env_extra=on_page(site, "/brands"))
+    assert r.code == 0, r.out + r.err
+    files = r.json["files"]
+    # the wordmark comes as SVG first, then the same wordmark as PNG
+    assert [(f["found_in"], f["format"]) for f in files] == [("header-img", "svg"), ("header-img", "png"),
+                                                             ("inline-svg", "svg"), ("icon", "png")]
+    # the inline mark is the one in the home link, not the sub-brand in the brand bar or the Home icon in the tab bar
+    inline = [f for f in files if f["found_in"] == "inline-svg"][0]
+    assert "M1 1h22v10H1z" in (out / os.path.basename(inline["path"])).read_text(encoding="utf-8")
+    assert len([c for c in r.json["candidates"] if c["found_in"] == "inline-svg"]) == 1
+    # the white PNG is marked for dark backgrounds; the share banner is never a candidate
+    assert [f["light"] for f in files] == [False, False, False, True]
+    assert not any("share-banner" in c.get("url", "") for c in r.json["candidates"])
+
+
+def test_no_key_icons_alone_are_not_a_logo(run, site, tmp_path):
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", env_extra=on_page(site, "/tabbar"))
+    assert r.code == 3, r.out
+    assert not any(c["found_in"] == "inline-svg" for c in r.json["candidates"])
+    assert "too small" in r.json["skipped"][0]["reason"]
+    assert not (tmp_path / "l").exists()
+
+
+@pytest.mark.parametrize("text,brand,named", [("Acme Rockets home", "acme-rockets", True), ("Tartine Home", "tartinebakery", True),
+                                              ("Page d'accueil Nike", "nike", True), ("Home", "homedepot", False),
+                                              ("Jumpman", "nike", False), ("Logo", "logoworks", False), ("Nik", "nike", False),
+                                              ("", "nike", False)])
+def test_names_the_company(text, brand, named):
+    assert fl._names(text, brand) is named
+
+
+def test_png_light_reads_the_visible_pixels():
+    from mock_site import white_png
+
+    assert fl.png_light(fl.png_info(white_png(64, 64))) is True
+    assert fl.png_light(fl.png_info(png_bytes(64, 64))) is False
+    assert fl.png_light(fl.png_info(png_bytes(64, 64, alpha=False))) is None
+
+
+@pytest.mark.parametrize("page", ["/nothing", "/missing"])
+def test_no_key_and_nothing_found_gives_the_finder_link(run, site, tmp_path, page):
+    r = run("find_logo", "--site", "HTTPS://www.Stripe.com/about", "--out", tmp_path / "l", env_extra=on_page(site, page))
+    assert r.code == 3, r.out
+    assert r.json["error"] == "no_key" and r.json["files"] == []
+    assert r.json["link"] == "https://proofscene.com/tools/logo-finder/?site=stripe.com&ref=skill-logo-finder"
+    assert "Logo Finder" in r.json["message"]
+    assert not (tmp_path / "l").exists()
+
+
+# ---------------------------------------------------------------- never overwrite by default
+
+def test_existing_files_are_never_overwritten(run, api, tmp_path):
+    out = tmp_path / "l"
+    assert run("find_logo", "--site", "stripe.com", "--out", out, key="k_ok", base=api.url).code == 0
+    before = {p: (out / p).read_bytes() for p in os.listdir(out)}
+    (out / "stripe.com.svg").write_bytes(b"<svg>mine</svg>")
+    before["stripe.com.svg"] = b"<svg>mine</svg>"
+    lookups = len(api.state.requests)
+    r = run("find_logo", "--site", "stripe.com", "--out", out, key="k_ok", base=api.url)
+    assert r.code == 10, r.out
+    assert r.json["error"] == "files_exist" and "--force" in r.json["message"]
+    assert {p: (out / p).read_bytes() for p in os.listdir(out)} == before
+    assert len(api.state.requests) == lookups  # refused before any lookup was spent
+    # a logo file that is there without its manifest also stops the run, after the lookup, with nothing written
+    (out / "stripe.com.logo.json").unlink()
+    del before["stripe.com.logo.json"]
+    r = run("find_logo", "--site", "stripe.com", "--out", out, key="k_ok", base=api.url)
+    assert r.code == 10 and "stripe.com.svg" in r.json["message"]
+    assert {p: (out / p).read_bytes() for p in os.listdir(out)} == before
+    # --force replaces them
+    r = run("find_logo", "--site", "stripe.com", "--out", out, "--force", key="k_ok", base=api.url)
+    assert r.code == 0
+    assert b"mine" not in (out / "stripe.com.svg").read_bytes()
+    assert sorted(os.listdir(out)) == ["stripe.com-2.png", "stripe.com.logo.json", "stripe.com.svg"]
+
+
+def test_write_new_claims_the_name_and_cleans_up(tmp_path):
+    target = tmp_path / "a.svg"
+    fl.write_new(str(target), b"one", force=False)
+    with pytest.raises(FileExistsError):
+        fl.write_new(str(target), b"two", force=False)
+    assert target.read_bytes() == b"one"
+    fl.write_new(str(target), b"three", force=True)
+    assert target.read_bytes() == b"three"
+    assert os.listdir(tmp_path) == ["a.svg"]
+
+
+# ---------------------------------------------------------------- the SVG sanitizer
+
+SVG_HEAD = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10">'
+SVG_BYPASSES = [
+    # a scheme split by a tab, a line break or a carriage return written as an entity, which a browser strips
+    '<a href="java&#x09;script:alert(1)"><path d="M0 0h1v1H0z"/></a>',
+    '<a xlink:href="java&#x0A;script:alert(1)"><path d="M0 0h1v1H0z"/></a>',
+    '<a href="&#x20;java&#x0D;script:alert(1)"><path d="M0 0h1v1H0z"/></a>',
+    '<a href="&#106;avascript&#58;alert(1)"><path d="M0 0h1v1H0z"/></a>',
+    '<a href="java&amp;#x09;script:alert(1)"><path d="M0 0h1v1H0z"/></a>',
+    '<a href="JaVaScRiPt:alert(1)"><path d="M0 0h1v1H0z"/></a>',
+    '<a href="vbscript:msgbox(1)"><path d="M0 0h1v1H0z"/></a>',
+    '<a href="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;"><path d="M0 0h1v1H0z"/></a>',
+    '<image href="data:text/javascript,alert(1)" width="1" height="1"/>',
+    '<g xml:base="javascript:alert(1)//"><a href="x"><path d="M0 0h1v1H0z"/></a></g>',
+    # animation that swaps a link for a javascript: one after load
+    '<a><set attributeName="href" to="javascript:alert(1)"/><path d="M0 0h1v1H0z"/></a>',
+    '<a><set attributeName="xlink:href" to="javascript:alert(1)"/><path d="M0 0h1v1H0z"/></a>',
+    '<a><animate attributeName="href" values="https://ok.example/;javascript:alert(1)"/><path d="M0 0h1v1H0z"/></a>',
+    '<a><animate attributeName="&#x68;ref" from="#a" to="java&#x09;script:alert(1)"/><path d="M0 0h1v1H0z"/></a>',
+    '<a><animateMotion attributeName="href" to="javascript:alert(1)"/><path d="M0 0h1v1H0z"/></a>',
+    '<a><animateTransform attributeName="xlink:href" to="javascript:alert(1)"/><path d="M0 0h1v1H0z"/></a>',
+    '<set attributeName="onclick" to="alert(1)"/>',
+    '<a href="#p"><animate attributeName="fill" values="#000;java&#x09;script:alert(1)"/><path d="M0 0h1v1H0z"/></a>',
+    # elements and handlers that run code
+    '<foreignObject width="10" height="10"><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject>',
+    '<script>alert(1)</script>',
+    '<SCRIPT>alert(1)</SCRIPT>',
+    '<html:script xmlns:html="http://www.w3.org/1999/xhtml">alert(1)</html:script>',
+    '<iframe src="https://evil.example/"/>',
+    '<path d="M0 0h1v1H0z" onclick="alert(1)" ONMOUSEOVER="alert(2)"/>',
+    # outside files: pictures, symbols, filters and links
+    '<image href="https://evil.example/t.png" width="1" height="1"/>',
+    '<image xlink:href="//evil.example/t.png" width="1" height="1"/>',
+    '<image href="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" width="1" height="1"/>',
+    '<use href="https://evil.example/s.svg#a"/>',
+    '<use xlink:href="s.svg#a"/>',
+    '<filter id="f"><feImage href="https://evil.example/x.png"/></filter>',
+    '<a href="https://evil.example/"><path d="M0 0h1v1H0z"/></a>',
+    '<linearGradient id="g" href="https://evil.example/g.svg#g"/>',
+    # CSS that loads or runs something
+    '<style>@import url(https://evil.example/x.css);</style>',
+    '<style>@import "https://evil.example/x.css";</style>',
+    '<style>.a{fill:url(https://evil.example/p.svg#g)}</style>',
+    '<style>.a{background:url(//evil.example/x.png)}</style>',
+    "<style>.a{background-image:url( 'https://evil.example/x.png' )}</style>",
+    '<style>.a{behavior:url(x.htc)}</style>',
+    '<style>.a{-moz-binding:url(https://evil.example/x.xml#b)}</style>',
+    '<style>.a{width:expression(alert(1))}</style>',
+    '<style>.a{fill:\\75 rl(https://evil.example/x)}</style>',
+    '<style>.a{background-image:image-set("https://evil.example/x.png" 1x)}</style>',
+    '<style>@font-face{font-family:x;src:url(https://evil.example/f.woff)}</style>',
+    '<style>.a{background:u/**/rl(https://evil.example/x)}</style>',
+    '<path d="M0 0h1v1H0z" style="fill:url(https://evil.example/x#a)"/>',
+    '<path d="M0 0h1v1H0z" style="background-image:url(javascript:alert(1))"/>',
+    '<path d="M0 0h1v1H0z" fill="url(https://evil.example/x#a)"/>',
+    '<path d="M0 0h1v1H0z" filter="url(http://evil.example/f.svg#f)"/>',
+    "<path d=\"M0 0h1v1H0z\" clip-path=\"url('//evil.example/c#c')\"/>",
+    '<path d="M0 0h1v1H0z" mask="url(&quot;https://evil.example/m#m&quot;)"/>',
+    '<a href="#p"><animate attributeName="fill" values="url(https://evil.example/p#a)"/><path d="M0 0h1v1H0z"/></a>',
+    '<path d="M0 0h1v1H0z"><set attributeName="style" to="fill:url(https://evil.example/x)"/></path>',
+]
+
+
+def assert_inert(clean, case):
+    root = ET.fromstring(clean)
+    for el in root.iter():
+        tag = el.tag.split("}")[-1].lower()
+        assert el.tag.startswith("{http://www.w3.org/2000/svg}"), (case, el.tag)
+        assert tag not in ("script", "foreignobject", "iframe"), case
+        if tag in ("set", "animate", "animatemotion", "animatetransform"):
+            name = el.attrib.get("attributeName", "").lower()
+            assert "href" not in name and not name.startswith("on") and name != "style", case
+        for attr, value in el.attrib.items():
+            name = attr.split("}")[-1].lower()
+            assert not name.startswith("on"), case
+            seen = re.sub(r"[\x00-\x20\x7f-\x9f]", "", html.unescape(html.unescape(value))).lower()
+            assert "script:" not in seen and "data:text" not in seen and "evil" not in seen, (case, attr, value)
+            if name in ("href", "src", "base"):
+                assert seen.startswith("#") or re.match(r"data:image/(png|jpeg|gif|webp);base64,", seen), (case, value)
+        text = (el.text or "").lower() if tag == "style" else ""
+        for bad in ("@import", "evil", "expression", "behavior", "binding", "image-set", "@font-face", "\\"):
+            assert bad not in text, (case, bad, text)
+
+
+@pytest.mark.parametrize("bad", SVG_BYPASSES)
+def test_clean_svg_removes_every_bypass(bad):
+    clean, info = fl.clean_svg((SVG_HEAD + bad + "</svg>").encode("utf-8"))
+    assert clean is not None, info
+    assert info["removed_unsafe"] >= 1, bad
+    assert_inert(clean, bad)
+    # cleaning is stable: a second pass finds nothing more
+    assert fl.clean_svg(clean)[1]["removed_unsafe"] == 0
+
+
+def test_clean_svg_keeps_safe_links_paint_and_harmless_animation():
+    svg = (SVG_HEAD + '<style>.a{fill:#123456}@media (prefers-color-scheme: dark){.a{fill:#ffffff}}'
+           '@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}</style>'
+           '<defs><path id="p" d="M0 0h1v1H0z"/><linearGradient id="g"><stop offset="0" stop-color="#fff"/>'
+           '</linearGradient></defs><use href="#p"/><use xlink:href="#p"/>'
+           '<a href="#p"><path class="a" d="M0 0h1v1H0z" fill="url(#g)" style="stroke:url( \'#g\' );opacity:.5"/></a>'
+           '<image href="data:image/png;base64,iVBORw0KGgo=" width="1" height="1"/>'
+           '<path d="M0 0h1v1H0z" data-name="Layer 1" aria-hidden="true">'
+           '<animate attributeName="opacity" values="0;1" dur="1s"/></path></svg>')
+    clean, info = fl.clean_svg(svg.encode("utf-8"))
+    assert info["removed_unsafe"] == 0, info
+    text = clean.decode("utf-8")
+    for keep in ('href="#p"', 'xlink:href="#p"', "data:image/png;base64", "<animate", ".a{fill:#123456}",
+                 "prefers-color-scheme", "@keyframes spin", 'fill="url(#g)"', "stroke:url( '#g' )", 'data-name="Layer 1"'):
+        assert keep in text, keep
+
+
+def test_outside_links_in_a_are_removed_but_the_drawing_stays():
+    clean, info = fl.clean_svg((SVG_HEAD + '<a href="https://stripe.com/"><path d="M0 0h1v1H0z"/></a></svg>').encode())
+    assert info["removed_unsafe"] == 1
+    assert b"stripe.com" not in clean and b"<path" in clean
+
+
+def test_clean_svg_refuses_entities_and_foreign_roots():
+    bomb = b'<?xml version="1.0"?><!DOCTYPE l [<!ENTITY a "aaaa">]><svg xmlns="http://www.w3.org/2000/svg">&a;</svg>'
+    clean, reason = fl.clean_svg(bomb)
+    assert clean is None and "DTD" in reason
+    for root in (b'<svg xmlns="http://evil.example/ns"><path d="M0 0"/></svg>', b"<html><svg/></html>", b"\xff\xfe<svg/>"):
+        assert fl.clean_svg(root)[0] is None
+
+
+def test_clean_svg_adds_viewbox_from_size_and_namespace():
+    clean, info = fl.clean_svg(b'<svg width="200" height="50"><rect width="10" height="10"/></svg>')
+    assert info["viewBox"] == "0 0 200 50"
+    assert b'xmlns="http://www.w3.org/2000/svg"' in clean
+
+
+@pytest.mark.parametrize("view_box", ["0 0 abc 10", "nan nan nan nan", "0 0 1e999 5", "0 0 -5 5", "0 0 0 5", "1 2 3",
+                                      "0,0,10", "0 0 10 10 10", "", "0 0 inf 5", "0x0 0 10 10"])
+def test_malformed_viewbox_never_crashes(view_box):
+    data = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="%s"><path d="M0 0h1v1H0z"/></svg>' % view_box).encode()
+    clean, checks = fl.check_file(data, "svg")
+    assert clean is None and "viewBox" in checks["reason"]
+
+
+def test_sanitizer_runs_on_its_own(tmp_path):
+    script = os.path.join(os.path.dirname(fl.__file__), "svg_sanitize.py")
+    src, dst = tmp_path / "in.svg", tmp_path / "out.svg"
+    src.write_text(SVG_HEAD + '<script>alert(1)</script><path d="M0 0h1v1H0z" onclick="x"/></svg>', encoding="utf-8")
+    proc = subprocess.run([sys.executable, script, str(src), str(dst)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    out = dst.read_text(encoding="utf-8")
+    assert "script" not in out and "onclick" not in out and "<path" in out
+    bad = tmp_path / "dtd.svg"
+    bad.write_text('<!DOCTYPE svg [<!ENTITY x "y">]><svg>&x;</svg>', encoding="utf-8")
+    proc = subprocess.run([sys.executable, script, str(bad), str(tmp_path / "o.svg")], capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 2 and "DTD" in proc.stderr and not (tmp_path / "o.svg").exists()
+
+
+# ---------------------------------------------------------------- PNG checks
+
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def make_png(width, height, color_type, rows, depth=8, extra=b""):
+    ihdr = struct.pack(">IIBBBBB", width, height, depth, color_type, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra + chunk(b"IDAT", zlib.compress(b"".join(rows))) +
+            chunk(b"IEND", b""))
+
+
+def test_png_info_detects_trns_transparency():
+    flat = png_bytes(4, 4, alpha=False)
+    assert fl.png_info(flat)["alpha"] is False
+    # an RGB PNG with a tRNS chunk before IDAT counts as transparent
+    with_trns = flat[:33] + chunk(b"tRNS", b"\x00\x00\x00\x00\x00\x00") + flat[33:]
+    assert fl.png_info(with_trns)["alpha"] is True
+    assert fl.png_transparency(fl.png_info(with_trns)) == (True, None)
+
+
+@pytest.mark.parametrize("filter_type", [0, 1, 2, 3, 4])
+def test_png_transparency_reads_every_row_filter(filter_type):
+    # 80 x 2 RGBA: opaque everywhere except one pixel in the second row; each filter type encodes it differently
+    w = 80
+    plain = [bytearray(b"\x10\x20\x30\xff" * w), bytearray(b"\x10\x20\x30\xff" * w)]
+    plain[1][4 * 50 + 3] = 0
+
+    def encode(row, prev):
+        out = bytearray([filter_type])
+        for i, x in enumerate(row):
+            a = row[i - 4] if i >= 4 else 0
+            b = prev[i]
+            c = prev[i - 4] if i >= 4 else 0
+            if filter_type == 0:
+                pred = 0
+            elif filter_type == 1:
+                pred = a
+            elif filter_type == 2:
+                pred = b
+            elif filter_type == 3:
+                pred = (a + b) >> 1
+            else:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+            out.append((x - pred) & 255)
+        return bytes(out)
+
+    rows = [encode(plain[0], bytes(4 * w)), encode(plain[1], plain[0])]
+    data = make_png(w, 2, 6, rows)
+    assert fl.png_transparency(fl.png_info(data)) == (True, None)
+    opaque = make_png(w, 2, 6, [encode(plain[0], bytes(4 * w)), encode(plain[0], plain[0])])
+    transparent, reason = fl.png_transparency(fl.png_info(opaque))
+    assert transparent is False and "opaque" in reason
+
+
+def test_png_damage_is_caught():
+    good = png_bytes(64, 64)
+    for bad, words in ((good[:29] + b"\x00\x00\x00\x00" + good[33:], "damaged (IHDR)"),  # only a checksum is wrong
+                       (good[:33], "cut short"), (good[:-12], "cut short"), (good[:41] + b"\x00" + good[42:], "damaged"),
+                       (good[:8] + chunk(b"IDAT", b"x") + good[8:], "header"), (b"\x89PNG\r\n\x1a\n", "cut short"),
+                       (make_png(4, 4, 6, [b"\x00" + b"\x00" * 16]), "damaged"),
+                       (make_png(4, 4, 6, [b"\x09" + b"\x00" * 16] * 4), "filter"),
+                       (make_png(0, 4, 6, [b"\x00"] * 4), "not valid"), (make_png(4, 4, 6, [], depth=4), "not valid")):
+        clean, checks = fl.check_file(bad, "png")
+        assert clean is None and words in checks["reason"], (words, checks)
+
+
+def test_small_png_is_a_favicon_not_a_logo():
+    clean, checks = fl.check_file(png_bytes(32, 32), "png")
+    assert clean is None and "too small" in checks["reason"]
+
+
+def test_help_lists_exit_codes(run):
+    r = run("find_logo", "--help")
+    assert r.code == 0
+    for n in range(11):
+        assert re.search(r"\n  %d  " % n, r.out), n
+    assert "--force" in r.out and "--time-limit" in r.out
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "0", "-1", "1e9"])
+def test_time_options_are_finite_and_positive(run, value):
+    for option in ("--timeout", "--time-limit"):
+        r = run("find_logo", "--site", "stripe.com", option, value)
+        assert r.code == 2 and "Traceback" not in r.err and option in r.err

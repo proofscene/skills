@@ -1,0 +1,38 @@
+{
+  "name": "proofscene",
+  "displayName": "Proofscene",
+  "version": "1.0.0",
+  "description": "Agent skills for Proofscene: find any company's official logo as SVG or PNG and add it to a project, turn a logo into a 3D animation, spinning GIF, intro, 3D-print file or AR model with the right embed code, and turn print proof PDFs into interactive 3D proof links for client approval.",
+  "author": {
+    "name": "Proofscene",
+    "email": "hello@proofscene.com",
+    "url": "https://proofscene.com/"
+  },
+  "homepage": "https://proofscene.com/apps/",
+  "documentationUrl": "https://proofscene.com/apps/",
+  "repository": "https://github.com/proofscene/skills",
+  "license": "MIT",
+  "supportUrl": "https://proofscene.com/contact/",
+  "privacyPolicyUrl": "https://proofscene.com/privacy/",
+  "termsOfServiceUrl": "https://proofscene.com/terms/",
+  "icon": "./assets/icon.png",
+  "keywords": [
+    "3d logo",
+    "logo animation",
+    "3d logo animation",
+    "logo intro",
+    "spinning logo gif",
+    "logo to stl",
+    "3d print logo",
+    "logo finder",
+    "company logo",
+    "logo download",
+    "svg logo",
+    "card mockup",
+    "3d proof",
+    "print proof",
+    "packaging mockup",
+    "logo api",
+    "3d mockup"
+  ]
+}
