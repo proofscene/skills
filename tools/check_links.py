@@ -2,9 +2,13 @@
 """Link check for the skills and the README: every URL answers 200, and every proofscene.com page link carries the
 `ref=` token of the skill it sits in (a file to download, such as the sample proof PDF, needs none).
 
-    python tools/check_links.py            check every link (network)
-    python tools/check_links.py --offline  only the ref= rule (no network)
+    python tools/check_links.py                  check every link (network)
+    python tools/check_links.py --offline        only the ref= rule (no network)
+    python tools/check_links.py --after-publish  also the GitHub repository and the skills.sh page, which answer
+                                                 404 until github.com/proofscene/skills is public: run it right
+                                                 after publishing
 
+The default run skips the GitHub and skills.sh addresses and names them in its output.
 Exit codes: 0 all good, 1 a link failed or lacks its ref= token. Python 3.9+ standard library only.
 """
 import argparse
@@ -26,10 +30,12 @@ README_REFS = set(SKILL_REF.values()) | {"github-skills"}
 NO_REF_PATHS = ("/api/", "/developers/openapi.json", "/.well-known/")
 # files to download (the sample proof sheet), not pages
 NO_REF_EXTS = (".pdf", ".json", ".png", ".svg")
-SKIP_HOSTS = {"127.0.0.1", "localhost", "files.example.com", "files.example-print.com", "evil.example", "example.com",
-              "skills.sh"}
-SKIP_PREFIXES = ("https://proofscene.com/api/v1/jobs?", "https://yourcompany.proofscene.com", "https://github.com/proofscene/",
+SKIP_HOSTS = {"127.0.0.1", "localhost", "files.example.com", "files.example-print.com", "evil.example", "example.com"}
+SKIP_PREFIXES = ("https://proofscene.com/api/v1/jobs?", "https://yourcompany.proofscene.com",
                  "https://proofscene.com/api/v1/proofs", "https://proofscene.com/api/v1/jobs")
+# the public repository and its skills.sh page answer 404 until the repository is published; --after-publish checks them
+AFTER_PUBLISH_PREFIXES = ("https://github.com/proofscene/", "https://skills.sh/")
+AFTER_PUBLISH_REQUIRED = ("https://github.com/proofscene/skills", "https://skills.sh/proofscene/skills")
 USER_AGENT = "proofscene-skills-linkcheck/1.0 (+https://github.com/proofscene/skills)"
 
 
@@ -93,34 +99,60 @@ def fetch_status(url, timeout=30):
     return "error"
 
 
-def live_problems():
+def skipped(url):
+    parts = urllib.parse.urlsplit(url)
+    if parts.hostname in SKIP_HOSTS or url.startswith(SKIP_PREFIXES) or "<" in url or "{" in url:
+        return True
+    return parts.path.startswith("/api/") and parts.hostname == "proofscene.com"
+
+
+def after_publish_urls():
+    """The GitHub and skills.sh addresses in the docs, plus the two install pages the README promotes."""
+    found = set(AFTER_PUBLISH_REQUIRED)
+    for path in markdown_files():
+        found.update(u for u in links(path) if u.startswith(AFTER_PUBLISH_PREFIXES) and not skipped(u))
+    return sorted(found)
+
+
+def live_problems(after_publish=False):
     seen, problems = {}, []
     for path in markdown_files():
         for url in links(path):
-            parts = urllib.parse.urlsplit(url)
-            if parts.hostname in SKIP_HOSTS or url.startswith(SKIP_PREFIXES) or "<" in url or "{" in url:
-                continue
-            if parts.path.startswith("/api/") and parts.hostname == "proofscene.com":
+            if skipped(url) or (url.startswith(AFTER_PUBLISH_PREFIXES) and not after_publish):
                 continue
             if url not in seen:
                 seen[url] = fetch_status(url)
             if seen[url] != 200:
                 problems.append("%s: %s answered %s" % (os.path.relpath(path, ROOT), url, seen[url]))
+    if after_publish:
+        for url in AFTER_PUBLISH_REQUIRED:
+            if url not in seen:
+                seen[url] = fetch_status(url)
+            if seen[url] != 200 and not any(p.endswith(": %s answered %s" % (url, seen[url])) for p in problems):
+                problems.append("published repository: %s answered %s" % (url, seen[url]))
     return sorted(set(problems)), len(seen)
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="Check the links in the skills and the README.")
     p.add_argument("--offline", action="store_true", help="only check the ref= tokens, no network")
+    p.add_argument("--after-publish", action="store_true", help="also check the GitHub repository and skills.sh "
+                   "pages (they answer 404 until github.com/proofscene/skills is public)")
     args = p.parse_args(argv)
+    if args.offline and args.after_publish:
+        p.error("--after-publish fetches pages; leave out --offline")
     problems = ref_problems()
     checked = 0
     if not args.offline:
-        live, checked = live_problems()
+        live, checked = live_problems(after_publish=args.after_publish)
         problems += live
     for line in problems:
         sys.stdout.write(line + "\n")
     sys.stdout.write("%d problems, %d unique URLs fetched\n" % (len(problems), checked))
+    if not args.after_publish:
+        later = after_publish_urls()
+        sys.stdout.write("not checked until the repository is published (run --after-publish right after): %d URLs: %s\n"
+                         % (len(later), " ".join(later)))
     return 1 if problems else 0
 
 
