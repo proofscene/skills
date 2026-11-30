@@ -43,7 +43,6 @@ SHAPES = {"path", "rect", "circle", "ellipse", "polygon", "polyline", "line", "t
 NONE_VALUES = {"none", "transparent", "inherit", ""}
 PAINT_PROPS = ("fill", "stroke", "stop-color")
 STYLE_PAINT_RE = re.compile(r"(?<![\w-])(fill|stroke|stop-color)\s*:\s*([^;}\"']+)", re.I)
-_COMPOUND_RE = re.compile(r"^(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)$")
 
 
 def local(tag):
@@ -82,130 +81,59 @@ def style_paints(style):
     return [(m.group(1).lower(), m.group(2)) for m in STYLE_PAINT_RE.finditer(style or "")]
 
 
-# ---------------------------------------------------------------- CSS rules in <style>
+# ---------------------------------------------------------------- the paint each shape ends up with
 
-def _rules(css):
-    """(selector, declarations) for every rule, @media and @supports included."""
-    out = []
-    for prelude, body in svg_sanitize._css_blocks(css or ""):
-        if body is None:
-            continue
-        if prelude.startswith("@"):
-            if re.match(r"@(media|supports)\b", prelude, re.I):
-                out += _rules(body)
-            continue
-        out.append((prelude, body))
-    return out
+NOT_SHOWN = {"clippath", "style", "title", "desc", "metadata"}  # what these hold never shows its own paint
 
 
-def _parse_selector(selector):
-    """[(compound, combinator)] for selectors made of tag, .class, #id and * joined by spaces or >; None otherwise."""
-    tokens = re.findall(r"[^\s>]+|>", selector.strip())
-    comps, comb = [], " "
-    for tok in tokens:
-        if tok == ">":
-            if not comps or comb == ">":
-                return None
-            comb = ">"
-            continue
-        m = _COMPOUND_RE.match(tok)
-        if not m or not tok:
-            return None
-        tag = (m.group(1) or "*").lower()
-        classes = set(re.findall(r"\.([\w-]+)", m.group(2)))
-        ids = set(re.findall(r"#([\w-]+)", m.group(2)))
-        comps.append(((tag, classes, ids), comb))
-        comb = " "
-    return comps or None
-
-
-def _compound_ok(el, compound):
-    tag, classes, ids = compound
-    if tag != "*" and local(el.tag) != tag:
-        return False
-    if classes and not classes <= set((el.attrib.get("class") or "").split()):
-        return False
-    return not ids or ids == {el.attrib.get("id")}
-
-
-def _matches(el, comps, i, parents):
-    if not _compound_ok(el, comps[i][0]):
-        return False
-    if i == 0:
-        return True
-    parent = parents.get(el)
-    if comps[i][1] == ">":
-        return parent is not None and _matches(parent, comps, i - 1, parents)
-    while parent is not None:
-        if _matches(parent, comps, i - 1, parents):
-            return True
-        parent = parents.get(parent)
-    return False
-
-
-def css_fills(root):
-    """([(parsed selector, fill)], whether some rule sets a fill on a selector too complex to match here)."""
-    rules, unknown = [], False
-    for el in root.iter():
-        if local(el.tag) != "style":
-            continue
-        for selector_list, body in _rules(el.text):
-            fills = [v for p, v in style_paints(body) if p == "fill"]
-            if not fills:
-                continue
-            for selector in selector_list.split(","):
-                comps = _parse_selector(selector)
-                if comps is None:
-                    unknown = True
-                else:
-                    rules.append((comps, fills[-1]))
-    return rules, unknown
+def _effective(declared, prop, inherited):
+    value = (declared.get(prop) or "").strip()
+    return inherited if not value or value.lower() == "inherit" else value
 
 
 def colors_used(root):
-    """Every paint the logo draws with; an unpainted shape counts as black, as SVG draws it. A fill set by a class or
-    id rule in <style> paints the shapes it matches."""
+    """Every paint the logo is drawn with: the fill and stroke each shape ends up with after the cascade (its style
+    attribute, then the <style> rules that match it by specificity and order, then its own attributes, then what it
+    inherits). A shape with no fill anywhere counts as black, as SVG draws it. Rules that match no shape that is shown
+    (an unused class, a hidden group, a clip path) add nothing; a rule whose selector is too complex to match here
+    counts as if it applied. The paint a shape has without the rules inside @media and @supports (another screen or
+    color scheme) counts too, so a logo that is several colors in one scheme is never painted over."""
+    styles = svg_sanitize.Styles(root)
     found = set()
-    parents = {child: parent for parent in root.iter() for child in parent}
-    rules, unknown = css_fills(root)
-
-    def own_fill(el):
-        for prop, value in style_paints(el.attrib.get("style")):
-            if prop == "fill":
-                return value
-        for comps, value in rules:
-            if _matches(el, comps, len(comps) - 1, parents):
-                return value
-        if "fill" in el.attrib:
-            return el.attrib["fill"]
-        return None
-
-    for el in root.iter():
-        name = local(el.tag)
-        if name == "style":
-            for _, value in style_paints(el.text):
-                c = norm_color(value)
-                if c:
-                    found.add(c)
-            continue
-        if name == "image" and any(local(k) == "href" for k in el.attrib):
-            found.add("picture")
+    unknown_fill = False
+    for decls in styles.unmatched:
         for prop in PAINT_PROPS:
-            if prop in el.attrib:
-                c = norm_color(el.attrib[prop])
-                if c:
-                    found.add(c)
-        for _, value in style_paints(el.attrib.get("style")):
-            c = norm_color(value)
+            c = norm_color(decls.get(prop, ""))
             if c:
                 found.add(c)
+        unknown_fill = unknown_fill or "fill" in decls
+
+    def walk(el, fill, stroke, conditional):
+        name = local(el.tag)
+        if name in NOT_SHOWN:
+            return
+        declared = styles.declared(el, conditional)
+        if (declared.get("display") or "").strip().lower() == "none":
+            return
+        fill, stroke = _effective(declared, "fill", fill), _effective(declared, "stroke", stroke)
+        if name == "image" and any(local(k) == "href" for k in el.attrib):
+            found.add("picture")
         if name in SHAPES:
-            node, fill = el, None
-            while node is not None and fill is None:
-                fill = own_fill(node)
-                node = parents.get(node)
-            if fill is None and not unknown:
-                found.add("#000000")
+            if fill is None:
+                if conditional and not unknown_fill:
+                    found.add("#000000")
+            else:
+                c = norm_color(fill)
+                if c:
+                    found.add(c)
+            c = norm_color(stroke or "")
+            if c:
+                found.add(c)
+        for child in el:
+            walk(child, fill, stroke, conditional)
+
+    walk(root, None, None, True)
+    walk(root, None, None, False)
     return found
 
 

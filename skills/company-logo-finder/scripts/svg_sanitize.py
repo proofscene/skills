@@ -437,17 +437,18 @@ def local_name(el):
     return _split(el.tag)[1] if isinstance(el.tag, str) else ""
 
 
-def style_rules(css):
-    """(selector list, declarations) for every rule of a style sheet, @media and @supports included."""
+def style_rules(css, _conditional=False):
+    """(selector list, declarations, conditional) for every rule of a style sheet; rules inside @media and @supports
+    are included and marked conditional (they apply only on some screens or in some color schemes)."""
     out = []
     for prelude, body in _css_blocks(css or ""):
         if body is None:
             continue
         if prelude.startswith("@"):
             if re.match(r"@(media|supports)\b", prelude, re.I):
-                out += style_rules(body)
+                out += style_rules(body, True)
             continue
-        out.append((prelude, body))
+        out.append((prelude, body, _conditional))
     return out
 
 
@@ -511,7 +512,7 @@ class Styles:
         for el in root.iter():
             if local_name(el) != "style":
                 continue
-            for selector_list, body in style_rules(el.text):
+            for selector_list, body, conditional in style_rules(el.text):
                 decls = declarations(body)
                 for selector in selector_list.split(","):
                     comps = parse_selector(selector)
@@ -522,7 +523,7 @@ class Styles:
                     key = ("#", next(iter(ids))) if ids else (".", next(iter(classes))) if classes else ("", tag)
                     spec = (sum(len(c[0][2]) for c in comps), sum(len(c[0][1]) for c in comps),
                             sum(c[0][0] != "*" for c in comps))
-                    self.by_key.setdefault(key, []).append((spec, order, comps, decls))
+                    self.by_key.setdefault(key, []).append((spec, order, comps, decls, conditional))
                     order += 1
 
     def _matches(self, el, comps, i):
@@ -542,10 +543,11 @@ class Styles:
             parent = self.parents.get(parent)
         return False
 
-    def declared(self, el):
-        """{property: value} the element declares after the cascade (inherited values are not included)."""
-        if el in self.memo:
-            return self.memo[el]
+    def declared(self, el, conditional=True):
+        """{property: value} the element declares after the cascade (inherited values are not included); without the
+        rules inside @media and @supports when conditional is False."""
+        if (el, conditional) in self.memo:
+            return self.memo[(el, conditional)]
         out = {k.lower(): v for k, v in el.attrib.items() if not k.startswith("{")}
         keys = [("", "*"), ("", local_name(el).lower())] + [(".", c) for c in (el.get("class") or "").split()]
         if el.get("id"):
@@ -553,12 +555,12 @@ class Styles:
         found = []
         for key in keys:
             for rule in self.by_key.get(key, ()):
-                if self._matches(el, rule[2], len(rule[2]) - 1):
+                if (conditional or not rule[4]) and self._matches(el, rule[2], len(rule[2]) - 1):
                     found.append(rule)
-        for _, _, _, decls in sorted(found, key=lambda r: (r[0], r[1])):
-            out.update(decls)
+        for rule in sorted(found, key=lambda r: (r[0], r[1])):
+            out.update(rule[3])
         out.update(declarations(el.get("style")))
-        self.memo[el] = out
+        self.memo[(el, conditional)] = out
         return out
 
 

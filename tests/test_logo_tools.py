@@ -241,6 +241,57 @@ def test_class_paint_beside_an_unpainted_shape_is_two_colors(run, tmp_path):
     assert r.code == 4 and "#000000" in r.err and "#ff0000" in r.err
 
 
+ONE_PAINT_AFTER_THE_CASCADE = [
+    # Codex's case: an unused red rule beside the black rule that paints the only path
+    ("unused rule", '<style>.unused{fill:#ff0000}.a{fill:#000000}</style><path class="a" d="M0 0h10v10H0z"/>'),
+    ("unused id and tag rules", '<style>#nothing{fill:red}circle{stroke:blue}path{fill:#000000}</style>'
+                                '<path d="M0 0h10v10H0z"/>'),
+    ("rule for a shape that is never shown", '<style>.h{fill:#ff0000}</style><g display="none"><path class="h" '
+                                             'd="M0 0h1v1H0z"/></g><path fill="#000000" d="M0 0h10v10H0z"/>'),
+    ("rule for a clip path", '<style>.c{fill:#ff0000}</style><clipPath id="k"><rect class="c" width="9" height="9"/>'
+                             '</clipPath><path clip-path="url(#k)" fill="#000000" d="M0 0h10v10H0z"/>'),
+    ("an id rule beats a class rule", '<style>#p{fill:#000000}.a{fill:#ff0000}</style><path id="p" class="a" '
+                                      'd="M0 0h10v10H0z"/>'),
+    ("a later rule beats an earlier one", '<style>.a{fill:#ff0000}.a{fill:#000000}</style><path class="a" '
+                                          'd="M0 0h10v10H0z"/>'),
+    ("a rule beats the attribute", '<style>path{fill:#000000}</style><path fill="#ff0000" d="M0 0h10v10H0z"/>'),
+    ("the style attribute beats a rule", '<style>.a{fill:#ff0000}</style><path class="a" style="fill:#000000" '
+                                         'd="M0 0h10v10H0z"/>'),
+    ("a group's paint that every shape overrides", '<g fill="#ff0000"><path fill="#000000" d="M0 0h10v10H0z"/></g>'),
+    ("an unused gradient", '<defs><linearGradient id="g"><stop offset="0" stop-color="#ff0000"/></linearGradient>'
+                           '</defs><path fill="#000000" d="M0 0h10v10H0z"/>'),
+]
+
+
+@pytest.mark.parametrize("label,svg", ONE_PAINT_AFTER_THE_CASCADE, ids=[c[0] for c in ONE_PAINT_AFTER_THE_CASCADE])
+def test_only_paint_that_reaches_a_shown_shape_counts(run, tmp_path, label, svg):
+    text = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">%s</svg>' % svg
+    assert rc.colors_used(ET.fromstring(text)) == {"#000000"}, label
+    write(tmp_path / "in.svg", text)
+    r = run("svg_recolor", "--color", "white", "in.svg", "out.svg")
+    assert r.code == 0, (label, r.err)
+    out = (tmp_path / "out.svg").read_text(encoding="utf-8")
+    assert "#000000" not in out and "#ffffff" in out
+
+
+@pytest.mark.parametrize("svg,colors", [
+    ('<style>.a{fill:#ff0000}</style><path class="a" d="M0 0h5v5H0z"/><path fill="#000000" d="M5 5h5v5H5z"/>',
+     {"#ff0000", "#000000"}),
+    ('<style>path{stroke:#ff0000}</style><path fill="#000000" d="M0 0h5v5H0z"/>', {"#ff0000", "#000000"}),
+    ('<g fill="#ff0000"><path d="M0 0h5v5H0z"/></g><path fill="#000000" d="M5 5h5v5H5z"/>', {"#ff0000", "#000000"}),
+    # a rule too complex to match here still counts, so a hover color is never painted over by mistake
+    ('<style>path:hover{fill:#ff0000}</style><path fill="#000000" d="M0 0h5v5H0z"/>', {"#ff0000", "#000000"}),
+    # two colors in the light scheme, one in the dark: the light scheme's details still count
+    ('<style>.a{fill:#000000}.b{fill:#ff0000}@media (prefers-color-scheme: dark){.a,.b{fill:#ffffff}}</style>'
+     '<path class="a" d="M0 0h5v5H0z"/><path class="b" d="M5 5h5v5H5z"/>', {"#000000", "#ff0000", "#ffffff"}),
+])
+def test_paint_that_reaches_shapes_is_still_counted(run, tmp_path, svg, colors):
+    text = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">%s</svg>' % svg
+    assert rc.colors_used(ET.fromstring(text)) == colors
+    write(tmp_path / "in.svg", text)
+    assert run("svg_recolor", "--color", "white", "in.svg", "out.svg").code == 4
+
+
 def test_recolor_output_is_clean(run, tmp_path):
     write(tmp_path / "in.svg", '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
                                'viewBox="0 0 10 10" onload="alert(1)"><script>alert(2)</script>'
