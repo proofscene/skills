@@ -19,7 +19,7 @@ import xml.parsers.expat
 import zipfile
 import zlib
 
-VERSION = "1.1.0"
+VERSION = "1.0.0"
 PRINT_WIDTHS = (50, 80, 100, 150, 200)
 
 # Limits sized for logo prints (a detailed logo is well under 500,000 triangles); a larger file is refused, not guessed.

@@ -19,7 +19,7 @@ import subprocess
 import sys
 import zipfile
 
-VERSION = "1.1.0"
+VERSION = "1.0.0"
 MODEL_VIEWER = "https://cdn.jsdelivr.net/npm/@google/model-viewer@4.4.0/dist/model-viewer.min.js"
 EMAIL_MAX_WIDTH = 320
 EMAIL_BUDGET_BYTES = 50 * 1024
