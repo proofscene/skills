@@ -237,7 +237,7 @@ def test_component_diamond_is_not_a_cycle(run, tmp_path):
 
 def test_strict_fails_when_a_check_was_skipped(tmp_path, monkeypatch, capsys):
     binary_stl(tmp_path / "f.stl", box_triangles(100, 40, 4))
-    monkeypatch.setattr(si, "EDGE_CHECK_LIMIT", 5)
+    monkeypatch.setattr(si, "EDGE_CHECK_CORNERS", 5)  # the box has 8 corners
     assert si.main([str(tmp_path / "f.stl")]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["checks_skipped"] and "watertight" not in out
