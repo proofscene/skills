@@ -605,15 +605,22 @@ def sniff_ext(data, mime, kind):
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _PNG_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
 _PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+# the seven Adam7 passes of an interlaced PNG: first column, first row, column step, row step
+_ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+MAX_PNG_ROW_BYTES = 256 * 1024 * 1024   # the decoded rows a PNG may promise; a logo needs a small fraction of this
+KEEP_PNG_ROW_BYTES = 64 * 1024 * 1024   # rows kept in memory for the transparency and color reading
 
 
 def png_info(data):
-    """Read every chunk of a PNG and check it is whole: the header first, each chunk's length and checksum, image data
-    and the end chunk. Returns width, height, color type, bit depth, interlace, whether it can be transparent (an
-    alpha channel or a tRNS chunk) and the joined image data. Raises ValueError with the reason."""
+    """Read every chunk of a PNG and decode its whole image stream: the header first; each chunk's length, name and
+    checksum; a palette where the color type needs one; the image data in one run, inflating to exactly the rows the
+    header promises (each of the seven Adam7 passes of an interlaced picture), every row with a valid filter; a zlib
+    stream that ends cleanly with nothing after it; and the end chunk. Returns width, height, color type, bit depth,
+    interlace, whether it can be transparent (an alpha channel or a valid tRNS chunk), the palette, the passes and
+    the decoded rows. Raises ValueError with the reason."""
     if data[:8] != PNG_SIGNATURE:
         raise ValueError("not a PNG")
-    pos, ihdr, idat, trns, ended = 8, None, [], None, False
+    pos, ihdr, idat, trns, plte, ended, idat_closed = 8, None, [], None, None, False, False
     while pos < len(data):
         if pos + 12 > len(data):
             raise ValueError("the PNG is cut short")
@@ -624,38 +631,116 @@ def png_info(data):
         body = data[pos + 8:pos + 8 + length]
         if zlib.crc32(kind + body) & 0xFFFFFFFF != int.from_bytes(data[pos + 8 + length:pos + 12 + length], "big"):
             raise ValueError("a PNG chunk is damaged (%s)" % kind.decode("latin-1"))
+        if not kind.isalpha():
+            raise ValueError("a PNG chunk is damaged (its name is not four letters)")
         if ihdr is None and kind != b"IHDR":
             raise ValueError("the PNG does not start with its header chunk")
         if kind == b"IHDR":
             if ihdr is not None or length != 13:
                 raise ValueError("the PNG header chunk is not valid")
             ihdr = body
+        elif kind == b"PLTE":
+            if idat or plte is not None or not 3 <= length <= 768 or length % 3:
+                raise ValueError("the PNG palette is not valid")
+            plte = body
         elif kind == b"tRNS":
-            trns = body
+            if not idat:  # decoders ignore transparency given after the image data
+                trns = body
         elif kind == b"IDAT":
+            if idat_closed:
+                raise ValueError("the PNG image data is split by other chunks")
             idat.append(body)
         elif kind == b"IEND":
             ended = True
             break
+        elif not kind[0] & 0x20:  # an upper-case first letter marks a chunk a decoder must understand
+            raise ValueError("the PNG has a critical chunk no decoder knows (%s)" % kind.decode("latin-1"))
+        if idat and kind != b"IDAT":
+            idat_closed = True
         pos += 12 + length
     if ihdr is None or not ended:
         raise ValueError("the PNG is cut short (no end chunk)")
     if not idat:
         raise ValueError("the PNG has no image data")
     width, height = int.from_bytes(ihdr[0:4], "big"), int.from_bytes(ihdr[4:8], "big")
-    depth, color, interlace = ihdr[8], ihdr[9], ihdr[12]
-    if not (0 < width <= 100000 and 0 < height <= 100000) or depth not in _PNG_DEPTHS.get(color, ()) or interlace > 1:
+    depth, color, compression, filtering, interlace = ihdr[8], ihdr[9], ihdr[10], ihdr[11], ihdr[12]
+    if (not (0 < width <= 100000 and 0 < height <= 100000) or depth not in _PNG_DEPTHS.get(color, ()) or compression
+            or filtering or interlace > 1):
         raise ValueError("the PNG header is not valid")
-    return {"width": width, "height": height, "color_type": color, "bit_depth": depth, "interlace": interlace,
-            "alpha": color in (4, 6) or trns is not None, "trns": trns, "idat": b"".join(idat)}
+    if color == 3 and plte is None:
+        raise ValueError("the PNG uses a palette but has none")
+    if trns is not None and not (color == 0 and len(trns) == 2 or color == 2 and len(trns) == 6 or
+                                 color == 3 and 0 < len(trns) <= len(plte) // 3):
+        trns = None  # decoders ignore a tRNS chunk of the wrong size: it makes nothing transparent
+    info = {"width": width, "height": height, "color_type": color, "bit_depth": depth, "interlace": interlace,
+            "alpha": color in (4, 6) or trns is not None, "trns": trns, "plte": plte}
+    _png_decode(info, b"".join(idat))
+    return info
 
 
-def _unfilter_rows(raw, width, height, bpp, offsets):
+def _png_passes(info):
+    """(first column, first row, column step, row step, width, height, row bytes, offset) of every pass that holds
+    pixels: the whole picture, or the non-empty Adam7 passes of an interlaced one in the order they are stored; and
+    the total of the decoded rows."""
+    width, height = info["width"], info["height"]
+    bits = _PNG_CHANNELS[info["color_type"]] * info["bit_depth"]
+    out, offset = [], 0
+    for x0, y0, dx, dy in (_ADAM7 if info["interlace"] else ((0, 0, 1, 1),)):
+        pw, ph = (width - x0 + dx - 1) // dx, (height - y0 + dy - 1) // dy
+        if pw and ph:
+            stride = (pw * bits + 7) // 8
+            out.append((x0, y0, dx, dy, pw, ph, stride, offset))
+            offset += ph * (stride + 1)
+    return out, offset
+
+
+def _png_decode(info, idat):
+    """Inflate the whole image stream a piece at a time and check it: exactly the promised row bytes, a valid filter
+    at the start of every row of every pass, a zlib stream that ends with nothing after it. Keeps the rows (for the
+    transparency and color reading) when they are small enough."""
+    passes, total = _png_passes(info)
+    if total > MAX_PNG_ROW_BYTES:
+        raise ValueError("the PNG is too large to check (%d MB of pixels)" % (total >> 20))
+    rows = (start + r * (stride + 1) for _, _, _, _, _, ph, stride, start in passes for r in range(ph))
+    next_row = next(rows, None)
+    keep = bytearray() if total <= KEEP_PNG_ROW_BYTES else None
+    d = zlib.decompressobj()
+    got, pending = 0, idat
+    try:
+        while True:
+            piece = d.decompress(pending, 1 << 20)
+            pending = d.unconsumed_tail
+            if piece:
+                if got + len(piece) > total:
+                    raise ValueError("the PNG image data is damaged (more rows than its header promises)")
+                while next_row is not None and next_row < got + len(piece):
+                    if piece[next_row - got] > 4:
+                        raise ValueError("the PNG image data is damaged (row filter %d)" % piece[next_row - got])
+                    next_row = next(rows, None)
+                got += len(piece)
+                if keep is not None:
+                    keep += piece
+            elif not pending or d.eof:
+                break
+    except zlib.error:
+        raise ValueError("the PNG image data is damaged (it does not inflate)")
+    if got < total:
+        raise ValueError("the PNG image data is damaged (cut short: %d of %d bytes)" % (got, total))
+    if not d.eof:
+        raise ValueError("the PNG image data is damaged (its zlib stream does not end)")
+    if d.unused_data:
+        raise ValueError("the PNG image data is damaged (extra bytes after its end)")
+    info["passes"] = passes
+    info["raw"] = bytes(keep) if keep is not None else None
+
+
+def _unfilter_rows(raw, width, height, bpp, offsets, start=0):
     """Undo the PNG row filters for the bytes at the given offsets of each pixel (each byte position filters on its
-    own, so one channel can be read without the others). Yields {offset: row bytes} for every row."""
+    own, so one channel can be read without the others), for one pass whose rows begin at start. Yields {offset: row
+    bytes} for every row."""
     stride = width * bpp
     prev = {o: bytes(width) for o in offsets}
-    pos = 0
+    pos = start
     for _ in range(height):
         ftype = raw[pos]
         line = raw[pos + 1:pos + 1 + stride]
@@ -690,19 +775,12 @@ def _unfilter_rows(raw, width, height, bpp, offsets):
         yield row
 
 
-def _png_raw(info):
-    """The PNG's decompressed rows (once), checked against the size the header promises."""
-    if "raw" not in info:
-        bpp = _PNG_CHANNELS[info["color_type"]] * info["bit_depth"] // 8
-        expected = info["height"] * (info["width"] * bpp + 1)
-        try:
-            raw = zlib.decompressobj().decompress(info["idat"], expected + 1)
-        except zlib.error:
-            raise ValueError("the PNG image data is damaged")
-        if len(raw) != expected:
-            raise ValueError("the PNG image data is damaged (wrong size)")
-        info["raw"] = raw
-    return info["raw"]
+def _png_rows(info, offsets):
+    """{offset: row bytes} for every row of every pass of an 8- or 16-bit PNG whose rows were kept."""
+    bpp = _PNG_CHANNELS[info["color_type"]] * info["bit_depth"] // 8
+    for _, _, _, _, pw, ph, _, start in info["passes"]:
+        for row in _unfilter_rows(info["raw"], pw, ph, bpp, offsets, start):
+            yield row
 
 
 def png_transparency(info):
@@ -710,10 +788,10 @@ def png_transparency(info):
     color, depth = info["color_type"], info["bit_depth"]
     if color in (4, 6):
         bpp = _PNG_CHANNELS[color] * depth // 8
-        if info["interlace"] or info["width"] * info["height"] > 4000000:
-            return True, None  # the alpha channel is trusted for interlaced and very large pictures
+        if info["raw"] is None or info["width"] * info["height"] > 4000000:
+            return True, None  # the alpha channel is trusted for very large pictures (their whole stream is checked)
         offsets = list(range(bpp - depth // 8, bpp))
-        for row in _unfilter_rows(_png_raw(info), info["width"], info["height"], bpp, offsets):
+        for row in _png_rows(info, offsets):
             if any(row[o].count(255) != len(row[o]) for o in offsets):
                 return True, None
         return False, "the PNG has an alpha channel but every pixel is opaque (no transparent background)"
@@ -728,11 +806,10 @@ def png_light(info):
     """True when the visible pixels of an 8-bit RGBA or gray-alpha PNG are white or near white (a logo drawn for dark
     backgrounds), False when they are not, None when the picture is not read that far (other formats, over 1 MP)."""
     color = info["color_type"]
-    if color not in (4, 6) or info["bit_depth"] != 8 or info["interlace"] or info["width"] * info["height"] > 1000000:
+    if color not in (4, 6) or info["bit_depth"] != 8 or info["raw"] is None or info["width"] * info["height"] > 1000000:
         return None
-    bpp = _PNG_CHANNELS[color]
     total = count = 0.0
-    for row in _unfilter_rows(_png_raw(info), info["width"], info["height"], bpp, list(range(bpp))):
+    for row in _png_rows(info, list(range(_PNG_CHANNELS[color]))):
         if color == 6:
             for r, g, b, a in zip(row[0], row[1], row[2], row[3]):
                 if a >= 128:

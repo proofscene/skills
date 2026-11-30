@@ -14,6 +14,7 @@ find_logo.py and svg_recolor.py use this module; it also runs on its own:
 Python 3.9+ standard library only. Reads and writes local files only.
 """
 import argparse
+import base64
 import html
 import math
 import re
@@ -56,7 +57,6 @@ LINKING = {"a", "use", "image", "feImage", "textPath", "mpath", "linearGradient"
            "animate", "animateMotion", "animateTransform", "set"}
 NOT_DRAWN = {"defs", "clipPath", "mask", "symbol", "marker", "pattern", "linearGradient", "radialGradient", "filter",
              "title", "desc", "style"}
-DRAWN = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "use", "image"}
 
 ATTRIBUTES = (
     # core and structure
@@ -426,13 +426,329 @@ def _copy(el, count):
     return new
 
 
-def _draws(el, hidden=False):
-    name = _split(el.tag)[1]
-    if name in NOT_DRAWN:
-        hidden = True
-    if not hidden and name in DRAWN:
-        return True
-    return any(_draws(child, hidden) for child in el)
+# ---------------------------------------------------------------- the cascade, for what is drawn and how it is painted
+
+_COMPOUND_RE = re.compile(r"^(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)$")
+_IMPORTANT_RE = re.compile(r"\s*!\s*important\s*$", re.I)
+MAX_STYLE_WORK = 2000000  # selector steps one file may take; a logo needs a tiny fraction of this
+
+
+def local_name(el):
+    return _split(el.tag)[1] if isinstance(el.tag, str) else ""
+
+
+def style_rules(css):
+    """(selector list, declarations) for every rule of a style sheet, @media and @supports included."""
+    out = []
+    for prelude, body in _css_blocks(css or ""):
+        if body is None:
+            continue
+        if prelude.startswith("@"):
+            if re.match(r"@(media|supports)\b", prelude, re.I):
+                out += style_rules(body)
+            continue
+        out.append((prelude, body))
+    return out
+
+
+def declarations(text):
+    """{property: value} of a style attribute or a rule's body (later wins, !important dropped)."""
+    out = {}
+    for decl in _split_top(text or "", ";"):
+        if ":" in decl:
+            prop, value = decl.split(":", 1)
+            prop = prop.strip().lower()
+            if prop:
+                out[prop] = _IMPORTANT_RE.sub("", value.strip())
+    return out
+
+
+def parse_selector(selector):
+    """[((tag, classes, ids), combinator)] for a selector made of tag, .class, #id and * joined by spaces or >; None
+    for anything more complex (pseudo-classes, attributes, sibling combinators)."""
+    tokens = re.findall(r"[^\s>]+|>", selector.strip())
+    comps, comb = [], " "
+    for tok in tokens:
+        if tok == ">":
+            if not comps or comb == ">":
+                return None
+            comb = ">"
+            continue
+        m = _COMPOUND_RE.match(tok)
+        if not m or not tok:
+            return None
+        tag = (m.group(1) or "*").lower()
+        classes = frozenset(re.findall(r"\.([\w-]+)", m.group(2)))
+        ids = frozenset(re.findall(r"#([\w-]+)", m.group(2)))
+        comps.append(((tag, classes, ids), comb))
+        comb = " "
+    return comps or None
+
+
+def _compound_ok(el, compound):
+    tag, classes, ids = compound
+    if tag != "*" and local_name(el).lower() != tag:
+        return False
+    if classes and not classes <= set((el.attrib.get("class") or "").split()):
+        return False
+    return not ids or ids == {el.attrib.get("id")}
+
+
+class Styles:
+    """What each element of a clean SVG declares, in cascade order: its presentation attributes, then the <style>
+    rules that match it (by specificity, then order), then its style attribute. Selectors are matched for tag, .class,
+    #id, * and the descendant and child combinators; a rule with a more complex selector is listed in `unmatched`."""
+
+    def __init__(self, root):
+        self.parents = {child: parent for parent in root.iter() for child in parent}
+        self.ids = {}
+        for el in root.iter():
+            ident = el.get("id")
+            if ident and ident not in self.ids:
+                self.ids[ident] = el
+        self.unmatched, self.by_key, self.memo, self.work = [], {}, {}, 0
+        order = 0
+        for el in root.iter():
+            if local_name(el) != "style":
+                continue
+            for selector_list, body in style_rules(el.text):
+                decls = declarations(body)
+                for selector in selector_list.split(","):
+                    comps = parse_selector(selector)
+                    if comps is None:
+                        self.unmatched.append(decls)
+                        continue
+                    tag, classes, ids = comps[-1][0]
+                    key = ("#", next(iter(ids))) if ids else (".", next(iter(classes))) if classes else ("", tag)
+                    spec = (sum(len(c[0][2]) for c in comps), sum(len(c[0][1]) for c in comps),
+                            sum(c[0][0] != "*" for c in comps))
+                    self.by_key.setdefault(key, []).append((spec, order, comps, decls))
+                    order += 1
+
+    def _matches(self, el, comps, i):
+        self.work += 1
+        if self.work > MAX_STYLE_WORK:
+            raise SvgError("has style rules too many or too complex to check")
+        if not _compound_ok(el, comps[i][0]):
+            return False
+        if i == 0:
+            return True
+        parent = self.parents.get(el)
+        if comps[i][1] == ">":
+            return parent is not None and self._matches(parent, comps, i - 1)
+        while parent is not None:
+            if self._matches(parent, comps, i - 1):
+                return True
+            parent = self.parents.get(parent)
+        return False
+
+    def declared(self, el):
+        """{property: value} the element declares after the cascade (inherited values are not included)."""
+        if el in self.memo:
+            return self.memo[el]
+        out = {k.lower(): v for k, v in el.attrib.items() if not k.startswith("{")}
+        keys = [("", "*"), ("", local_name(el).lower())] + [(".", c) for c in (el.get("class") or "").split()]
+        if el.get("id"):
+            keys.append(("#", el.get("id")))
+        found = []
+        for key in keys:
+            for rule in self.by_key.get(key, ()):
+                if self._matches(el, rule[2], len(rule[2]) - 1):
+                    found.append(rule)
+        for _, _, _, decls in sorted(found, key=lambda r: (r[0], r[1])):
+            out.update(decls)
+        out.update(declarations(el.get("style")))
+        self.memo[el] = out
+        return out
+
+
+# ---------------------------------------------------------------- what the SVG draws
+
+SHAPES = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "image"}
+_HIDDEN_VISIBILITY = ("hidden", "collapse")
+_NUMBER_UNIT_RE = re.compile(r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-z%]*)\s*$", re.I)
+_NUMBERS_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_PATH_TOKEN_RE = re.compile(r"[\s,]*(?:([MmZzLlHhVvCcSsQqTtAa])|([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))")
+_RASTER_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
+
+
+def _keyword(value):
+    return str(value or "").strip().lower()
+
+
+def _measure(value):
+    """(number, unit) of a length such as 10, 2.5px, 50% or 3em, else None."""
+    m = _NUMBER_UNIT_RE.match(str(value or ""))
+    if not m:
+        return None
+    n = float(m.group(1))
+    return (n, m.group(2).lower()) if math.isfinite(n) else None
+
+
+def _positive(value):
+    m = _measure(value)
+    return m is not None and m[0] > 0
+
+
+def _zero_opacity(value):
+    m = _measure(value)
+    return m is not None and m[1] in ("", "%") and m[0] <= 0
+
+
+def _paints(value):
+    """A fill or stroke that puts color down: not none, not transparent, not a color with zero alpha."""
+    v = _keyword(value)
+    if v in ("none", "transparent", ""):
+        return False
+    m = re.fullmatch(r"(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\((.*)\)", v)
+    if m:
+        args = m.group(1)
+        alpha = args.split("/", 1)[1] if "/" in args else (args.split(",")[3] if args.count(",") == 3 else None)
+        return not _zero_opacity(alpha) if alpha is not None else True
+    return True
+
+
+def _path_draws(d):
+    """A path draws when, after the moveto it must start with, a segment command has coordinates (or the moveto is
+    followed by more points, which are lines). Parsing stops at the first error, as a browser stops drawing there."""
+    text = str(d or "").strip()
+    m = re.fullmatch(r"path\(\s*(['\"])(.*)\1\s*\)", text, re.S)  # the CSS form d: path("...")
+    if m:
+        text = m.group(2)
+    pos, cmd, nums = 0, None, 0
+    while pos < len(text):
+        m = _PATH_TOKEN_RE.match(text, pos)
+        if not m:
+            break
+        pos = m.end()
+        if m.group(1):
+            if cmd is None and m.group(1) not in "Mm":
+                return False
+            if cmd and _segment_draws(cmd, nums):
+                return True
+            cmd, nums = m.group(1), 0
+        elif cmd is None:
+            return False
+        else:
+            nums += 1
+    return cmd is not None and _segment_draws(cmd, nums)
+
+
+def _segment_draws(cmd, nums):
+    c = cmd.lower()
+    if c == "m":
+        return nums >= 4
+    return c != "z" and nums >= 1
+
+
+def _raster_bytes(value):
+    """The picture embedded in a data: address, when it is a PNG, JPEG, GIF or WebP; else None."""
+    value = str(value or "").strip()
+    if not is_raster_data(value):
+        return None
+    try:
+        data = base64.b64decode(re.sub(r"\s+", "", value.split(",", 1)[1]), validate=True)
+    except ValueError:
+        return None
+    if data.startswith(_RASTER_MAGIC) or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"):
+        return data
+    return None
+
+
+class _Drawing:
+    """Finds one painted, visible shape with real geometry, following <use> to what it shows."""
+
+    def __init__(self, root):
+        self.styles = Styles(root)
+
+    def _animated(self, el, decl):
+        names = {_keyword(child.get("attributeName")) for child in el if local_name(child) in ANIMATIONS}
+        if decl.get("animation") or decl.get("animation-name"):
+            names |= {"display", "opacity", "visibility"}
+        return names
+
+    def drawn(self, el, inherited=("visible", "black", "none"), via_use=False, seen=frozenset(), depth=0):
+        name = local_name(el)
+        if depth > 200 or (name in NOT_DRAWN and not (via_use and name == "symbol")):
+            return False
+        decl = self.styles.declared(el)
+        animated = self._animated(el, decl)
+        if _keyword(decl.get("display")) == "none" and "display" not in animated:
+            return False
+        if _zero_opacity(decl.get("opacity")) and "opacity" not in animated:
+            return False
+        if name == "svg" and any(_measure(decl.get(k)) is not None and _measure(decl.get(k))[0] <= 0
+                                 for k in ("width", "height")):
+            return False
+        state = tuple(inherited[i] if _keyword(decl.get(k)) in ("", "inherit") else _keyword(decl.get(k))
+                      for i, k in enumerate(("visibility", "fill", "stroke")))
+        if "visibility" in animated:
+            state = ("visible",) + state[1:]
+        if name == "text":
+            return self._text_drawn(el, state, depth)
+        if name in SHAPES:
+            # a line has no inside to fill; a polyline or polygon of two points has none either
+            fills = _paints(state[1]) and name != "line" and not (
+                name in ("polyline", "polygon") and len(_NUMBERS_RE.findall(decl.get("points") or "")) < 6)
+            painted = name == "image" or fills or _paints(state[2])
+            return state[0] not in _HIDDEN_VISIBILITY and painted and self._geometry(el, name, decl)
+        if name == "use":
+            ref = (el.get("href") or el.get("{%s}href" % XLINK_NS) or "").strip()[1:]
+            target = self.styles.ids.get(ref)
+            if target is None or ref in seen:
+                return False
+            return self.drawn(target, state, True, seen | {ref}, depth + 1)
+        return any(self.drawn(child, state, False, seen, depth + 1) for child in el)
+
+    def _text_drawn(self, el, state, depth):
+        shows = state[0] not in _HIDDEN_VISIBILITY and (_paints(state[1]) or _paints(state[2]))
+        if shows and (el.text or "").strip():
+            return True
+        for child in el:
+            if local_name(child) in ("tspan", "textPath", "a") and depth < 200:
+                decl = self.styles.declared(child)
+                if _keyword(decl.get("display")) != "none" and not _zero_opacity(decl.get("opacity")):
+                    inner = tuple(state[i] if _keyword(decl.get(k)) in ("", "inherit") else _keyword(decl.get(k))
+                                  for i, k in enumerate(("visibility", "fill", "stroke")))
+                    if self._text_drawn(child, inner, depth + 1):
+                        return True
+            if shows and (child.tail or "").strip():
+                return True
+        return False
+
+    def _geometry(self, el, name, decl):
+        if name == "path":
+            return _path_draws(decl.get("d"))
+        if name == "rect":
+            return _positive(decl.get("width")) and _positive(decl.get("height"))
+        if name == "circle":
+            return _positive(decl.get("r"))
+        if name == "ellipse":
+            rx, ry = decl.get("rx"), decl.get("ry")
+            rx = ry if _keyword(rx) in ("", "auto") else rx
+            ry = rx if _keyword(ry) in ("", "auto") else ry
+            return _positive(rx) and _positive(ry)
+        if name == "line":
+            ends = [_measure(decl.get(k)) or (0.0, "") for k in ("x1", "y1", "x2", "y2")]
+            return ends[:2] != ends[2:]
+        if name in ("polyline", "polygon"):
+            return len(_NUMBERS_RE.findall(decl.get("points") or "")) >= 4
+        if name == "image":
+            href = el.get("href") or el.get("{%s}href" % XLINK_NS)
+            sizes = [_measure(decl.get(k)) for k in ("width", "height")]
+            return _raster_bytes(href) is not None and not any(s is not None and s[0] <= 0 for s in sizes)
+        return False
+
+
+def _draws(root):
+    """True when the SVG paints something: a visible shape with real geometry (a path with segments after its moveto,
+    a rectangle, circle or ellipse of positive size, a line of some length, a polyline or polygon of two points or
+    more, text with characters, an embedded picture), not hidden by display, visibility or zero opacity on itself or
+    an ancestor, with a fill or stroke; followed through <use>."""
+    try:
+        return _Drawing(root).drawn(root)
+    except (SvgError, RecursionError):
+        return False
 
 
 def parse_svg(data):
@@ -486,8 +802,8 @@ def sanitize(data):
     """Clean SVG bytes or text. Returns (clean UTF-8 bytes, info); raises SvgError when the input is not usable.
 
     info: removed_unsafe (scripts, handlers, outside links, unsafe CSS and animation removed), removed_other (editor
-    data and unknown attributes dropped), draws (something is drawn), viewBox, width and height (None when the file
-    has no usable viewBox or size).
+    data and unknown attributes dropped), draws (a visible shape with real geometry is painted, see _draws), viewBox,
+    width and height (None when the file has no usable viewBox or size).
     """
     clean, info = sanitize_tree(parse_svg(data))
     return serialize(clean).encode("utf-8"), info
