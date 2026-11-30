@@ -530,7 +530,20 @@ def test_no_key_symbol_from_a_sprite(run, site, tmp_path):
     assert r.code == 0, r.out + r.err
     root = ET.fromstring((tmp_path / "l" / "acme-rockets.com.svg").read_text(encoding="utf-8"))
     assert root.attrib["viewBox"] == "0 0 64 32"
-    assert any(el.tag.endswith("symbol") for el in root.iter()) and any(el.tag.endswith("path") for el in root.iter())
+    # the symbol's shapes are drawn in place (hp.com), so tools that cannot follow <use> to <symbol> draw the logo
+    assert [el.tag.rsplit("}", 1)[-1] for el in root] == ["g"]
+    assert [el.tag.rsplit("}", 1)[-1] for el in root[0]] == ["path"] and root[0][0].get("fill") == "#222222"
+    assert not any(el.tag.endswith(("}use", "}symbol", "}defs")) for el in root.iter())
+
+
+def test_no_key_symbol_placed_with_an_offset_keeps_its_use(run, site, tmp_path):
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", env_extra=on_page(site, "/sprite-offset"))
+    assert r.code == 0, r.out + r.err
+    root = ET.fromstring((tmp_path / "l" / "acme-rockets.com.svg").read_text(encoding="utf-8"))
+    assert any(el.tag.endswith("}symbol") for el in root.iter())
+    # SVG 1.1 readers (ImageMagick, older design apps) need xlink:href beside href
+    use = [el for el in root.iter() if el.tag.endswith("}use")][0]
+    assert use.get("{http://www.w3.org/1999/xlink}href") == use.get("href") == "#logo-sym"
 
 
 def test_no_key_reads_at_most_2_mb_of_the_page(run, site, tmp_path):
@@ -575,6 +588,55 @@ def test_no_key_never_saves_other_companies_logos(run, site, tmp_path, page):
     assert not any("/files/cust" in c.get("url", "") for c in r.json["candidates"])
     assert len([c for c in r.json["candidates"] if c["found_in"] == "inline-svg"]) == 1
     assert not any("/files/cust" in p for p, _ in site.requests)
+
+
+@pytest.mark.parametrize("page", ["/hdr-badge", "/hdr-grid"])
+def test_no_key_an_unlabelled_header_logo_stays_first(run, site, tmp_path, page):
+    """A badge or a logo grid elsewhere on the page never pushes out the header logo in the home link."""
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "6", env_extra=on_page(site, page))
+    assert r.code == 0, r.out + r.err
+    assert r.json["files"][0]["found_in"] == "inline-svg"
+    assert "#e4572e" in (out / "acme-rockets.com.svg").read_text(encoding="utf-8")
+    if page == "/hdr-grid":
+        assert len([c for c in r.json["candidates"] if c["found_in"] == "inline-svg"]) == 1
+
+
+def test_no_key_a_short_name_is_a_whole_word(run, site, tmp_path):
+    """og:site_name "X": the letter x inside "Dropbox logo" does not make Dropbox's logo the company's."""
+    r = run("find_logo", "--site", "x-labs.io", "--out", tmp_path / "l", "--max", "6", env_extra=on_page(site, "/short"))
+    assert r.code == 0, r.out + r.err
+    assert not any("/files/cust" in c.get("url", "") for c in r.json["candidates"])
+
+
+def test_no_key_own_logo_named_as_the_title_names_the_company(run, site, tmp_path):
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "getharvest.com", "--out", out, env_extra=on_page(site, "/harvest"))
+    assert r.code == 0, r.out + r.err
+    assert "#f36c00" in (out / "getharvest.com.svg").read_text(encoding="utf-8")
+
+
+def test_no_key_own_logo_variants_are_not_a_wall(run, site, tmp_path):
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "6", env_extra=on_page(site, "/variants"))
+    assert r.code == 0, r.out + r.err
+    assert sorted(f["url"].rsplit("/", 1)[-1] for f in r.json["files"]) == ["logo-dark.svg", "logo-light.svg",
+                                                                             "logo-mark.svg"]
+
+
+def test_no_key_lazy_logo_walls_are_seen_through_their_placeholder(run, site, tmp_path):
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "6",
+            env_extra=on_page(site, "/lazy"))
+    assert r.code == 0, r.out + r.err
+    assert [f["found_in"] for f in r.json["files"]] == ["inline-svg"]
+    assert not any(c.get("url", "").startswith("data:") or "/files/cust" in c.get("url", "")
+                   for c in r.json["candidates"])
+
+
+@pytest.mark.parametrize("text,brand,named", [("HP logo", "hp", True), ("Dropbox logo", "x", False),
+                                              ("Change the world", "ge", False), ("GE Aerospace", "ge", True)])
+def test_short_names_need_a_whole_word(text, brand, named):
+    assert fl._names(text, brand) is named
 
 
 @pytest.mark.parametrize("text,brand,named", [("Acme Rockets home", "acme-rockets", True), ("Tartine Home", "tartinebakery", True),

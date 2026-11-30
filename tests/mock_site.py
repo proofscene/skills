@@ -6,6 +6,7 @@ find_logo.py reads it only in test mode: PROOFSCENE_TEST_SERVER=1 and PROOFSCENE
   /acme      a header logo SVG in the home link, a menu icon, a customer logo strip, JSON-LD, icons and og:image
   /hostile   a header SVG with a script, handlers and outside links; logos that point at private addresses
   /sprite    a header SVG that draws a <symbol> kept in a hidden sprite elsewhere on the page
+  /sprite-offset  the same symbol placed with an offset in a larger viewBox
   /nothing   no logo at all
   /big       the /acme header followed by 3 MB of page (only the first 2 MB are read)
   /brands    a sub-brand bar, an icon-only home link, one wordmark as SVG and PNG, a white PNG icon, a share banner
@@ -13,9 +14,17 @@ find_logo.py reads it only in test mode: PROOFSCENE_TEST_SERVER=1 and PROOFSCENE
   /marquee   a header logo, then customer logos the way figma.com shows them: a labelled marquee list, its unlabelled
              copy for the loop, grids of inline SVGs and pictures with only a "logo" class, and one other company's
              named logo
+  /hdr-badge an unlabelled header logo in the home link and one badge SVG with a "logo" class
+  /hdr-grid  an unlabelled header logo in the home link and a grid of four SVGs with a "logo" class
+  /short     og:site_name "X": a partner's logo whose alt text holds the letter x ("Dropbox logo")
+  /harvest   the company's own logo outside the header, its alt text the name the title gives ("Harvest logo")
+  /variants  three of the company's own logo files (logo-dark, logo-light, logo-mark) with a "logo" class
+  /lazy      a named header logo and five lazy-loaded customer logos sharing one placeholder src
   /badge     a header logo; one other company's logo, named in its alt text, with a "logo" class; a menu picture
              whose class starts with the company's name (zapier.com's zapier-marketing-ui-image); an arrow in a
-             second home link in the header (airbnb.com)
+             second home link in the header (airbnb.com); a partner logo inside a link to the partner's site; a
+             search button with the class "wpr-search-icon-logo" (hp.com); a feature card linked to "/"
+             (getharvest.com); a sister company's logo, named with the company's name, linked to its own site (ge.com)
 """
 import struct
 import threading
@@ -61,6 +70,10 @@ SPRITE = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
 <header><a href="/" aria-label="Acme Rockets"><svg class="site-logo"><use href="#logo-sym"></use></svg></a></header>
 </body></html>"""
 
+SPRITE_OFFSET = SPRITE.replace(b'<svg class="site-logo"><use href="#logo-sym"></use></svg>',
+                               b'<svg class="site-logo" viewBox="0 0 80 40"><use href="#logo-sym" x="8" y="4"></use></svg>')
+assert SPRITE_OFFSET != SPRITE
+
 BRANDS = b"""<!doctype html><html><head><title>Acme Rockets</title>
 <meta property="og:image" content="/files/share-banner.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/files/white.png"></head><body>
@@ -102,12 +115,40 @@ fill="#e4572e"/></svg></a></header>
 BADGE = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
 <header><a href="/" aria-label="Acme Rockets home"><svg viewBox="0 0 120 40" class="fig-x1"><path d="M0 0h120v40H0z"
 fill="#e4572e"/></svg></a><a href="/"><span>Back</span><svg viewBox="0 0 32 32" aria-hidden="true" role="presentation">
-<path d="M28 16H2M17 4l11.3 11.3a1 1 0 0 1 0 1.4L17 28" fill="none" stroke="currentColor"/></svg></a></header>
+<path d="M28 16H2M17 4l11.3 11.3a1 1 0 0 1 0 1.4L17 28" fill="none" stroke="currentColor"/></svg></a>
+<a href="javascript:void(0)" class="wpr-search-icon-logo" title="Search"><svg viewBox="0 0 32 32">
+<path d="M28 26.58L20 18.6A9 9 0 1 0 18.6 20L26.6 28z"/></svg></a></header>
+<a href="/" class="full-card-link"><div class="feature-block"><img src="/files/cust2.svg" alt="wf-bill"></div>
+<h3>Bill</h3><p>From tracked time to getting paid</p></a>
+<a href="https://vernova.example/"><img class="logo" alt="Acme Rockets Vernova logo" src="/files/cust1.svg"></a>
 <nav><aside><a aria-label="Read the guide" href="/guide"><img class="acme-rockets-marketing-ui-image"
 src="/files/cust4.svg" alt="Three phases to move from pilots to systems that scale."></a></aside></nav>
 <div class="award"><img class="award-logo" alt="Globex logo" src="/files/cust5.svg"></div>
+<div class="award"><a aria-label="Globex" href="https://globex.example/"><img class="award-logo" alt=""
+src="/files/cust3.svg"></a></div>
 <div class="award"><svg class="award-logo" viewBox="0 0 98 32" aria-label="Initech"><path d="M0 0h98v20H0z"/></svg></div>
 </body></html>"""
+
+_HDR = b'<header><a href="/"><svg viewBox="0 0 120 40"><path d="M0 0h120v40H0z" fill="#e4572e"/></svg></a></header>'
+HDR_BADGE = (b"<!doctype html><html><head><title>Acme Rockets</title></head><body>" + _HDR +
+             b'<div class="award"><svg class="g2-badge-logo" viewBox="0 0 98 32"><path d="M0 0h98v20H0z"/></svg></div>'
+             b"</body></html>")
+HDR_GRID = (b"<!doctype html><html><head><title>Acme Rockets</title></head><body>" + _HDR + b"".join(
+    b'<div class="tile-logo"><svg viewBox="0 0 80 20"><path d="M0 0h80v%dH0z"/></svg></div>' % (10 + i)
+    for i in range(1, 5)) + b"</body></html>")
+SHORT = b"""<!doctype html><html><head><title>X</title><meta property="og:site_name" content="X"></head><body>
+<header><a href="/" aria-label="X home"><svg viewBox="0 0 120 40"><path d="M0 0h120v40H0z" fill="#e4572e"/></svg></a>
+</header><div class="award"><img class="award-logo" alt="Dropbox logo" src="/files/cust1.svg"></div></body></html>"""
+HARVEST = b"""<!doctype html><html><head><title>Harvest | Time tracking</title></head><body>
+<div class="intro"><img class="logo" alt="Harvest logo" src="/files/h.svg"></div></body></html>"""
+VARIANTS = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body><div class="hero">
+<img class="logo" src="/files/logo-dark.svg"><img class="logo" src="/files/logo-light.svg">
+<img class="logo" src="/files/logo-mark.svg"></div></body></html>"""
+LAZY = (b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/" aria-label="Acme Rockets home"><svg viewBox="0 0 120 40"><path d="M0 0h120v40H0z" fill="#e4572e"/>
+</svg></a></header><section>""" + b"".join(
+    b'<img class="cust-logo" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/files/cust%d.svg">' % i
+    for i in range(1, 6)) + b"</section></body></html>")
 
 NOTHING = b"""<!doctype html><html><head><title>Hello</title></head><body><p>Nothing to see here.</p></body></html>"""
 
@@ -135,10 +176,15 @@ def white_png(width, height):
             chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
 
 
-PAGES = {"/acme": ACME, "/hostile": HOSTILE, "/sprite": SPRITE, "/nothing": NOTHING, "/big": BIG, "/brands": BRANDS,
+PAGES = {"/acme": ACME, "/hostile": HOSTILE, "/sprite": SPRITE, "/sprite-offset": SPRITE_OFFSET, "/nothing": NOTHING, "/big": BIG, "/brands": BRANDS,
          "/tabbar": TABBAR, "/marquee": MARQUEE,
-         "/badge": BADGE}
+         "/badge": BADGE, "/hdr-badge": HDR_BADGE, "/hdr-grid": HDR_GRID, "/short": SHORT, "/harvest": HARVEST,
+         "/variants": VARIANTS, "/lazy": LAZY}
 FILES = {
+    **{"/files/%s.svg" % name: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
+                                                 b'<path d="M0 0h120v%dH0z" fill="#%s"/></svg>' % (h, color))
+       for name, h, color in (("h", 40, b"f36c00"), ("logo-dark", 39, b"111111"), ("logo-light", 38, b"eeeeee"),
+                              ("logo-mark", 37, b"e4572e"))},
     **{"/files/cust%d.svg" % i: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 98 32">'
                                                   b'<path d="M0 0h98v%dH0z"/></svg>' % (20 + i)) for i in range(1, 6)},
     "/files/favicon32.png": ("image/png", png_bytes(32, 32, alpha=True)),
