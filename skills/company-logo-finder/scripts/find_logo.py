@@ -235,6 +235,40 @@ def load_key():
     return ""
 
 
+# a Proofscene API key: ps_ and live_ (or test_), then letters and digits (36 in a live key); its first 15 characters
+# are the key's "prefix"
+PROOFSCENE_KEY_RE = re.compile(r"ps_(?:live|test)_[A-Za-z0-9]*", re.I)
+KEY_REMOVED = "[key removed]"
+_SECRETS = []  # the key in use: removed from everything printed or written
+
+
+def is_proofscene_key(key):
+    """A Proofscene key (it starts with ps_): it goes to https://proofscene.com only, never to a test server."""
+    return "ps_" in (key or "").lower()
+
+
+def use_key(key):
+    """Remember the key in use, so redact() removes it (a key under 4 characters is not a key at all)."""
+    del _SECRETS[:]
+    if key and len(key) >= 4:
+        _SECRETS.append(key)
+    return key
+
+
+def redact(value):
+    """The value with the key in use, and anything shaped like a Proofscene key, replaced in every string, list and
+    dict (keys included): run on all the script prints, error messages too, and all it writes."""
+    if isinstance(value, str):
+        for secret in _SECRETS:
+            value = value.replace(secret, KEY_REMOVED)
+        return PROOFSCENE_KEY_RE.sub(KEY_REMOVED, value)
+    if isinstance(value, dict):
+        return {redact(k): redact(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact(v) for v in value]
+    return value
+
+
 # ---------------------------------------------------------------- the key fence and the test server
 
 _WARNED = set()
@@ -243,7 +277,7 @@ _WARNED = set()
 def _warn_once(name, text):
     if name not in _WARNED:
         _WARNED.add(name)
-        sys.stderr.write("find_logo.py: %s\n" % text)
+        sys.stderr.write(redact("find_logo.py: %s\n" % text))
 
 
 def _local_http(url):
@@ -268,11 +302,16 @@ def test_mode():
                                 for n in ("PROOFSCENE_API_BASE", "PROOFSCENE_TEST_SITE"))
 
 
-def api_base():
+def api_base(key=""):
     """https://proofscene.com, or a local test server when PROOFSCENE_TEST_SERVER=1 and PROOFSCENE_API_BASE is
-    http://127.0.0.1 or http://localhost. Any other PROOFSCENE_API_BASE is ignored (one line on stderr says so)."""
+    http://127.0.0.1 or http://localhost, and only with a test key: a Proofscene key (ps_...) always goes to
+    https://proofscene.com. Any other PROOFSCENE_API_BASE is ignored (one line on stderr says so)."""
     base = os.environ.get("PROOFSCENE_API_BASE", "").strip().rstrip("/")
     if not base or base == API_BASE:
+        return API_BASE
+    if is_proofscene_key(key):
+        _warn_once("base", "PROOFSCENE_API_BASE is ignored for a Proofscene key; it goes to https://proofscene.com "
+                           "only.")
         return API_BASE
     if _test_flag() and _local_http(base):
         return base
@@ -301,13 +340,14 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if _origin(newurl) != _origin(req.full_url):
+            here = urllib.parse.urlsplit(req.full_url)
             raise RedirectRefused("the API answered with a redirect to another address, which was refused (the key "
-                                  "is sent to %s only)" % api_base())
+                                  "is sent to %s://%s only)" % (here.scheme, here.netloc))
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def api_get(path, key, timeout):
-    req = urllib.request.Request(api_base() + path, headers={
+    req = urllib.request.Request(api_base(key) + path, headers={
         "Authorization": "Bearer " + key, "Accept": "application/json", "User-Agent": USER_AGENT})
     opener = urllib.request.build_opener(_SameOriginRedirects())
     try:
@@ -1715,7 +1755,8 @@ def save(result, got, args, host, manifest):
                           "height": cand.get("height") or checks.get("height"),
                           "from": origin, "checks": checks})
             result["files"].append(entry)
-        manifest_bytes = (json.dumps(result, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        # (the key, and anything shaped like a Proofscene key, is never written, even when the answer carries it)
+        manifest_bytes = (json.dumps(redact(result), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         write_new(manifest, manifest_bytes, args.force)
     except FileExistsError as e:
         return emit(_exists_answer(host, [e.filename or manifest], args.out), EXIT_EXISTS)
@@ -1724,8 +1765,8 @@ def save(result, got, args, host, manifest):
 
 
 def emit(obj, code):
-    # (ASCII JSON, so any console code page prints it)
-    sys.stdout.write(json.dumps(obj, indent=2, ensure_ascii=True) + "\n")
+    # (ASCII JSON, so any console code page prints it; never the key, nor anything shaped like a Proofscene key)
+    sys.stdout.write(json.dumps(redact(obj), indent=2, ensure_ascii=True) + "\n")
     return code
 
 
@@ -1773,7 +1814,7 @@ def main(argv=None):
         return emit(_exists_answer(host, [manifest], args.out), EXIT_EXISTS)
 
     budget = Budget(args.time_limit)
-    key = load_key()
+    key = use_key(load_key())
     if key and not KEY_RE.match(key):
         return emit({"error": "bad_key_format", "site": host, "message": "The key in PROOFSCENE_API_KEY has spaces, line "
                      "breaks or other characters an API key never has. Copy it again from Settings > API keys, on one "
