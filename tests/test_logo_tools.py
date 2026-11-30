@@ -1,12 +1,14 @@
 """logo_wall.py and svg_recolor.py: local files only."""
 import json
 import math
+import os
 import struct
 import xml.etree.ElementTree as ET
 
 import pytest
 
-from conftest import load
+import media_samples as media
+from conftest import FIXTURES, load
 from mock_api import png_bytes
 
 lw = load("logo_wall")
@@ -24,16 +26,17 @@ def write(path, data):
     return path
 
 
-def gif_bytes(w, h):
+# headers with a size but no picture behind them: a reader that trusts the header would size them
+def fake_gif(w, h):
     return b"GIF89a" + struct.pack("<HH", w, h) + b"\x00\x00\x00" + b"\x3b"
 
 
-def jpeg_bytes(w, h):
+def fake_jpeg(w, h):
     sof = b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, h, w, 1) + b"\x01\x11\x00"
     return b"\xff\xd8" + b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" + sof + b"\xff\xd9"
 
 
-def webp_vp8x(w, h):
+def fake_webp(w, h):
     body = b"VP8X" + struct.pack("<I", 10) + b"\x10\x00\x00\x00" + (w - 1).to_bytes(3, "little") + (h - 1).to_bytes(3, "little")
     return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WEBP" + body
 
@@ -60,14 +63,33 @@ def test_max_width_caps_very_wide_marks(tmp_path):
 
 
 @pytest.mark.parametrize("name,data,size", [
-    ("a.com.gif", gif_bytes(300, 100), (300, 100)),
-    ("b.com.jpg", jpeg_bytes(640, 160), (640, 160)),
-    ("c.com.webp", webp_vp8x(512, 256), (512, 256)),
+    ("a.com.gif", media.gif_bytes(300, 100), (300, 100)),
+    ("a2.com.gif", media.GIF, (64, 32)),
+    ("a3.com.gif", media.GIF_ANIMATED, (64, 32)),
+    ("b.com.jpg", media.JPEG, (64, 32)),
+    ("b2.com.jpg", media.JPEG_PROGRESSIVE, (64, 32)),
+    ("c.com.webp", media.WEBP_LOSSY, (64, 32)),
+    ("c2.com.webp", media.WEBP_LOSSLESS, (64, 32)),
+    ("c3.com.webp", media.WEBP_ALPHA, (64, 32)),
+    ("c4.com.webp", media.WEBP_ANIMATED, (64, 32)),
     ("d.com.png", png_bytes(120, 60), (120, 60)),
     ("e.com.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="240px" height="80"/>', (240, 80)),
-])
+], ids=lambda v: v if isinstance(v, str) and v.endswith(("gif", "jpg", "webp", "png", "svg")) else "")
 def test_reads_true_sizes(tmp_path, name, data, size):
     assert lw.image_size(str(write(tmp_path / name, data))) == size
+
+
+@pytest.mark.parametrize("name,data", [("a.com.gif", fake_gif(300, 100)), ("b.com.jpg", fake_jpeg(640, 160)),
+                                       ("c.com.webp", fake_webp(512, 256))], ids=["gif", "jpg", "webp"])
+def test_a_size_without_a_picture_is_refused(tmp_path, name, data):
+    with pytest.raises(lw.SizeError):
+        lw.image_size(str(write(tmp_path / name, data)))
+
+
+@pytest.mark.parametrize("name", sorted(os.listdir(os.path.join(FIXTURES, "logos"))))
+def test_real_logo_files_size(name):
+    w, h = lw.image_size(os.path.join(FIXTURES, "logos", name))
+    assert w > 0 and h > 0
 
 
 @pytest.mark.parametrize("fmt,needle", [("html", '<ul class="logo-wall"'), ("css", ".logo--"), ("react", "export function LogoWall"),

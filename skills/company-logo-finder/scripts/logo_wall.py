@@ -3,7 +3,8 @@
 
 Each logo is scaled by the square root of its aspect ratio, so a wide wordmark and a square mark take the same area:
 width = height * sqrt(ratio) and height = height / sqrt(ratio), where `--height` is the size of a square logo.
-Reads the true size of SVG (viewBox), PNG, JPG, GIF and WebP files from the files themselves.
+Reads the true size of SVG (viewBox), PNG, JPG, GIF and WebP files from the files themselves, after checking that
+each file is whole (a damaged or cut-off file is named and refused, never sized from a bare header).
 
 Python 3.9+ standard library only. Reads local files only; makes no network requests.
 """
@@ -17,13 +18,14 @@ import re
 import struct
 import sys
 import xml.etree.ElementTree as ET
+import zlib
 
 VERSION = "1.0.0"
 
 EPILOG = """exit codes:
   0  the wall was printed
   1  unexpected error
-  2  a file is missing or its size could not be read (named in the message)
+  2  a file is missing, damaged or cut short, or its size could not be read (named in the message)
 
 examples:
   python3 logo_wall.py public/logos/*.svg --height 32 --format html
@@ -35,6 +37,14 @@ class SizeError(ValueError):
     pass
 
 
+MAX_BYTES = 32 * 1024 * 1024
+MAX_PNG_ROW_BYTES = 256 * 1024 * 1024
+_PNG_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+_PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+_ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+_JPEG_SOF = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+
+
 def svg_size(data):
     text = data.decode("utf-8-sig", errors="replace")
     if re.search(r"<!DOCTYPE|<!ENTITY", text, re.I):
@@ -43,6 +53,8 @@ def svg_size(data):
         root = ET.fromstring(text)
     except ET.ParseError as e:
         raise SizeError("the SVG does not parse: %s" % e)
+    if not isinstance(root.tag, str) or root.tag.rsplit("}", 1)[-1] != "svg":
+        raise SizeError("the file's root element is not <svg>")
     vb = root.attrib.get("viewBox")
     if vb:
         nums = [float(n) for n in re.split(r"[\s,]+", vb.strip()) if n]
@@ -55,45 +67,215 @@ def svg_size(data):
     raise SizeError("the SVG has no viewBox and no width and height")
 
 
+def png_size(data):
+    """Walk every chunk (the header first and valid, each chunk's length, name and checksum, a palette where needed,
+    the image data in one run, the end chunk) and inflate the image data to exactly the rows the header promises."""
+    pos, ihdr, idat, plte, closed = 8, None, [], False, False
+    while True:
+        if pos + 12 > len(data):
+            raise SizeError("the PNG is cut short (no end chunk)")
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        if length > 0x7FFFFFFF or pos + 12 + length > len(data):
+            raise SizeError("the PNG is cut short")
+        body = data[pos + 8:pos + 8 + length]
+        if zlib.crc32(kind + body) & 0xFFFFFFFF != struct.unpack(">I", data[pos + 8 + length:pos + 12 + length])[0]:
+            raise SizeError("a PNG chunk is damaged (its checksum is wrong)")
+        if not kind.isalpha() or (ihdr is None) != (kind == b"IHDR"):
+            raise SizeError("the PNG is damaged (it must start with one IHDR header chunk)")
+        if kind == b"IHDR":
+            if length != 13:
+                raise SizeError("the PNG header chunk is not valid")
+            ihdr = body
+        elif kind == b"PLTE":
+            plte = True
+        elif kind == b"IDAT":
+            if closed:
+                raise SizeError("the PNG image data is split by other chunks")
+            idat.append(body)
+        elif kind == b"IEND":
+            break
+        elif not kind[0] & 0x20:
+            raise SizeError("the PNG has a critical chunk no decoder knows")
+        closed = closed or bool(idat) and kind != b"IDAT"
+        pos += 12 + length
+    width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", ihdr)
+    if (not (width and height) or depth not in _PNG_DEPTHS.get(color, ()) or compression or filtering or interlace > 1
+            or (color == 3 and not plte)):
+        raise SizeError("the PNG header is not valid")
+    if not idat:
+        raise SizeError("the PNG has no image data")
+    bits = _PNG_CHANNELS[color] * depth
+    total = 0
+    for x0, y0, dx, dy in (_ADAM7 if interlace else ((0, 0, 1, 1),)):
+        pw, ph = (width - x0 + dx - 1) // dx, (height - y0 + dy - 1) // dy
+        if pw and ph:
+            total += ph * ((pw * bits + 7) // 8 + 1)
+    if total > MAX_PNG_ROW_BYTES:
+        raise SizeError("the PNG is too large to check")
+    d, got, pending = zlib.decompressobj(), 0, b"".join(idat)
+    try:
+        while True:
+            piece = d.decompress(pending, 1 << 20)
+            pending = d.unconsumed_tail
+            got += len(piece)
+            if got > total:
+                break
+            if not piece and (not pending or d.eof):
+                break
+    except zlib.error:
+        raise SizeError("the PNG image data is damaged")
+    if got != total or not d.eof or d.unused_data:
+        raise SizeError("the PNG image data is damaged (it does not inflate to the size its header gives)")
+    return float(width), float(height)
+
+
 def jpeg_size(data):
-    i = 2
-    while i + 9 < len(data):
-        if data[i] != 0xFF:
+    """Walk the JPEG's segments from its SOI marker: a frame header (SOF) with a size, then a scan (SOS) with image
+    data, then the EOI marker that ends the image."""
+    i, size = 2, None
+    while True:
+        if i + 2 > len(data) or data[i] != 0xFF:
+            raise SizeError("the JPEG is cut short or damaged (a segment does not start with a marker)")
+        while i < len(data) and data[i] == 0xFF:
             i += 1
+        if i >= len(data):
+            raise SizeError("the JPEG is cut short")
+        marker = data[i]
+        i += 1
+        if 0xD0 <= marker <= 0xD7 or marker == 0x01:
             continue
-        marker = data[i + 1]
-        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
-            i += 2
-            continue
-        length = struct.unpack(">H", data[i + 2:i + 4])[0]
-        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-            h, w = struct.unpack(">HH", data[i + 5:i + 9])
-            return float(w), float(h)
-        i += 2 + length
-    raise SizeError("the JPEG size could not be read")
+        if marker in (0xD8, 0xD9):
+            raise SizeError("the JPEG is damaged (it ends or starts again before its image data)")
+        if i + 2 > len(data):
+            raise SizeError("the JPEG is cut short")
+        length = struct.unpack(">H", data[i:i + 2])[0]
+        if length < 2 or i + length > len(data):
+            raise SizeError("the JPEG is cut short (a segment runs past the end of the file)")
+        if marker in _JPEG_SOF:
+            if length < 8:
+                raise SizeError("the JPEG frame header is not valid")
+            h, w, parts = struct.unpack(">HHB", data[i + 3:i + 8])
+            if not (w and h and 1 <= parts <= 4 and length >= 8 + 3 * parts):
+                raise SizeError("the JPEG frame header is not valid")
+            size = (float(w), float(h))
+        if marker == 0xDA:
+            if size is None:
+                raise SizeError("the JPEG has image data but no frame header")
+            end = data.rfind(b"\xff\xd9")
+            if end < i + length + 1:
+                raise SizeError("the JPEG is cut short (no end-of-image marker after its image data)")
+            return size
+        i += length
+
+
+def gif_size(data):
+    """Read the GIF's blocks after its screen descriptor and color table: extensions and images (each with its LZW
+    data), up to the trailer; at least one image."""
+    if len(data) < 13:
+        raise SizeError("the GIF is cut short")
+    w, h, flags = struct.unpack("<HHB", data[6:11])
+    pos = 13 + (3 << ((flags & 7) + 1) if flags & 0x80 else 0)
+    images = 0
+
+    def blocks(p):
+        while True:
+            if p >= len(data):
+                raise SizeError("the GIF is cut short (no trailer)")
+            n = data[p]
+            p += 1
+            if not n:
+                return p
+            p += n
+
+    while True:
+        if pos >= len(data):
+            raise SizeError("the GIF is cut short (no trailer)")
+        kind = data[pos]
+        if kind == 0x3B:
+            break
+        if kind == 0x21:
+            pos = blocks(pos + 2)
+        elif kind == 0x2C:
+            if pos + 11 > len(data):
+                raise SizeError("the GIF is cut short")
+            iw, ih, iflags = struct.unpack("<HHB", data[pos + 5:pos + 10])
+            pos += 10 + (3 << ((iflags & 7) + 1) if iflags & 0x80 else 0)
+            if pos >= len(data) or not 2 <= data[pos] <= 8 or not (iw and ih):
+                raise SizeError("the GIF has a damaged image")
+            start = pos + 1
+            pos = blocks(start)
+            if pos - start < 2:
+                raise SizeError("the GIF has an image without data")
+            images += 1
+        else:
+            raise SizeError("the GIF is damaged (an unknown block)")
+    if not images:
+        raise SizeError("the GIF holds no image")
+    return float(w), float(h)
 
 
 def webp_size(data):
-    chunk = data[12:16]
-    if chunk == b"VP8 ":
-        w, h = struct.unpack("<HH", data[26:30])
+    """Walk the WebP's RIFF chunks: a VP8 (lossy) or VP8L (lossless) picture with its signature, or a VP8X canvas
+    followed by such a picture or animation frames."""
+    if len(data) < 20:
+        raise SizeError("the WebP is cut short")
+    end = 8 + struct.unpack("<I", data[4:8])[0]
+    if end > len(data) or end < 20:
+        raise SizeError("the WebP is cut short (its RIFF size is larger than the file)")
+    size, picture = None, False
+    for kind, body, first in _riff_chunks(data, 12, end):
+        if kind in (b"VP8 ", b"VP8L"):
+            size = size or _vp8_size(kind, body)
+            picture = True
+        elif kind == b"VP8X":
+            if len(body) < 10 or not first:
+                raise SizeError("the WebP canvas header (VP8X) is damaged")
+            size = (float(1 + int.from_bytes(body[4:7], "little")), float(1 + int.from_bytes(body[7:10], "little")))
+        elif kind == b"ANMF" and len(body) > 16:
+            for sub, frame, _ in _riff_chunks(body, 16, len(body)):
+                if sub in (b"VP8 ", b"VP8L"):
+                    _vp8_size(sub, frame)
+                    picture = True
+        elif first:
+            raise SizeError("the WebP does not start with a VP8, VP8L or VP8X chunk")
+    if not picture or not size:
+        raise SizeError("the WebP holds no picture")
+    return size
+
+
+def _riff_chunks(data, pos, end):
+    """(name, body, is the first) of each chunk between pos and end; every chunk must fit."""
+    first = True
+    while pos + 8 <= end:
+        kind, n = data[pos:pos + 4], struct.unpack("<I", data[pos + 4:pos + 8])[0]
+        if pos + 8 + n > end:
+            raise SizeError("the WebP is cut short (a chunk runs past its end)")
+        yield kind, data[pos + 8:pos + 8 + n], first
+        first = False
+        pos += 8 + n + (n & 1)
+
+
+def _vp8_size(kind, body):
+    """The size in a VP8 (lossy, a key frame with its start code) or VP8L (lossless, its signature) picture."""
+    if kind == b"VP8 ":
+        if len(body) < 10 or body[0] & 1 or body[3:6] != b"\x9d\x01\x2a":
+            raise SizeError("the WebP picture (VP8) is damaged")
+        w, h = struct.unpack("<HH", body[6:10])
         return float(w & 0x3FFF), float(h & 0x3FFF)
-    if chunk == b"VP8L":
-        b = data[21:25]
-        w = 1 + (((b[1] & 0x3F) << 8) | b[0])
-        h = 1 + (((b[3] & 0x0F) << 10) | (b[2] << 2) | ((b[1] & 0xC0) >> 6))
-        return float(w), float(h)
-    if chunk == b"VP8X":
-        w = 1 + int.from_bytes(data[24:27], "little")
-        h = 1 + int.from_bytes(data[27:30], "little")
-        return float(w), float(h)
-    raise SizeError("the WebP size could not be read")
+    if len(body) < 5 or body[0] != 0x2F:
+        raise SizeError("the WebP picture (VP8L) is damaged")
+    b = body[1:5]
+    return (float(1 + (((b[1] & 0x3F) << 8) | b[0])),
+            float(1 + (((b[3] & 0x0F) << 10) | (b[2] << 2) | ((b[1] & 0xC0) >> 6))))
 
 
 def image_size(path):
-    """The width and height of an image file, both finite and above 0, or SizeError (never a traceback)."""
+    """The width and height of an image file, both finite and above 0, or SizeError (never a traceback). The file's
+    structure is checked first, so a damaged or cut-off file is refused rather than sized."""
     with open(path, "rb") as fh:
-        data = fh.read(8 * 1024 * 1024)
+        data = fh.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise SizeError("the file is larger than %d MB" % (MAX_BYTES >> 20))
     try:
         w, h = _image_size(data)
     except SizeError:
@@ -106,15 +288,10 @@ def image_size(path):
 
 
 def _image_size(data):
-    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) < 24:
-        raise SizeError("the PNG is cut short; its size could not be read")
-    if data[:6] in (b"GIF87a", b"GIF89a") and len(data) < 10:
-        raise SizeError("the GIF is cut short; its size could not be read")
     if data[:8] == b"\x89PNG\r\n\x1a\n":
-        return float(int.from_bytes(data[16:20], "big")), float(int.from_bytes(data[20:24], "big"))
+        return png_size(data)
     if data[:6] in (b"GIF87a", b"GIF89a"):
-        w, h = struct.unpack("<HH", data[6:10])
-        return float(w), float(h)
+        return gif_size(data)
     if data[:3] == b"\xff\xd8\xff":
         return jpeg_size(data)
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
