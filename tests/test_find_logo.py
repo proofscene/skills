@@ -564,6 +564,19 @@ def test_no_key_icons_alone_are_not_a_logo(run, site, tmp_path):
     assert not (tmp_path / "l").exists()
 
 
+@pytest.mark.parametrize("page", ["/marquee", "/badge"])
+def test_no_key_never_saves_other_companies_logos(run, site, tmp_path, page):
+    """figma.com, 2026-11-30: its customer marquee (airbnb, atlassian ...) was saved as figma.com-2.svg and -3.svg."""
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "6", env_extra=on_page(site, page))
+    assert r.code == 0, r.out + r.err
+    assert [f["found_in"] for f in r.json["files"]] == ["inline-svg"]
+    assert "#e4572e" in (out / "acme-rockets.com.svg").read_text(encoding="utf-8")
+    assert not any("/files/cust" in c.get("url", "") for c in r.json["candidates"])
+    assert len([c for c in r.json["candidates"] if c["found_in"] == "inline-svg"]) == 1
+    assert not any("/files/cust" in p for p, _ in site.requests)
+
+
 @pytest.mark.parametrize("text,brand,named", [("Acme Rockets home", "acme-rockets", True), ("Tartine Home", "tartinebakery", True),
                                               ("Page d'accueil Nike", "nike", True), ("Home", "homedepot", False),
                                               ("Jumpman", "nike", False), ("Logo", "logoworks", False), ("Nik", "nike", False),

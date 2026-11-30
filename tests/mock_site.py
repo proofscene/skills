@@ -10,6 +10,12 @@ find_logo.py reads it only in test mode: PROOFSCENE_TEST_SERVER=1 and PROOFSCENE
   /big       the /acme header followed by 3 MB of page (only the first 2 MB are read)
   /brands    a sub-brand bar, an icon-only home link, one wordmark as SVG and PNG, a white PNG icon, a share banner
   /tabbar    a Home icon in a tab bar, a caret deep in a nav named for the company, a customer logo, a 32 px favicon
+  /marquee   a header logo, then customer logos the way figma.com shows them: a labelled marquee list, its unlabelled
+             copy for the loop, grids of inline SVGs and pictures with only a "logo" class, and one other company's
+             named logo
+  /badge     a header logo; one other company's logo, named in its alt text, with a "logo" class; a menu picture
+             whose class starts with the company's name (zapier.com's zapier-marketing-ui-image); an arrow in a
+             second home link in the header (airbnb.com)
 """
 import struct
 import threading
@@ -78,6 +84,31 @@ viewBox="0 0 24 24"><path d="M2 2h20v20H2z"/></svg><span>Home</span></a></div>
 <path d="M0 0h50v20H0z"/></svg></section>
 </body></html>"""
 
+_CUSTOMERS = b"".join(b'<li><img class="fig-1clipdz" width="98" height="32" alt="%s logo" src="/files/cust%d.svg"/></li>'
+                      % (name, i) for i, name in enumerate((b"airbnb", b"atlassian", b"zoom", b"the new york times"), 1))
+_GRID = b"".join(b'<div class="c-%d"><div class="client-tile__logo"><svg viewBox="0 0 80 20"><path d="M0 0h80v%dH0z"/>'
+                 b'</svg></div></div>' % (i, 10 + i) for i in range(1, 5))
+MARQUEE = (b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/" aria-label="Acme Rockets home"><svg viewBox="0 0 120 40" class="fig-logo"><path d="M0 0h120v40H0z"
+fill="#e4572e"/></svg></a></header>
+<section class="fig-1id9bz1"><div class="fig-1froo4w"><ul role="list" aria-label="Logo marquee" class="fig-te5u9">"""
+           + _CUSTOMERS + b"""</ul><ul role="list" aria-hidden="true" class="fig-te5u9">""" + _CUSTOMERS +
+           b"""</ul></div></section><section class="fig-9x">""" + _GRID + b"""</section>
+<section class="fig-7">""" + b"".join(b'<div class="c-tile"><img class="c-tile__logo" alt="" src="/files/cust%d.svg"></div>' % i
+                                        for i in (1, 2, 3)) + b"""</section>
+<div class="fig-2"><img class="logo" alt="Globex logo" src="/files/cust5.svg"></div>
+</body></html>""")
+
+BADGE = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/" aria-label="Acme Rockets home"><svg viewBox="0 0 120 40" class="fig-x1"><path d="M0 0h120v40H0z"
+fill="#e4572e"/></svg></a><a href="/"><span>Back</span><svg viewBox="0 0 32 32" aria-hidden="true" role="presentation">
+<path d="M28 16H2M17 4l11.3 11.3a1 1 0 0 1 0 1.4L17 28" fill="none" stroke="currentColor"/></svg></a></header>
+<nav><aside><a aria-label="Read the guide" href="/guide"><img class="acme-rockets-marketing-ui-image"
+src="/files/cust4.svg" alt="Three phases to move from pilots to systems that scale."></a></aside></nav>
+<div class="award"><img class="award-logo" alt="Globex logo" src="/files/cust5.svg"></div>
+<div class="award"><svg class="award-logo" viewBox="0 0 98 32" aria-label="Initech"><path d="M0 0h98v20H0z"/></svg></div>
+</body></html>"""
+
 NOTHING = b"""<!doctype html><html><head><title>Hello</title></head><body><p>Nothing to see here.</p></body></html>"""
 
 BIG = ACME.replace(b"</body>", b"<!--" + b"x" * (3 * 1024 * 1024) + b"--></body>")
@@ -105,8 +136,11 @@ def white_png(width, height):
 
 
 PAGES = {"/acme": ACME, "/hostile": HOSTILE, "/sprite": SPRITE, "/nothing": NOTHING, "/big": BIG, "/brands": BRANDS,
-         "/tabbar": TABBAR}
+         "/tabbar": TABBAR, "/marquee": MARQUEE,
+         "/badge": BADGE}
 FILES = {
+    **{"/files/cust%d.svg" % i: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 98 32">'
+                                                  b'<path d="M0 0h98v%dH0z"/></svg>' % (20 + i)) for i in range(1, 6)},
     "/files/favicon32.png": ("image/png", png_bytes(32, 32, alpha=True)),
     "/files/wordmark.png": ("image/png", png_bytes(300, 60, alpha=True)),
     "/files/wordmark.svg": ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 60">'

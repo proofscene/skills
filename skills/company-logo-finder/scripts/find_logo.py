@@ -1015,6 +1015,13 @@ def _squash(text):
 
 _NOT_NAMES = {"home", "logo", "menu", "page", "main", "site", "shop", "store", "back", "link", "image", "icon",
               "brand", "the", "official", "welcome"}
+# words a label can hold and still name nothing ("Logo", "Go to homepage", "Main logo, white")
+_PLAIN_WORDS = _NOT_NAMES | {"logos", "logotype", "wordmark", "mark", "symbol", "homepage", "go", "to", "of", "our",
+                             "a", "an", "and", "for", "img", "svg", "png", "picture", "header", "nav", "navigation",
+                             "top", "company", "return", "front", "small", "large", "dark", "light", "white", "black",
+                             "color", "colour", "default", "primary", "desktop", "mobile", "full", "alt", "button"}
+# this many different pictures that each qualify only by a "logo" class are a logo wall (customers, partners)
+WALL_SIZE = 3
 
 
 def _names(text, brand):
@@ -1027,6 +1034,13 @@ def _names(text, brand):
         return True
     words = re.findall(r"[a-z0-9]+", (text or "").lower())
     return bool(words) and len(words[0]) >= 4 and words[0] not in _NOT_NAMES and brand.startswith(words[0])
+
+
+def _names_other(label, names):
+    """The label names something, and none of the company's names: 'airbnb logo' on figma.com."""
+    if not label or any(_names(label, n) for n in names):
+        return False
+    return any(w not in _PLAIN_WORDS and not w.isdigit() for w in re.findall(r"[a-z0-9]+", label.lower()))
 
 
 def brand_word(host):
@@ -1150,14 +1164,16 @@ class _PageParser(html.parser.HTMLParser):
         d = {k: (v or "") for k, v in attrs}
         if tag == "svg":
             self._svg = {"parts": [], "stack": [], "ctx": ctx, "hint": hint, "title": "", "in_title": False,
-                         "size": 0, "too_big": False, "order": len(self.svgs)}
+                         "size": 0, "too_big": False, "order": len(self.svgs),
+                         "label": " ".join(d.get(k, "") for k in _LABEL_ATTRS)}
             self._svg_open(tag, attrs, closed=False, root=True)
             return
         if tag == "img":
             src = d.get("src") or d.get("data-src") or (d.get("srcset") or "").strip().split(" ")[0]
             if src:
                 self.imgs.append({"src": src, "ctx": ctx, "hint": hint + " " + src.lower().rsplit("/", 1)[-1],
-                                  "order": len(self.imgs)})
+                                  "label": " ".join(d.get(k, "") for k in _LABEL_ATTRS),
+                                  "file": src.lower().split("?", 1)[0].rsplit("/", 1)[-1], "order": len(self.imgs)})
         elif tag == "link":
             rels = set(d.get("rel", "").lower().split())
             if rels & {"icon", "apple-touch-icon", "apple-touch-icon-precomposed", "mask-icon"} and d.get("href"):
@@ -1216,14 +1232,31 @@ class _PageParser(html.parser.HTMLParser):
                 self._finish_svg()
 
 
-def _svg_score(cap, brand):
-    brand = _squash(brand)
+def _strength(ctx, hint, text, names):
+    """(logo, named, weak) for a picture on the page; weak = it qualifies only by a "logo" class or file name.
+
+    Only words people read name the company (alt, aria-label, title, the file name): a class such as
+    zapier-marketing-ui-image on zapier.com names the style sheet, not the picture."""
+    logo = bool(ctx["logo"] or _LOGO_RE.search(hint + " " + text.lower()))
+    named = bool(ctx["brand"] or any(_names(text, n) for n in names))
+    return logo, named, logo and not (named or ctx["home"] or ctx["header"])
+
+
+def _svg_strength(cap, names):
+    return _strength(cap["ctx"], cap["hint"], cap.get("label", "") + " " + cap["title"], names)
+
+
+def _elsewhere(ctx, label, names):
+    """A picture in a logo wall, or one labelled as another company's, away from the header and the home link."""
+    return ctx["wall"] or (not ctx["home"] and not ctx["header"] and _names_other(label, names))
+
+
+def _svg_score(cap, names):
     ctx = cap["ctx"]
-    if ctx["wall"]:
+    label = (cap.get("label", "") + " " + cap["title"]).strip()
+    if _elsewhere(ctx, label, names):
         return 0
-    own = cap["hint"] + " " + cap["title"].lower()
-    logo = ctx["logo"] or bool(_LOGO_RE.search(own))
-    named = ctx["brand"] or _names(own, brand)
+    logo, named, _ = _svg_strength(cap, names)
     score = 0
     score += 40 if ctx["home"] else 0
     score += 40 if logo else 0
@@ -1371,7 +1404,6 @@ def _decode_page(data, charset):
 
 def page_candidates(parser, page_url, brand):
     """(candidates best first, last-resort candidates) from a parsed homepage."""
-    squashed = _squash(brand)
     base = parser.base if parser.base and parser.base.startswith(("http://", "https://")) else page_url
     found = []
 
@@ -1391,13 +1423,36 @@ def page_candidates(parser, page_url, brand):
             cand["width"] = width
         found.append(cand)
 
+    names = [brand] + [n for n in (parser.metas.get("og:site_name"), _jsonld_name(parser.jsonld),
+                                    parser.metas.get("application-name")) if n and n.strip()]
     ids = None
-    scores = [_svg_score(cap, brand) for cap in parser.svgs]
+    scores = [_svg_score(cap, names) for cap in parser.svgs]
     floor = max([40] + [max(scores) - 30 if scores else 0])
-    for i, cap in enumerate(parser.svgs):
-        score = scores[i]
-        if score < floor:
+    picked = [(i, cap) for i, cap in enumerate(parser.svgs) if scores[i] >= floor]
+    # an SVG named for the company or marked as its logo outranks one picked only for where it sits (a home link or
+    # the header): airbnb.com's header also holds an arrow in a home link
+    marked = {i for i, cap in picked if any(_svg_strength(cap, names)[:2])}
+    if marked:
+        picked = [(i, cap) for i, cap in picked if i in marked]
+    imgs = []
+    for img in parser.imgs:
+        ctx = img["ctx"]
+        if _elsewhere(ctx, img["label"], names):
             continue
+        logo, named, weak = _strength(ctx, img["hint"], img["label"] + " " + img["file"], names)
+        score = (40 if ctx["home"] else 0) + (40 if logo else 0) + (30 if named else 0) + (20 if ctx["header"] else 0)
+        if score >= 40:
+            imgs.append((img, score, weak))
+    # several different pictures that each qualify only by a "logo" class: a wall of other companies' logos
+    weak_svgs = {hashlib.sha256(cap["xml"].encode("utf-8")).hexdigest() for _, cap in picked
+                 if _svg_strength(cap, names)[2]}
+    weak_imgs = {img["src"].strip() for img, _, weak in imgs if weak}
+    if len(weak_svgs | weak_imgs) >= WALL_SIZE:
+        picked = [(i, cap) for i, cap in picked
+                  if not _svg_strength(cap, names)[2]]
+        imgs = [(img, score, weak) for img, score, weak in imgs if not weak]
+    for i, cap in picked:
+        score = scores[i]
         try:
             root = ET.fromstring(cap["xml"])
             if ids is None:
@@ -1406,16 +1461,9 @@ def page_candidates(parser, page_url, brand):
         except Exception:  # one broken SVG on the page never stops the others
             continue
         add("inline-svg", "%s#inline-svg-%d" % (page_url.split("#")[0], i + 1), 100 + score, kind="svg", inline=inline)
-    for img in parser.imgs:
-        ctx = img["ctx"]
-        if ctx["wall"]:
-            continue
-        logo = ctx["logo"] or bool(_LOGO_RE.search(img["hint"]))
-        named = ctx["brand"] or _names(img["hint"], squashed)
-        score = (40 if ctx["home"] else 0) + (40 if logo else 0) + (30 if named else 0) + (20 if ctx["header"] else 0)
-        if score >= 40:
-            kind = _kind_of(img["src"])
-            add("header-img", img["src"], 90 + score + (10 if kind == "svg" else 0) - img["order"] * 0.01, kind=kind)
+    for img, score, _ in imgs:
+        kind = _kind_of(img["src"])
+        add("header-img", img["src"], 90 + score + (10 if kind == "svg" else 0) - img["order"] * 0.01, kind=kind)
     for block in parser.jsonld:
         try:
             data = json.loads(block)
