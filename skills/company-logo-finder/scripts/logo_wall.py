@@ -78,10 +78,10 @@ def png_size(data):
         if length > 0x7FFFFFFF or pos + 12 + length > len(data):
             raise SizeError("the PNG is cut short")
         body = data[pos + 8:pos + 8 + length]
-        if zlib.crc32(kind + body) & 0xFFFFFFFF != struct.unpack(">I", data[pos + 8 + length:pos + 12 + length])[0]:
-            raise SizeError("a PNG chunk is damaged (its checksum is wrong)")
         if not kind.isalpha() or (ihdr is None) != (kind == b"IHDR"):
             raise SizeError("the PNG is damaged (it must start with one IHDR header chunk)")
+        if zlib.crc32(kind + body) & 0xFFFFFFFF != struct.unpack(">I", data[pos + 8 + length:pos + 12 + length])[0]:
+            raise SizeError("a PNG chunk is damaged (its checksum is wrong)")
         if kind == b"IHDR":
             if length != 13:
                 raise SizeError("the PNG header chunk is not valid")

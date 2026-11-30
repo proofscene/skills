@@ -1,10 +1,13 @@
 """Hostile inputs found by a fresh review: a malformed key, .env files from Windows editors, extreme logo proportions,
 3MF model parts in other encodings or with huge element counts, empty images and fake WebM files."""
 import io
+import struct
 import zipfile
+import zlib
 
 import pytest
 
+import media_samples as media
 from conftest import load
 from mock_api import png_bytes
 
@@ -121,7 +124,8 @@ def test_png_signature_alone_is_not_an_image(run, tmp_path):
 
 def test_png_of_size_zero_is_refused(run, tmp_path):
     good = png_bytes(4, 4)
-    (tmp_path / "zero.png").write_bytes(good[:16] + b"\x00" * 8 + good[24:])
+    ihdr = b"IHDR" + b"\x00" * 8 + good[24:29]  # 0 x 0, with a checksum that matches
+    (tmp_path / "zero.png").write_bytes(good[:12] + ihdr + struct.pack(">I", zlib.crc32(ihdr)) + good[33:])
     r = run("embed_snippet", "zero.png")
     assert r.code == 2 and "size is 0" in r.err
 
@@ -139,9 +143,12 @@ def test_fake_webm_is_refused(run, tmp_path, data):
     assert r.code == 2 and "WebM" in r.err
 
 
-def test_a_real_webm_header_passes(run, tmp_path):
-    (tmp_path / "v.webm").write_bytes(webm())
+def test_a_webm_header_alone_is_refused_and_a_real_webm_passes(run, tmp_path):
+    (tmp_path / "v.webm").write_bytes(webm())  # a header and an empty Segment: no tracks, no frames
     r = run("embed_snippet", "v.webm")
+    assert r.code == 2 and "WebM" in r.err, r.out
+    (tmp_path / "real.webm").write_bytes(media.WEBM)
+    r = run("embed_snippet", "real.webm")
     assert r.code == 0, r.err
 
 
