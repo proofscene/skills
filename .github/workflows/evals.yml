@@ -1,0 +1,100 @@
+name: evals
+
+# The eval suite with a shell: `claude plugin eval` refuses Bash where there is no OS sandbox (native Windows), so the
+# measurement runs here, on Linux with bubblewrap. Started by hand only; it calls the model and costs money.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Model under test (haiku, sonnet, opus or a full model id)"
+        required: true
+        default: "sonnet"
+      runs:
+        description: "Runs per case per arm"
+        required: true
+        default: "3"
+      cases:
+        description: "Case name glob (* for the whole suite)"
+        required: true
+        default: "*"
+      max_cost_usd:
+        description: "Hard ceiling on the run's list-price cost, in USD"
+        required: true
+        default: "40"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals
+  cancel-in-progress: false
+
+env:
+  # the skills CLI's documented opt-out: our own installs never count as skills.sh installs
+  DISABLE_TELEMETRY: "1"
+
+jobs:
+  evals:
+    name: claude plugin eval (${{ inputs.model }}, ${{ inputs.runs }} runs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: the OS sandbox a shell grant needs (bubblewrap, socat, and the AppArmor profile for bwrap on Ubuntu)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat
+          sudo tee /etc/apparmor.d/bwrap > /dev/null <<'EOF'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          EOF
+          sudo systemctl reload apparmor
+      - name: Claude Code
+        run: npm install -g @anthropic-ai/claude-code@2.1.332
+      - name: run the suite (both arms, scaffolds on, traces kept)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL: ${{ inputs.model }}
+          RUNS: ${{ inputs.runs }}
+          CASES: ${{ inputs.cases }}
+          MAX_COST: ${{ inputs.max_cost_usd }}
+          TMPDIR: ${{ runner.temp }}/evaltmp
+        run: |
+          mkdir -p "$TMPDIR" out
+          claude plugin eval . --case "$CASES" --trust-plugin --no-publish --scaffold --keep-temp \
+            --runs "$RUNS" --model "$MODEL" --judge-model haiku --ablation with-without \
+            --allow-tools Bash Write Edit WebFetch "WebFetch(domain:*)" \
+            --max-cost-usd "$MAX_COST" --json out/results.json --report out/report.html
+      - name: keep the traces, never the key
+        if: always()
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          mkdir -p out/traces
+          for t in "$RUNNER_TEMP"/evaltmp/claude-eval-*/out/trace.jsonl; do
+            [ -f "$t" ] && cp "$t" "out/traces/$(basename "$(dirname "$(dirname "$t")")").jsonl"
+          done
+          patterns=(-e "sk-ant-")
+          if [ -n "$ANTHROPIC_API_KEY" ]; then patterns+=(-e "$ANTHROPIC_API_KEY"); fi
+          grep -rlF "${patterns[@]}" out > leaked.txt || true
+          if [ -s leaked.txt ]; then
+            echo "::error::a credential appeared in $(wc -l < leaked.txt) file(s); they are removed before upload"
+            xargs -d '\n' rm -f -- < leaked.txt
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: evals-${{ inputs.model }}-${{ github.run_id }}
+          path: out/
+          retention-days: 14

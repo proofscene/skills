@@ -338,3 +338,35 @@ def test_the_proof_check_case_reads_the_hosted_sample():
     for name in ("names-the-job-number", "names-the-card-format", "names-the-sheet-size", "says-the-fonts-are-embedded",
                  "passes-on-what-to-add", "gives-the-next-step-to-3d", "no-invented-file-url"):
         assert passes(grader("print-proof-check-sheet", name), reply), name
+
+
+# ---------------------------------------------------------------- finding 17: the suite runs with a shell on CI
+
+def workflow(name):
+    return open(os.path.join(ROOT, ".github", "workflows", name), encoding="utf-8").read()
+
+
+def test_every_workflow_pins_its_actions_to_a_full_commit_sha():
+    for name in os.listdir(os.path.join(ROOT, ".github", "workflows")):
+        for ref, rest in re.findall(r"^\s*-?\s*uses:\s*(\S+)(.*)$", workflow(name), re.M):
+            assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", ref), (name, ref)
+            assert re.fullmatch(r"\s+# v\d+\.\d+\.\d+\s*", rest), (name, ref, rest)
+
+
+def test_the_evals_workflow_runs_by_hand_with_a_sandboxed_shell():
+    text = workflow("evals.yml")
+    data = yaml.safe_load(text)
+    assert list(data[True]) == ["workflow_dispatch"], "it calls the model: manual start only"
+    assert data["permissions"] == {"contents": "read"}
+    run = "\n".join(s.get("run", "") for s in data["jobs"]["evals"]["steps"])
+    assert "apt-get install -y bubblewrap socat" in run and "profile bwrap /usr/bin/bwrap" in run
+    pinned = re.search(r"@anthropic-ai/claude-code@(\d+\.\d+\.\d+)", workflow("validate.yml")).group(1)
+    assert "npm install -g @anthropic-ai/claude-code@%s" % pinned in run
+    cmd = re.search(r"claude plugin eval \..*?(?=\n\s*\n|\Z)", run, re.S).group(0)
+    for flag in ("--scaffold", "--trust-plugin", "--no-publish", "--max-cost-usd", "--json", "--ablation with-without",
+                 "Bash", '"WebFetch(domain:*)"'):
+        assert flag in cmd, flag
+    # inputs and the secret reach the scripts through env only, never pasted into a script
+    assert "${{" not in run
+    assert text.count("secrets.ANTHROPIC_API_KEY") == 2
+    assert 'grep -rlF "${patterns[@]}" out' in run and 'patterns+=(-e "$ANTHROPIC_API_KEY")' in run
