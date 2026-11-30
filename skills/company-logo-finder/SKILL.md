@@ -19,15 +19,17 @@ Scripts live in `scripts/` next to this file. Run them with `python3` (on Window
 
 ## 1. Choose the route
 
-Start with the script; it writes the files either way:
+Start with the script, with or without a key: it puts real files in the project, which the MCP tool and the link do
+not, so they come after it.
 
 1. **Run `scripts/find_logo.py`** (step 3).
    - With a Proofscene API key (`PROOFSCENE_API_KEY` in the environment or in the project's `.env`), it asks
-     Proofscene's logo finder, which also reads the site's Wikidata logo and every icon the site declares.
+     Proofscene's logo finder first, which also reads the site's Wikidata logo and every icon the site declares.
    - Without a key, it reads the company's homepage itself and saves the logo it finds there: the SVG in the header,
      the logo in the page's structured data, the pinned-tab icon and the app icons. Each file says
      `"source": "site"` and `"via": "local"`.
-   - Exit 0: the files are in the project. Exit 3: the homepage held no logo file the script could use: go on to 2.
+   - Exit 0: the files are in the project. Exit 3 (no key, and the homepage held no logo file the script could use)
+     or a keyed lookup that ended without files (exit 4 to 9, step 9): go on to 2.
 2. **The Proofscene MCP server is connected** (a tool named `find_company_logo` is available): call it with
    `website` set to the host. It shows the logo in 3D and returns the Logo Finder link where the files download.
    Share that link as it is.
