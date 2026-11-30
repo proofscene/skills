@@ -27,7 +27,7 @@ MULTI_LINK = "https://proofscene.com/tools/white-logo-maker/?ref=skill-logo-find
 EPILOG = """exit codes:
   0  the recolored SVG was written
   1  unexpected error
-  2  the input is not a usable SVG (it does not parse, or has a DTD or entities)
+  2  the input is not a usable SVG (it does not parse, has a DTD or entities, or style rules too heavy to match)
   4  the logo uses more than one color (or a gradient or picture): use the White Logo Maker link instead
 
 examples:
@@ -170,11 +170,10 @@ def main(argv=None):
 
     try:
         root = parse(args.input)
+        used = colors_used(root)
     except (OSError, svg_sanitize.SvgError) as e:
         sys.stderr.write("svg_recolor.py: %s: %s\n" % (args.input, e))
         return 2
-
-    used = colors_used(root)
     if len(used) > 1 or "url" in used or "picture" in used:
         sys.stderr.write("svg_recolor.py: this logo uses %d colors (%s). One color for all of it would hide its inner "
                          "details. Make the white or black version here: %s\n"

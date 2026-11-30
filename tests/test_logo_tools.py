@@ -292,6 +292,16 @@ def test_paint_that_reaches_shapes_is_still_counted(run, tmp_path, svg, colors):
     assert run("svg_recolor", "--color", "white", "in.svg", "out.svg").code == 4
 
 
+def test_a_style_sheet_too_heavy_to_match_is_refused_plainly(run, tmp_path):
+    rules = "".join("g .c%d path{fill:#000}" % i for i in range(3000))
+    shapes = '<g><path class="a" d="M0 0h1v1H0z"/></g>' * 1000
+    write(tmp_path / "in.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style>%s</style>%s</svg>'
+          % (rules, shapes))
+    r = run("svg_recolor", "--color", "white", "in.svg", "out.svg")
+    assert r.code == 2 and "Traceback" not in r.err and "style rules" in r.err, r.err
+    assert not (tmp_path / "out.svg").exists()
+
+
 def test_recolor_output_is_clean(run, tmp_path):
     write(tmp_path / "in.svg", '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
                                'viewBox="0 0 10 10" onload="alert(1)"><script>alert(2)</script>'
