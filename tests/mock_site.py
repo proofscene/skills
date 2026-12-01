@@ -207,6 +207,17 @@ PROMO = b"""<!doctype html><html><head><title>Apple</title></head><body>
     for p in (b"watch_series_12__eck6698frlqq", b"card__28vxrcexz0ia", b"upgrade__lwuohffdzjem")) + b"""
 <div class="promo-tile"><img src="/files/promo_logo_apple_card__28vxrcexz0ia_large.png" alt="Apple Card"></div>
 </section></body></html>"""
+# segment.com opens twilio.com/en-us/segment: a product page on the parent company's site, whose icons, structured
+# data and header logo are the parent's (served at /en-us/acme-rockets on "localhost", another site's name)
+PARENT_PAGE = b"""<!doctype html><html><head><title>Acme Rockets Data Platform | Globex</title>
+<meta property="og:site_name" content="Globex"><meta property="og:logo" content="/files/cust4.svg">
+<link rel="mask-icon" href="/files/cust3.svg"><link rel="icon" type="image/svg+xml" href="/files/icon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="/files/white.png">
+<script type="application/ld+json">{"@type": "Organization", "name": "Globex", "logo": "/files/logo.svg"}</script>
+</head><body><header><a href="/" aria-label="Globex home"><svg viewBox="0 0 120 40" class="logo"><path d="M0 0h120v40H0z"
+fill="#111111"/></svg></a></header><main><h1>Acme Rockets</h1></main></body></html>"""
+PARENT_PAGE_NAMED = PARENT_PAGE.replace(b"<h1>Acme Rockets</h1>",
+                                        b'<img class="product-logo" src="/files/acme-logo.svg" alt="Acme Rockets">')
 SISTER = b"""<!doctype html><html><head><title>GE | Building a world that works</title></head><body>
 <header class="header"><nav class="navbar"><a class="navbar-brand" href="/"><img alt="General Electric"
 title="General Electric Logo" src="/files/logo.svg"></a></nav></header>
@@ -332,7 +343,8 @@ PAGES = {"/acme": ACME, "/hostile": HOSTILE, "/sprite": SPRITE, "/sprite-offset"
          "/late-sprite": LATE_SPRITE, "/ext-sprite": EXT_SPRITE, "/css-paint": CSS_PAINT, "/body-class": BODY_CLASS,
          "/script-logo": SCRIPT_LOGO, "/structured": STRUCTURED, "/anchor-links": ANCHOR_LINKS,
          "/icon-sizes": ICON_SIZES, "/badges": BADGES, "/tagline-word": TAGLINE_WORD, "/site-name": SITE_NAME,
-         "/white-unnamed": WHITE_UNNAMED}
+         "/white-unnamed": WHITE_UNNAMED, "/en-us/acme-rockets": PARENT_PAGE,
+         "/en-us/acme-rockets-named": PARENT_PAGE_NAMED}
 FILES = {
     **{"/files/%s.svg" % name: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
                                                  b'<path d="M0 0h120v%dH0z" fill="#%s"/></svg>' % (h, color))

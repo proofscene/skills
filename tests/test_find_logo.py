@@ -1194,3 +1194,19 @@ def test_light_is_mostly_white():
     assert fl.png_light(fl.png_info(wordmark_png(240, 60, b"\xff\xff\xff"))) is True
     assert fl.png_light(fl.png_info(wordmark_png(240, 60, b"\x1d\x1c\x1d"))) is False
     assert fl.png_light(fl.png_info(white_png(64, 64))) is True
+
+
+@pytest.mark.parametrize("page,saved", [("/en-us/acme-rockets", []), ("/en-us/acme-rockets-named", ["acme-logo.svg"])])
+def test_no_key_a_product_page_on_the_parents_site_gives_only_the_products_logo(run, site, tmp_path, page, saved):
+    """segment.com opens twilio.com/en-us/segment: Twilio's pinned-tab mark, icons, structured-data logo and header logo
+    were saved as Segment's. Served here at /en-us/acme-rockets on "localhost", another site's name than the one asked
+    for; a redirect to another site's root (a new name) is read as before."""
+    env = {"PROOFSCENE_TEST_SERVER": "1", "PROOFSCENE_TEST_SITE": site.url.replace("127.0.0.1", "localhost") + page}
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "6", env_extra=env)
+    assert r.code == (0 if saved else 3), r.out + r.err
+    assert files_of(r) == saved
+    if not saved:
+        assert r.json["link"].endswith("site=acme-rockets.com&ref=skill-logo-finder")
+    fetched = [p for p, _ in site.requests]
+    assert not any(f in fetched for f in ("/files/cust3.svg", "/files/cust4.svg", "/files/icon.svg", "/files/white.png",
+                                          "/files/logo.svg"))

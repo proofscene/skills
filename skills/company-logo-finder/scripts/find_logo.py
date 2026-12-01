@@ -1952,6 +1952,13 @@ def _script_logos(scripts):
     return out
 
 
+def _json_or_none(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
 def _jsonld_name(blocks):
     for block in blocks:
         try:
@@ -2194,7 +2201,9 @@ def page_candidates(parser, page_url, brand):
 
     names = _page_names(parser, brand)
     # a product page on a parent company's site (segment.com opens twilio.com/en-us/segment, kadencewp.com opens
-    # liquidweb.com/software/kadence/): the home link and the site's name there are the parent's
+    # liquidweb.com/software/kadence/): the home link, the site's name, its icons, structured data and header logo
+    # there are the parent's, and only pictures named for the company count. A redirect to another site's own
+    # homepage (a new name: printdeal.nl opens drukwerkdeal.nl/) is read as usual
     parts = urllib.parse.urlsplit(page_url)
     word = _squash(brand)
     needle = word[:7]
@@ -2208,14 +2217,15 @@ def page_candidates(parser, page_url, brand):
     svgs = [_assess(dict(cap, file=""), names, allowed) for cap in parser.svgs]
     imgs = [_assess(img, names, allowed) for img in parser.imgs]
     if foreign:
-        # a picture named only for the parent is tried only when nothing named for the company passes the checks
         own = [n for n in names if needle in _squash(n)]
         for pics, assessed in ((parser.svgs, svgs), (parser.imgs, imgs)):
             for k, pic in enumerate(pics):
-                if assessed[k]["named"] and assessed[k]["tier"] == 1 and \
-                        not _assess(dict(pic, file=pic.get("file", "")), own, allowed)["named"]:
-                    assessed[k] = dict(assessed[k], tier=2)
+                if not _assess(dict(pic, file=pic.get("file", "")), own, allowed)["named"]:
+                    assessed[k] = dict(assessed[k], tier=0)
         names = own
+        parser.icons, parser.metas, parser.scripts = [], {}, []
+        parser.jsonld = [b for b in parser.jsonld
+                         if any(_names_any(n or "", names) for _, n in _jsonld_logos(_json_or_none(b)))]
     # pictures close to the best one (the menu, search and cart icons beside a header logo, a badge or a customer's
     # logo far below it are not)
     top = max([a["score"] for a in svgs + imgs if a["tier"] == 1] or [0])
