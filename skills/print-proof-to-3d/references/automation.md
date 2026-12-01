@@ -78,10 +78,14 @@ code 10 and prints them with a `next` command: route the warnings to the person 
 ticket, a dashboard task), and run that command, which adds `--yes`, once they confirm. `next_args` holds the same
 command as a complete argument list (Python, the script, the arguments), ready for `subprocess.run(next_args)`.
 
-Store each send's JSON with the order. A second `send` to the same `--proof-id` answers exit 0 with
+Store each send's JSON with the order. A send that stopped (a reading longer than `--wait-timeout`, a dropped
+connection) prints a `next` command with every option of the send, the password included, that picks the reading up
+and publishes it. A second `send` of the same PDF to the same `--proof-id` answers exit 0 with
 `"already_attached": true, "published": true` once the link is live; while the earlier proof is not live yet it
-answers exit 11 with `"published": false`, and the stored `next` command (or, for a corrected PDF, deleting the earlier
-proof in the 3D Proof Studio, then sending again) takes it live.
+answers exit 11 with `"published": false`, and the stored `next` command takes it live. A corrected PDF to a live link
+answers exit 11 with `link_live`: delete the earlier proof in the 3D Proof Studio, then send it again (or send it to a
+new link code). A retry of `reserve` reuses the link once it is live with its password, title, client and product
+type.
 
 ## AI assistants
 

@@ -59,13 +59,16 @@ On Windows, run `curl.exe` with the same options.
 ## 3. Two steps
 
 1. `send --file proof.pdf` (or `--url URL`): returns the job id `stj_...`, and the two commands that follow: `next`
-   (wait) and `then` (publish, with every `--slug`, `--title`, `--client` and `--password` given to `send`). Checked
-   locally first: a PDF, at most 32 MB.
+   (wait) and `then` (publish), both with every `--proof-id`, `--slug`, `--title`, `--client` and `--password` given
+   to `send`. Checked locally first: a PDF, at most 32 MB.
 2. `wait stj_...`: polls while the job is `queued`, `running` or `syncing` until it is `ready` or `error`, waiting
    2 seconds, then 1.5 times longer each time (at most 15 seconds apart), for up to 10 minutes (`--wait-timeout`);
    no single check runs past that time. A dropped connection is asked again three times in a row; after that, or
-   when offline from the start, it stops at once with exit code 1 and the error, and `wait stj_...` picks the
-   reading up again later.
+   when offline from the start, it stops at once with exit code 1 and the error. `wait` takes the same link options
+   as `publish`, and `--publish` to publish once read. Every stop (a reading that outlasts `--wait-timeout`, a dropped
+   connection, a busy server) prints `next`, the `wait` that picks the reading up again with every option of the
+   command that stopped, `--publish` included, and `then`, the `publish` for once it is read: the proof goes live
+   with its password, title, client name and link code.
 3. `publish stj_... [--slug CODE] [--title T] [--client C] [--password P]`: reads the job first, then puts it live.
    With warnings it stops (step 5).
 
@@ -85,17 +88,20 @@ the proof is being prepared until the 3D proof lands on it. A retry never makes 
 
 - `reserve` again with the same `--slug`, `--title`, `--client` and `--product-type` (a retry) reuses that link
   (`"reused": true`). Give the password when the proof is published onto the link (`send --proof-id prf_...
-  --publish --password ...`): a link reserved with a password is kept for its own order and never reused, since its
-  password cannot be compared.
+  --publish --password ...`). A link with a password is reused once it is live with the same title, client and
+  product type (`"published": true`: the earlier run's own result); before that it is kept for its own order, since
+  its password cannot be compared.
 - Anything else stops with exit 11, nothing reused or changed, `differs` naming what does not match and `fix` saying
   what to do: for a link with a password, reserve another `--slug` or read that link as it is with `get`; for another
   product type, reserve another `--slug`; for the same order with another title, client name or password, the `fix`
   command sets them when the proof is published onto the link.
-- `send --proof-id` for a link that already shows its 3D proof answers `"already_attached": true, "published": true`
-  and sends nothing new. When the proof sent to it earlier is not live yet (still being read, waiting for its warnings
-  to be confirmed, or its reading failed), it exits 11 with `"published": false`: finish that proof with the `next`
-  command its first send printed (keep that JSON with the order: the API names no job from a link), or, for a
-  corrected PDF, delete the earlier proof in the 3D Proof Studio (`studio_url`) and send again.
+- `send --proof-id` again with the same PDF, once the link shows it, answers `"already_attached": true,
+  "published": true` and sends nothing new. A different PDF (a corrected proof) to a live link exits 11 with
+  `link_live`: delete the live proof in the 3D Proof Studio (`studio_url`) and send it again with the same
+  `--proof-id`, or send it to a new link code. When the proof sent earlier is not live yet (still being read, waiting
+  for its warnings to be confirmed, or its reading failed), it exits 11 with `"published": false`: finish that proof
+  with the `next` command its first send printed (keep that JSON with the order: the API names no job from a link),
+  or, for a corrected PDF, delete the earlier proof in the 3D Proof Studio and send again.
 
 ## 5. Read back before publishing
 

@@ -461,8 +461,13 @@ def make_server():
                 j["proof_id"] = pid
             if b.get("title"):
                 proof["title"] = b["title"]
+            elif not proof.get("title"):
+                proof["title"] = "AH-2611-KC-01"  # as production: the proof sheet's job name names an untitled link
             if b.get("client_name"):
                 proof["client_name"] = b["client_name"]
+            # as production (studio.js): the link records the PDF it shows, and keeps its product type
+            proof["file_name"], proof["file_size"] = j["file_name"], j["file_size"]
+            proof["product_type"] = proof.get("product_type") or "Cards and credentials"
             if "password" in b:
                 proof["protected"] = b["password"] is not None
             proof["settings"] = {"viewer": "html"}
