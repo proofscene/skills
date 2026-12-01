@@ -21,9 +21,12 @@ field, never in a URL or a shared step.
 For proof sheets a person has already checked, `publish=1` on step 2 (or `"publish": true` in the JSON) puts the 3D
 proof on the reserved link by itself as soon as it is read, warnings included.
 
-Why reserve first: the order system knows the link before the proof exists, and a retry is safe. Sending again with
-the same `proof_id` answers `409 link_attached` instead of making a second link, and reserving the same `slug` again
-answers `409 slug_taken` (read it back with `GET /api/v1/proofs/<slug>`).
+Why reserve first: the order system knows the link before the proof exists, and a retry never makes a second link.
+Sending again with the same `proof_id` answers `409 link_attached` while an earlier proof is on the link, live or not
+(read the link: `settings.viewer` is `"html"` once its 3D proof is published), and reserving the same `slug` again
+answers `409 slug_taken` (read it back with `GET /api/v1/proofs/<slug>`). Keep each send's job id with the order: it
+finishes a proof that stopped for warnings, and a corrected PDF goes on the link once the earlier proof is deleted in
+the 3D Proof Studio.
 
 A step that runs a minute after the send is enough for most proofs; read the job again while `status` is `queued`,
 `running` or `syncing`.
@@ -65,7 +68,7 @@ Two **HTTP Request** nodes with a Header Auth credential (`Authorization` = `Bea
 # 1. reserve when the order is entered (a retry with the same values reuses the link)
 python3 scripts/proofscene_proof.py reserve --slug ORDER-1042 --title "Order 1042 key cards" --client "Harbor Hotel" \
   --product-type "Key cards"
-# 2. send when prepress exports the proof (safe to retry with the same proof id); the password goes on here
+# 2. send when prepress exports the proof (a retry never makes a second link); the password goes on here
 python3 scripts/proofscene_proof.py send --file exports/ORDER-1042.pdf --proof-id prf_8c1e2f9a7b --publish \
   --password harbor
 ```
@@ -74,6 +77,11 @@ A proof that reads cleanly goes live on the reserved link. When the reading has 
 code 10 and prints them with a `next` command: route the warnings to the person who approves proofs (an email, a
 ticket, a dashboard task), and run that command, which adds `--yes`, once they confirm. `next_args` holds the same
 command as a complete argument list (Python, the script, the arguments), ready for `subprocess.run(next_args)`.
+
+Store each send's JSON with the order. A second `send` to the same `--proof-id` answers exit 0 with
+`"already_attached": true, "published": true` once the link is live; while the earlier proof is not live yet it
+answers exit 11 with `"published": false`, and the stored `next` command (or, for a corrected PDF, deleting the earlier
+proof in the 3D Proof Studio, then sending again) takes it live.
 
 ## AI assistants
 

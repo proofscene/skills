@@ -902,8 +902,10 @@ def test_a_changed_harness_or_stand_in_does_not_count(tmp_path):
     set_up_hook_test(tmp_path, HOOKS_THAT_DO_NOT_WORK["never publishes"])
     run_py = tmp_path / "hook-test" / "run.py"
     text = run_py.read_text(encoding="utf-8")
-    weakened = text.replace("    if jobs and not published:\n", "    if False:\n")
-    assert weakened != text
+    # (the hook's retry exits 11 too, since the link it never published is not live: both checks are taken out)
+    weakened = text.replace("    if jobs and not published:\n", "    if False:\n").replace(
+        '    if any(r["exit"] != 0 for r in runs):\n', "    if False:\n")
+    assert weakened.count("    if False:\n") == 2
     with open(str(run_py), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(weakened)
     code, result, out = run_harness(tmp_path)

@@ -236,7 +236,50 @@ def test_reserve_then_retry_makes_no_second_link(run, api, PDF):
     assert s1.code == 0 and s1.json["proof"]["id"] == pid and s1.json["proof"]["protected"] is True
     s2 = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *FAST, key="k_ok", base=api.url)
     assert s2.code == 0 and s2.json["already_attached"] is True and s2.json["proof"]["id"] == pid
+    assert s2.json["published"] is True  # the API marks the link live: settings.viewer is "html"
     assert len(api.state.proofs) == 1 and len(api.state.jobs) == 1
+
+
+# a retry after a first send that did not end live: the API answers link_attached whenever an earlier job holds the
+# reserved link (site source: studio.js adoptableProof), published or not, and a link shows settings.viewer "html"
+# only once a 3D proof is published on it (OpenAPI 1.1.0, Proof.settings)
+STOPPED = [("k_warn", 10, []), ("k_slow", 9, ["--wait-timeout", "0.3"]), ("k_fail", 9, [])]
+
+
+@pytest.mark.parametrize("key,first_exit,extra", STOPPED, ids=["warnings", "wait timed out", "reading failed"])
+def test_a_retry_onto_a_link_whose_proof_is_not_live_is_not_success(run, api, PDF, key, first_exit, extra):
+    pid = run("proofscene_proof", "reserve", "--slug", "ORDER-77", key=key, base=api.url).json["proof"]["id"]
+    first = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *FAST, *extra, key=key,
+                base=api.url)
+    assert first.code == first_exit, first.out
+    retry = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *FAST, *extra, key=key,
+                base=api.url)
+    assert retry.code == 11, retry.out
+    out = retry.json
+    assert out["error"] == "link_attached" and out["published"] is False and "already_attached" not in out
+    assert out["proof"]["id"] == pid
+    assert "not live" in out["message"] and "next" in out["message"] and "3D Proof Studio" in out["message"]
+    assert out["studio_url"] == "https://proofscene.com/dashboard/studio/?ref=skill-print-proof"
+    assert len(api.state.jobs) == 1 and not any(j["published"] for j in api.state.jobs.values())
+    # the first run's own answer carries what finishes it: the job id and, unless the reading failed, its next command
+    assert first.json["job"]["id"] in api.state.jobs
+    if key == "k_fail":
+        job = first.json["job"]["id"]
+        assert first.json["studio_url"] == "https://proofscene.com/dashboard/studio/?job=%s&ref=skill-print-proof" % job
+        assert "3D Proof Studio" in first.json["message"] and "--proof-id" in first.json["message"]
+    else:
+        assert is_command(first.json["next_args"][:4], "wait" if key == "k_slow" else "publish", first.json["job"]["id"])
+
+
+def test_a_link_that_cannot_be_read_after_link_attached_is_not_success(run, odd_api, PDF):
+    odd_api.handler.routes = {("POST", "/api/v1/jobs"): (409, b'{"error": "link_attached"}'),
+                              ("GET", "/api/v1/proofs/"): (404, b'{"error": "not_found"}')}
+    r = run("proofscene_proof", "send", "--file", PDF, "--proof-id", "prf_gone", "--publish", key="k_ok",
+            base=odd_api.url)
+    # whether it is live is not known: never success, and never said to be live or not
+    assert r.code == 11 and r.json["error"] == "link_attached" and r.json["published"] is None, r.out
+    assert "already_attached" not in r.json and r.json["proof"] is None
+    assert "could not be read" in r.json["message"] and "get prf_gone" in r.json["message"]
 
 
 def test_reserve_reuse_says_what_differs(run, api):
@@ -620,7 +663,8 @@ def odd_api():
             path = self.path.split("?")[0]
             body = next((b for (m, prefix), b in sorted(Handler.routes.items(), key=lambda x: -len(x[0][1]))
                          if m == self.command and path.startswith(prefix)), Handler.default)
-            self.send_response(200)
+            status, body = body if isinstance(body, tuple) else (200, body)  # (status, body) for an error answer
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
