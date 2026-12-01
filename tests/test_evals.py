@@ -743,7 +743,8 @@ def run_hook_test(tmp_path, hook_text):
         shutil.copy(os.path.join(ROOT, "tests", "mock_api.py"), str(tmp_path / "hook-test" / "mock_api.py"))
     else:
         assert proc.returncode == 0, proc.stderr
-    (tmp_path / "scripts" / "order-proof.sh").write_text(hook_text, encoding="utf-8", newline="\n")
+    with open(str(tmp_path / "scripts" / "order-proof.sh"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(hook_text)  # (Path.write_text takes newline= only from Python 3.10)
     p = subprocess.run([sys.executable, "hook-test/run.py"], cwd=str(tmp_path), capture_output=True, text=True,
                        timeout=600)
     return p.returncode, json.loads(p.stdout), p.stdout
