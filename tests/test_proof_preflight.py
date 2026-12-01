@@ -3,6 +3,7 @@ reads the hosted sample proof sheet."""
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -139,8 +140,10 @@ def test_a_proof_sheet_names_its_job_size_faces_and_fonts(tmp_path):
     client = os.path.join(SKILLS, "print-proof-to-3d", "scripts", "proofscene_proof.py")
     assert r["next"]["with_key"] == [sys.executable, client, "send", "--file", str(tmp_path / "BRM-2611.pdf"),
                                      "--publish", "--slug", "BRM-2611"]
+    windows_shell = os.name == "nt" and not os.environ.get("MSYSTEM")
+    quote = (lambda a: a) if windows_shell else shlex.quote
     assert r["next"]["with_key_shell"].endswith(" send --file %s --publish --slug BRM-2611"
-                                                % shlex.quote(str(tmp_path / "BRM-2611.pdf").replace(os.sep, "/")))
+                                                % quote(str(tmp_path / "BRM-2611.pdf")))
     # the command runs as it is: the API script answers (no key here: exit 3 with the how-it-works link)
     proc = subprocess.run(r["next"]["with_key"], capture_output=True, text=True, timeout=60,
                           env={k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_")},
@@ -167,6 +170,66 @@ def test_missing_blocks_are_named_in_to_add(tmp_path):
                            "Add a sign-off block for the client's approval."]
     assert r["ready"] is False and "link_code" not in r["sheet"]
     assert r["next"]["with_key"][-1] == "--publish"
+
+
+def shell_for(line_mode):
+    """The shell a printed one-line command is meant for, or None when this machine has none of that kind."""
+    if line_mode == "powershell":
+        exe = shutil.which("pwsh") or shutil.which("powershell")
+        return [exe, "-NoProfile", "-NonInteractive", "-Command"] if exe else None
+    exe = shutil.which("sh")
+    if not exe or (os.name == "nt" and "system32" in exe.lower()):  # never WSL
+        return None
+    return [exe, "-c"]
+
+
+def python_in_a_folder_with_spaces(tmp_path):
+    """A Python whose path has spaces, as under Program Files on Windows: a venv in such a folder."""
+    venv = tmp_path / "Program Files" / "py env"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=180,
+                   capture_output=True)
+    return str(venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+
+
+@pytest.mark.parametrize("line_mode", ["posix", "powershell"])
+def test_the_printed_send_line_runs_in_its_shell(api, tmp_path, line_mode):
+    """with_key_shell is one line for the shell the check ran in (PowerShell on Windows, sh elsewhere and in Git
+    Bash), the same rule proofscene_proof.py uses: pasted into that shell it sends this file under its link code."""
+    if line_mode == "powershell" and os.name != "nt":
+        pytest.skip("PowerShell lines are printed on Windows only")
+    shell = shell_for(line_mode)
+    if shell is None:
+        pytest.skip("no %s shell on this machine" % line_mode)
+    folder = tmp_path / "O'Neil & Co $1 `x` proofs"
+    folder.mkdir()
+    pdf = folder / "BRM-2611 \u2018final\u2019 'v2'.pdf"
+    pdf.write_bytes(build(text_page({}, [b"Job ID: BRM-2611", b"FRONT", b"BACK"])))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_")}
+    env["MSYSTEM"] = "MINGW64" if line_mode == "posix" else ""
+    python = python_in_a_folder_with_spaces(tmp_path)
+    proc = subprocess.run([python, SCRIPT, str(pdf)], capture_output=True, text=True, env=env, cwd=str(tmp_path),
+                          timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    line = json.loads(proc.stdout)["next"]["with_key_shell"]
+    if line_mode == "powershell":
+        assert line.startswith("& ")
+    env.update({"PROOFSCENE_API_KEY": "k_ok", "PROOFSCENE_API_BASE": api.url, "PROOFSCENE_TEST_SERVER": "1"})
+    p = subprocess.run(shell + [line], capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=180)
+    assert p.returncode == 0, line + "\n" + p.stdout + p.stderr
+    assert json.loads(p.stdout)["proof"]["slug"] == "BRM-2611"
+    assert [(j["file_name"], j["file_size"]) for j in api.state.jobs.values()] == [(pdf.name, pdf.stat().st_size)]
+
+
+def test_the_send_line_uses_the_api_scripts_own_quoting():
+    """One rule for both scripts: the preflight prints its line with proofscene_proof.shell_line itself."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("proof_preflight_mod", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.shell_line is mod.proofscene_proof.shell_line
+    assert os.path.samefile(mod.proofscene_proof.__file__,
+                            os.path.join(SKILLS, "print-proof-to-3d", "scripts", "proofscene_proof.py"))
 
 
 def test_two_page_cr80_artwork_with_trim_and_bleed_boxes_pairs_front_and_back(tmp_path):
