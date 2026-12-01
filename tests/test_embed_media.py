@@ -242,3 +242,13 @@ def test_fresh_ffmpeg_exports_get_their_snippet(run, tmp_path, name, args):
     cut = tmp_path / ("cut-" + name)
     cut.write_bytes(out.read_bytes()[:len(out.read_bytes()) * 2 // 3])
     assert run("embed_snippet", cut.name).code == 2
+
+
+def test_a_usdz_scene_with_a_wrong_checksum_is_named_as_damaged(run, tmp_path):
+    data = bytearray(media.USDZ)
+    at = data.find(b"#usda 1.0") + 20  # one byte inside model.usda, the first file
+    data[at] ^= 0x01
+    (tmp_path / "logo.usdz").write_bytes(bytes(data))
+    r = run("embed_snippet", "logo.usdz")
+    assert r.code == 2 and r.out == "", r.out
+    assert "damaged" in r.err and "checksum" in r.err and "export" in r.err and "not a ZIP" not in r.err, r.err

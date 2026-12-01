@@ -325,3 +325,13 @@ def test_bad_inputs(run, tmp_path):
     assert run("svg_recolor", "--color", "white", "dtd.svg", "o.svg").code == 2
     assert run("svg_recolor", "--color", "white", "missing.svg", "o.svg").code == 2
     assert run("svg_recolor", "--color", "url(#x)", "dtd.svg", "o.svg").code == 2  # argparse error
+
+
+def test_a_shape_painted_only_in_one_scheme_is_black_in_the_other(run, tmp_path):
+    """Light scheme: A white, B black (no fill of its own); dark scheme: both white. Two colors in the light scheme."""
+    text = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style>@media (prefers-color-scheme: dark)'
+            '{.b{fill:#ffffff}}</style><path fill="#ffffff" d="M0 0h5v5H0z"/><path class="b" d="M5 5h5v5H5z"/></svg>')
+    assert rc.colors_used(ET.fromstring(text)) == {"#ffffff", "#000000"}
+    write(tmp_path / "in.svg", text)
+    r = run("svg_recolor", "--color", "white", "in.svg", "out.svg")
+    assert r.code == 4 and "#000000" in r.err and not (tmp_path / "out.svg").exists()
