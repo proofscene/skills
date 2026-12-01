@@ -2,7 +2,8 @@
 """Find a company's official logo from its website and save checked SVG or PNG files into a project.
 
 With a Proofscene API key (PROOFSCENE_API_KEY in the environment, else a .env file in the current folder) it asks the
-Proofscene logo finder. The key goes only to https://proofscene.com and is never printed.
+Proofscene logo finder. The key goes only to https://proofscene.com and is never printed or written: a logo file
+that holds it, or anything shaped like a Proofscene key, is refused, never saved.
 Without a key it reads the company's own homepage itself and saves the logo it finds there: the SVG in the header,
 the logo named in the page's structured data, its pinned-tab and app icons.
 
@@ -1341,6 +1342,105 @@ def _not_saved(kind):
     return "%s %s file: only SVG and transparent PNG files are saved" % ("an" if kind[:1] in "AEIOU" else "a", kind)
 
 
+# ---------------------------------------------------------------- no file is written with the key in it
+
+KEY_IN_FILE = ("the file holds the API key, or text shaped like a Proofscene API key, so it was not saved")
+MAX_KEY_CHECK_INFLATE = 8 * 1024 * 1024  # a PNG's compressed text or profile, inflated to look for the key
+_CSS_ESCAPE_RE = re.compile(r"\\([0-9A-Fa-f]{1,6})[ \t\r\n\f]?|\\(.)", re.S)
+_EMBEDDED_DATA_RE = re.compile(r"data:[\w.+/-]*;base64,([A-Za-z0-9+/=\s]+)", re.I)
+
+
+def _css_unescape(text):
+    def one(m):
+        if m.group(1):
+            code = int(m.group(1), 16)
+            return chr(code) if 0 < code <= 0x10FFFF else ""
+        return m.group(2)
+    return _CSS_ESCAPE_RE.sub(one, text)
+
+
+def _holds_key(text, escapes=True):
+    """The text holds the key in use or anything shaped like a Proofscene key, as written or (with escapes) with XML
+    character references, %-escapes or CSS escapes undone."""
+    views = [text]
+    if escapes:
+        views += [undo(text) for mark, undo in (("&", html.unescape), ("%", urllib.parse.unquote),
+                                                ("\\", _css_unescape)) if mark in text]
+    for view in views:
+        if any(secret in view for secret in _SECRETS) or PROOFSCENE_KEY_RE.search(view):
+            return True
+    return False
+
+
+def _inflated(packed):
+    """A compressed chunk's text, at most MAX_KEY_CHECK_INFLATE bytes; None when it is longer (it cannot be checked)."""
+    unzip = zlib.decompressobj()
+    try:
+        text = unzip.decompress(packed, MAX_KEY_CHECK_INFLATE)
+    except zlib.error:
+        return b""  # not a stream: its bytes were read as they are
+    return None if unzip.unconsumed_tail else text
+
+
+def _png_texts(data):
+    """A PNG's texts: tEXt and plain iTXt as written, zTXt, compressed iTXt and the iCCP profile inflated. None when
+    one is too large to check."""
+    texts, pos = [], 8
+    while pos + 12 <= len(data):
+        size = int.from_bytes(data[pos:pos + 4], "big")
+        kind, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + size]
+        pos += 12 + size
+        if kind in (b"zTXt", b"iCCP"):
+            packed = body.partition(b"\0")[2][1:]
+        elif kind == b"iTXt":
+            rest = body.partition(b"\0")[2]
+            compressed, rest = rest[:1] == b"\x01", rest[2:]
+            rest = rest.partition(b"\0")[2].partition(b"\0")[2]  # after the language and the translated keyword
+            if not compressed:
+                texts.append(rest)
+                continue
+            packed = rest
+        else:
+            continue
+        text = _inflated(packed)
+        if text is None:
+            return None
+        texts.append(text)
+    return texts
+
+
+def carries_key(data, ext, _depth=0):
+    """True when a file about to be saved holds the key in use, or anything shaped like a Proofscene key: in its bytes
+    as written or read as UTF-16 either way round, with XML, % and CSS escapes undone, in the PNG text chunks and
+    profile (inflated), and in the pictures embedded in it as data: addresses. A part too large to check counts as
+    holding it. Such a file is never written."""
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    # one byte per character, and UTF-16 in both byte orders from an even and an odd offset
+    views = [data.decode("latin-1")] + [data[start:].decode(order, "ignore") for order in ("utf-16-le", "utf-16-be")
+                                        for start in (0, 1)]
+    # (escapes mean something in text: a PNG's own bytes are not text, only its text chunks, read below, are; the
+    # UTF-16 readings are text only for a file in UTF-16, which has zero bytes in its first characters)
+    text = data[:8] != PNG_SIGNATURE
+    utf16 = text and b"\x00" in data[:4096]
+    if _holds_key(views[0], text) or any(_holds_key(view, utf16) for view in views[1:]):
+        return True
+    if data[:8] == PNG_SIGNATURE:
+        texts = _png_texts(data)
+        if texts is None or any(carries_key(text, "text", _depth + 1) for text in texts):
+            return True
+    if _depth < 2:
+        for view in views:
+            for m in _EMBEDDED_DATA_RE.finditer(view):
+                try:
+                    inner = base64.b64decode(re.sub(r"\s+", "", m.group(1)) + "==")
+                except (ValueError, TypeError):
+                    continue
+                if inner and carries_key(inner, "embedded", _depth + 1):
+                    return True
+    return False
+
+
 # ---------------------------------------------------------------- the time and download budget
 
 class Budget:
@@ -1392,6 +1492,9 @@ def collect(cands, args, budget):
                 continue
             ext = sniff_ext(data, mime, kind)
             clean, checks = check_file(data, ext)
+            # the file as served and as it would be written: one that holds the key is never written
+            if clean is not None and (carries_key(data, ext) or (clean is not data and carries_key(clean, ext))):
+                clean, checks = None, {"ok": False, "reason": KEY_IN_FILE}
         except FetchError as e:
             skipped.append(dict(note, reason=str(e)))
             continue
