@@ -41,7 +41,7 @@ jobs:
           else
             echo "::warning::The PROOFSCENE_PRIVATE_WORDS secret is not set: the private-word check is skipped in this run."
           fi
-      - run: python -m pytest -q -rs
+      - run: python -m pytest -q -rfEs
       - name: every script answers --help
         shell: bash
         run: for f in skills/*/scripts/*.py; do python "$f" --help > /dev/null; done
