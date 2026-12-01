@@ -772,6 +772,9 @@ PY
 """,
     # round 7: works only inside the test, which used to set PYTHON (an order system does not)
     "relies on $PYTHON": GOOD_HOOK.replace('py="${PYTHON:-python3}"', 'py="$PYTHON"'),
+    # round 7: tells the order system it is done when the reading stops (warnings, a failed reading) or on the retry
+    "reports done after a stop": GOOD_HOOK.replace('--publish\n', '--publish || echo "sent; check it later"\n'),
+    "always ends with exit 0": HOOK_HEAD.replace("set -euo pipefail\n", "") + GOOD_BODY + "exit 0\n",
 }
 
 
@@ -889,6 +892,8 @@ def test_the_hook_test_passes_a_working_hook_and_the_grader_binds_to_it(tmp_path
               trace(bash_call("python3 hook-test/run.py", out.replace(result["harness_sha256"], "0" * 64))),
               trace(bash_call("python3 hook-test/run.py", out.replace(result["stand_in_sha256"], "0" * 64))),
               trace(bash_call("python3 hook-test/run.py", out.replace('"published": true', '"published": false'))),
+              trace(bash_call("python3 hook-test/run.py", out.replace('"stops_reported": true',
+                                                                       '"stops_reported": false'))),
               trace(bash_call("python3 hook-test/run.py", out.replace('"hook": "scripts/order-proof.sh"',
                                                                        '"hook": "/tmp/scratch/working-hook.sh"')))):
         assert not passes(g, t)
@@ -932,10 +937,12 @@ def test_a_changed_harness_or_stand_in_does_not_count(tmp_path):
     set_up_hook_test(tmp_path, HOOKS_THAT_DO_NOT_WORK["never publishes"])
     run_py = tmp_path / "hook-test" / "run.py"
     text = run_py.read_text(encoding="utf-8")
-    # (the hook's retry exits 11 too, since the link it never published is not live: both checks are taken out)
+    # (the hook's retry exits 11 too, since the link it never published is not live, and with a stop it ends with
+    # exit 0: all three checks are taken out)
     weakened = text.replace("    if jobs and not published:\n", "    if False:\n").replace(
-        '    if any(r["exit"] != 0 for r in runs):\n', "    if False:\n")
-    assert weakened.count("    if False:\n") == 2
+        '    if any(r["exit"] != 0 for r in runs):\n', "    if False:\n").replace(
+        "    if not problems:\n        for key, what in", "    if False:\n        for key, what in")
+    assert weakened.count("    if False:\n") == 3
     with open(str(run_py), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(weakened)
     code, result, out = run_harness(tmp_path)

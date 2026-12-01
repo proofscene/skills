@@ -61,7 +61,7 @@ A positive case passes only on observable output, never on "the skill fired":
   published it, made no second link or second send on the retry, sent the key in the Authorization header and
   nowhere else (not in an address, another header or the body of a request of any method, not in what the hook
   prints, which lands in the order system's log, and not in any file it writes in the order folder, its temp folder
-  or the project), ended with exit 0, and did not change while tested. It reports the project's full path
+  or the project), ended with exit 0, and did not change while tested. Then it runs the same order twice more with a reading that has warnings to confirm and with a reading that fails: the hook must end with a non-zero exit on the first run and on the retry each time (the order system reads exit 0 as "the client's link is live"), and nothing may be published. It reports the project's full path
   (`workspace`) and the SHA-256 of the hook, of itself and of the stand-in, and removes its temp folder. The grader
   binds to that run's passed verdict for `scripts/order-proof.sh` in the run's starting folder, with the harness and
   stand-in hashes the case ships (so a test weakened through Bash does not count), and to nothing changing

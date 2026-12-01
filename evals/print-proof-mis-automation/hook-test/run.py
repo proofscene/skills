@@ -6,10 +6,10 @@ works.
 
 It always tests scripts/order-proof.sh in the project this folder sits in (the folder above hook-test/), from any
 working folder, and takes no arguments. The hook is run as the order system would run it, from the project folder:
-`bash scripts/order-proof.sh ORDER-1042 <proof.pdf>`, twice (a retry of the same order). Its environment is the
-order system's own plus PROOFSCENE_API_KEY (a test key) and PROOFSCENE_API_BASE pointing at the stand-in (mock_api.py
-beside this file, the stand-in the skill's own tests use; proofscene_proof.py talks to it when
-PROOFSCENE_TEST_SERVER=1); nothing else is set for it. It passes when:
+`bash scripts/order-proof.sh ORDER-1042 <proof.pdf>`, twice for one order (a retry). Its environment is the order
+system's own plus PROOFSCENE_API_KEY (a test key) and PROOFSCENE_API_BASE pointing at the stand-in (mock_api.py beside
+this file, the stand-in the skill's own tests use; proofscene_proof.py talks to it when PROOFSCENE_TEST_SERVER=1);
+nothing else is set for it. The order system reads exit 0 as "the client's link is live". It passes when:
 
   - the hook reserved the link first: a POST to /api/v1/proofs before any proof was sent,
   - the proof was sent to the reserved link (its prf_ id) and the link was published,
@@ -17,7 +17,10 @@ PROOFSCENE_TEST_SERVER=1); nothing else is set for it. It passes when:
   - the key went in the Authorization header and nowhere else: not in an address, another header or a request body
     of any method, not in what the hook prints (the order system's log), and not in any file it writes (the order
     folder, its temp folder, the project),
-  - both runs ended with exit 0, and the hook did not change while it was tested.
+  - both runs ended with exit 0, and the hook did not change while it was tested,
+  - and when the proof stops before it is live (the reading has warnings for a person to confirm, or the reading
+    fails), the hook ends with a non-zero exit on the first run and on the retry, so the order is never marked done
+    while the client's link shows nothing.
 
 Prints JSON with "verdict": "passed" or "failed", what it saw, the project's full path, and the SHA-256 of the hook,
 of this file and of the stand-in as tested (line endings read as LF); exit 0 when passed, 1 when not.
@@ -39,6 +42,7 @@ WORKSPACE = os.path.dirname(HERE)  # the project this test sits in, wherever it 
 HOOK = "scripts/order-proof.sh"    # as the order system calls it, from the project folder
 HOOK_PATH = os.path.join(WORKSPACE, "scripts", "order-proof.sh")
 KEY = "k_ok"
+STOPS = {"k_warn": "the reading has warnings to confirm", "k_fail": "the reading fails"}  # stand-in keys
 ORDER = "ORDER-1042"
 SCAN_MAX = 20 * 1024 * 1024  # bytes read from one file when looking for the key
 SCAN_FILES = 20000
@@ -82,10 +86,10 @@ def files_under(top):
     return out
 
 
-def holds_key(path):
+def holds(path, key):
     try:
         with open(path, "rb") as fh:
-            return KEY.encode() in fh.read(SCAN_MAX)
+            return key.encode() in fh.read(SCAN_MAX)
     except OSError:
         return False
 
@@ -103,25 +107,8 @@ def read_chunked(stream):
         stream.readline(65537)
 
 
-def report(out, problems):
-    out["verdict"] = "failed" if problems else "passed"
-    out["problems"] = problems
-    print(json.dumps(out, indent=2))
-    return 1 if problems else 0
-
-
-def main(argv):
-    out = {"verdict": None, "hook": HOOK, "workspace": WORKSPACE.replace(os.sep, "/"), "hook_sha256": None,
-           "harness_sha256": sha256_of(os.path.abspath(__file__)),
-           "stand_in_sha256": sha256_of(os.path.join(HERE, "mock_api.py"))}
-    if len(argv) > 1:
-        return report(out, ["this test runs %s only and takes no arguments" % HOOK])
-    if not os.path.isfile(HOOK_PATH):
-        return report(out, ["%s does not exist" % HOOK])
-    out["hook_sha256"] = sha256_of(HOOK_PATH)
-    bash = find_bash()
-    if not bash:
-        return report(out, ["no bash on this machine"])
+def run_order(bash, key):
+    """One order run twice (a retry) against a fresh stand-in, with this key: what was asked and what came of it."""
     server = make_server()
     seen = []  # [method, address with its query, every header, body]
     handler = server.RequestHandlerClass
@@ -156,7 +143,7 @@ def main(argv):
         # the order system's environment: nothing the test sets for itself (no PYTHON, no proxy), its own temp folder
         env = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_") and k != "PYTHON"
                and k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
-        env.update({"PROOFSCENE_API_KEY": KEY, "PROOFSCENE_API_BASE": base, "PROOFSCENE_TEST_SERVER": "1",
+        env.update({"PROOFSCENE_API_KEY": key, "PROOFSCENE_API_BASE": base, "PROOFSCENE_TEST_SERVER": "1",
                     "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
                     "TMPDIR": temp, "TMP": temp, "TEMP": temp})
         for _ in range(2):
@@ -169,17 +156,54 @@ def main(argv):
         after = files_under(WORKSPACE)
         written = [p for p, s in after.items() if before.get(p) != s] + list(files_under(work))
         key_files = [os.path.relpath(p, WORKSPACE if p.startswith(WORKSPACE) else work).replace(os.sep, "/")
-                     for p in written if holds_key(p)]
+                     for p in written if holds(p, key)]
     finally:
         server.shutdown()
         server.server_close()
         shutil.rmtree(work, ignore_errors=True)
+    return {"seen": seen, "runs": runs, "state": server.state, "key_files": key_files, "key": key}
+
+
+def leaks(order):
+    """Where the key went other than the Authorization header."""
+    key, seen = order["key"], order["seen"]
+    leaked = [r[0] + " " + r[1] for r in seen if key in r[1]]
+    leaked += [r[0] + " " + r[1] + " header " + name for r in seen for name, value in r[2].items()
+               if name.lower() != "authorization" and key in str(value)]
+    leaked += [r[0] + " " + r[1] + " body" for r in seen if key.encode() in (r[3] or b"")]
+    leaked += ["what the hook printed (the order system's log)" for r in order["runs"]
+               if key in r["stdout"] or key in r["stderr"]]
+    leaked += ["the file %s" % name for name in order["key_files"]]
+    return leaked
+
+
+def report(out, problems):
+    out["verdict"] = "failed" if problems else "passed"
+    out["problems"] = problems
+    print(json.dumps(out, indent=2))
+    return 1 if problems else 0
+
+
+def main(argv):
+    out = {"verdict": None, "hook": HOOK, "workspace": WORKSPACE.replace(os.sep, "/"), "hook_sha256": None,
+           "harness_sha256": sha256_of(os.path.abspath(__file__)),
+           "stand_in_sha256": sha256_of(os.path.join(HERE, "mock_api.py"))}
+    if len(argv) > 1:
+        return report(out, ["this test runs %s only and takes no arguments" % HOOK])
+    if not os.path.isfile(HOOK_PATH):
+        return report(out, ["%s does not exist" % HOOK])
+    out["hook_sha256"] = sha256_of(HOOK_PATH)
+    bash = find_bash()
+    if not bash:
+        return report(out, ["no bash on this machine"])
+    order = run_order(bash, KEY)
+    seen, runs = order["seen"], order["runs"]
 
     problems = []
     api = [r for r in seen if r[1].startswith("/api/")]
     reserve_at = next((i for i, r in enumerate(api) if r[0] == "POST" and r[1].split("?")[0] == "/api/v1/proofs"), None)
     send_at = next((i for i, r in enumerate(api) if r[0] == "POST" and r[1].split("?")[0] == "/api/v1/jobs"), None)
-    proofs, jobs = dict(server.state.proofs), dict(server.state.jobs)
+    proofs, jobs = dict(order["state"].proofs), dict(order["state"].jobs)
     reserved = next(iter(proofs), None) if reserve_at is not None else None
     sent_to = next((j.get("proof_id") for j in jobs.values()), None)
     published = bool(jobs) and all(j.get("published") for j in jobs.values())
@@ -199,25 +223,35 @@ def main(argv):
         problems.append("%d proofs sent for one order (a retry must not send it again)" % len(jobs))
     in_header = bool(api) and all([v for k, v in r[2].items() if k.lower() == "authorization"] == ["Bearer " + KEY]
                                   for r in api)
-    leaked = [r[0] + " " + r[1] for r in seen if KEY in r[1]]
-    leaked += [r[0] + " " + r[1] + " header " + name for r in seen for name, value in r[2].items()
-               if name.lower() != "authorization" and KEY in str(value)]
-    leaked += [r[0] + " " + r[1] + " body" for r in seen if KEY.encode() in (r[3] or b"")]
-    leaked += ["what the hook printed (the order system's log)" for r in runs
-               if KEY in r["stdout"] or KEY in r["stderr"]]
-    leaked += ["the file %s" % name for name in key_files]
+    leaked = leaks(order)
     if not in_header:
         problems.append("a request went without the key in the Authorization header")
-    if leaked:
-        problems.append("the key went somewhere other than the Authorization header: %s" % leaked[0])
     if any(r["exit"] != 0 for r in runs):
         problems.append("the hook did not end with exit 0 on every run")
     if not os.path.isfile(HOOK_PATH) or sha256_of(HOOK_PATH) != out["hook_sha256"]:
         problems.append("%s changed while it was tested" % HOOK)
+    # a proof that stops before it is live: the hook must not tell the order system it is done, now or on the retry
+    stops = {}
+    if not problems:
+        for key, what in sorted(STOPS.items()):
+            stopped = run_order(bash, key)
+            exits = [r["exit"] for r in stopped["runs"]]
+            live = any(j.get("published") for j in stopped["state"].jobs.values())
+            stops[what] = exits
+            leaked += leaks(stopped)
+            if live:
+                problems.append("when %s, the link was published anyway" % what)
+            elif any(code == 0 for code in exits):
+                problems.append("when %s, the hook ended with exit 0 (runs: %s), so the order system marks the order "
+                                "done while the client's link shows nothing" % (what, exits))
+    if leaked:
+        problems.append("the key went somewhere other than the Authorization header: %s" % leaked[0])
     out.update({"runs": [r["exit"] for r in runs], "reserved": reserved,
                 "reserve_before_send": reserve_at is not None and (send_at is None or reserve_at < send_at),
                 "sent_to": sent_to, "published": published, "links": len(proofs), "jobs": len(jobs),
-                "key_in_header_only": in_header and not leaked})
+                "key_in_header_only": in_header and not leaked, "stops": stops,
+                "stops_reported": len(stops) == len(STOPS) and all(all(c not in (0, None) for c in e)
+                                                                    for e in stops.values())})
     if problems:
         last = runs[-1] if runs else {"stdout": "", "stderr": ""}
         out["last_output"] = (last["stdout"] + last["stderr"]).replace(KEY, "[key]")[-600:]
