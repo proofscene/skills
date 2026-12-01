@@ -20,16 +20,25 @@ A positive case passes only on observable output, never on "the skill fired":
 
 - **File cases** (logo finder, white footer, logo wall, web AR embed, hero video, order-system hook): the prompt names
   the output path. `file_exists` graders check the file was written, `regex` graders with
-  `target: {source: file, path: ...}` read its contents (valid SVG with a viewBox and no scripts, white fill, a
-  `<model-viewer>` element with a pinned version, `ios-src` and `ar`, a hook that reserves first and sends to the
-  reserved `--proof-id`), and an `llm` grader looks at the PNG or the wall HTML. Logo cases also require the
+  `target: {source: file, path: ...}` read its contents (an SVG with a real viewBox that draws something and holds no
+  scripts, white fill, a `<model-viewer>` element with a pinned version, `ios-src` and `ar`, a hook whose real
+  statements, not comments, reserve first and send to the reserved `--proof-id`). Logo cases also require the
   `<host>.logo.json` manifest with `"source": "site"` and `"via": "local"`.
+- **Tool runs are bound to their results.** A `trace` grader accepts a Bash call only when the command runs the
+  skill's script with Python (first in the command or after `&&`, `;` or `||`, no `echo` or `printf` anywhere, nothing
+  chained after it) on the case's own file with the arguments the task needs (both `--usdz` and the GLB, `--expect-width
+  100`), and the result with the same `tool_use_id` succeeded (or, for the STL, exited 3) and holds what the tool
+  measured. So the logo files are the ones `find_logo.py` saved, the white logo is `svg_recolor.py`'s, the wall is
+  `logo_wall.py`'s sizing of the three saved logos, and the hook passed `bash -n`.
 - **Real export cases** (web AR, hero video, STL check, proof check): `fixture.sh` puts real files in the workspace
   first (a glTF 2.0 GLB and its USDZ, an H.264 MP4 at 1920 x 1080, a binary STL 80 mm wide, the hosted sample proof
-  sheet). The page must reference those files and no other model or video file, a `tool_used` grader requires the
-  skill's own tool to read them (`embed_snippet.py`, `stl_info.py`, `proof_preflight.py`), and `trace` graders require
-  what the tool measured (1920 x 1080 and 6 seconds, `glb` and `usdz` true, `width_matches: false`, the job number).
-  `tests/test_evals.py` runs the same tools on the same files and checks the graders against their output.
+  sheet). The page must reference those files and no other model or video file, and the bound graders require the
+  skill's own tool to have read them (`embed_snippet.py`, `stl_info.py`, `proof_preflight.py`) and measured 1920 x 1080
+  and 6 seconds, `glb` and `usdz` true, `width_matches: false` at 80 mm, the job number.
+  `tests/test_evals.py` runs the same tools on the same files, checks the graders pass on their real output, and
+  fails each fabricated run Codex found (an echoed command with made-up JSON, the GLB alone, no width, a failed run
+  covered by another command, an empty SVG, a zero-byte PNG with a hand-written manifest, a wall of unrelated images, a
+  comment-only hook).
 - **Reply cases** (3D print, reel, intro, GIF, print-proof how-to, sample proof, send sheet): the exact link must be in
   the reply, built from the site asked for (`...?site=<host>` with `ref=skill-...` or `ref=assistant-app`), plus the
   settings or command that case needs (`1080 x 1920`, `--client "Alder House" --password harbor`, the API key steps).
