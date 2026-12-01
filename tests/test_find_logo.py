@@ -1529,7 +1529,8 @@ OWN_FILES = ["logo-dark.svg", "site-logo_white.png", "logo2.png", "logo.3f2a1b.s
              "logo_white_2x.png", "footer-logo-2x.png", "site-logo-2x.png", "logo-white2.svg", "logodark.svg",
              "logowhite.png"]
 NOT_OWN_FILES = ["airbnb-logo.svg", "logo-ab.png", "logos.svg", "logo-wall.png", "logo.ico", "logo-2x", "mylogo.png",
-                 "logo-1a.png", "logo-x2.png", "logo" + "1" * 300 + ".png"]
+                 "logo-1a.png", "logo-x2.png", "logo" + "1" * 300 + ".png",
+                 "logo" + "1" * 100 + ".png"]  # (round 8: a name over 100 characters is not read)
 
 
 @pytest.mark.parametrize("name,own", [(n, True) for n in OWN_FILES] + [(n, False) for n in NOT_OWN_FILES])
@@ -1546,3 +1547,96 @@ def test_no_key_retina_named_variants_are_the_companys_own(run, site, tmp_path):
     assert files_of(r) == ["logo-2x.png", "logo-dark-2x.png", "logo-white-2x.png"]
     assert [f["light"] for f in r.json["files"]] == [False, False, True]
 
+
+
+# ---------------------------------------------------------------- round 8: picture names read in linear time
+
+def logo_name_page(width, kind):
+    """A 2 MB homepage: an inline header logo, then distinct pictures named "logo" + `width` digits or hex digits."""
+    head = ('<!doctype html><html><head><title>Acme Rockets</title></head><body><header><a href="/" aria-label="Acme '
+            'Rockets"><svg viewBox="0 0 120 40"><path d="M0 0h120v36H0z" fill="#e4572e"/></svg></a></header><main>')
+    tags, size, i = [], len(head), 0
+    while size < 2 * 1024 * 1024 - 4000:
+        run = ("%010d" % i if kind == "digits" else ("%010x" % i).replace(" ", "a")) * (width // 10 + 1)
+        tags.append('<img src="/f/logo%s.svg">' % run[:width])
+        size += len(tags[-1])
+        i += 1
+    return (head + "".join(tags) + "</main></body></html>").encode()
+
+
+@pytest.mark.parametrize("width,kind", [(190, "digits"), (190, "hex"), (90, "digits"), (90, "hex")])
+def test_no_key_a_page_of_long_logo_named_pictures_is_read_in_time(run, site, tmp_path, width, kind):
+    """Round 8: 9,828 pictures named "logo" and 190 digits took 87.5 s with --time-limit 10 and saved nothing."""
+    import mock_site
+
+    page = logo_name_page(width, kind)
+    assert 1.9e6 < len(page) <= fl.MAX_PAGE_BYTES
+    mock_site.PAGES["/logo-names"] = page
+    try:
+        start = time.monotonic()
+        r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--time-limit", "10",
+                env_extra=on_page(site, "/logo-names"), timeout=120)
+        took = time.monotonic() - start
+    finally:
+        del mock_site.PAGES["/logo-names"]
+    assert r.code == 0, r.out + r.err
+    assert took < 5, took
+    assert "#e4572e" in (tmp_path / "l" / "acme-rockets.com.svg").read_text(encoding="utf-8")
+
+
+def test_own_file_names_are_read_in_linear_time():
+    fl._OWN_FILE_SEEN.clear()
+    names = ["logo" + (("%010x" % i).replace(" ", "a") * 10)[:fl.MAX_OWN_FILE_NAME - 8] + ".svg" for i in range(4000)]
+    start = time.monotonic()
+    assert all(fl._own_file(n) for n in names)  # (one long hash after "logo": the old pattern's names, read whole)
+    assert time.monotonic() - start < 3.0
+    # the reader itself takes steps in proportion to the name (here 100,000 characters, past the length cut)
+    start = time.monotonic()
+    assert fl._read_own_file("logo" + "a" * LONG + ".svg") and fl._read_own_file("logo-" + "2" * LONG + "x.png")
+    assert not fl._read_own_file("logo" + "0" * LONG + "!.svg")
+    assert time.monotonic() - start < 3.0
+    # and each name is read once per run
+    start = time.monotonic()
+    for _ in range(20):
+        for n in names[:500]:
+            fl._own_file(n)
+    assert time.monotonic() - start < 0.3
+
+
+def test_own_variant_is_asked_only_below_the_floor(monkeypatch):
+    calls = []
+    real = fl._own_variant
+    monkeypatch.setattr(fl, "_own_variant", lambda pic: calls.append(pic) or real(pic))
+    parser = read_page('<header><a href="/" aria-label="Acme Rockets home"><svg viewBox="0 0 9 9" class="logo"><path '
+                       'd="M0 0h9v9H0z"/></svg>%s</a></header>' % "".join(
+                           '<img alt="Acme Rockets" class="logo" src="/l%d.svg">' % i for i in range(300)))
+    fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets")
+    assert calls == []
+
+
+def test_a_page_keeps_its_first_1000_pictures():
+    parser = read_page("".join('<img src="/p%d.png">' % i for i in range(1500)))
+    assert len(parser.imgs) == fl.MAX_PICTURES == 1000
+
+
+def test_reading_a_page_stops_at_the_deadline():
+    page = ('<header><a href="/" aria-label="Acme Rockets"><svg viewBox="0 0 9 9"><path d="M0 0h9v9H0z"/></svg>'
+            '<img src="/files/acme-logo.svg" alt="Acme Rockets"></a></header>')
+    parser, problem = fl._read_page(page, "https://acme-rockets.com/", "acme-rockets", deadline=time.monotonic() - 1)
+    assert parser.svgs == [] and "time limit" in problem
+    parser, problem = fl._read_page(page, "https://acme-rockets.com/", "acme-rockets")
+    assert len(parser.svgs) == 1 and len(parser.imgs) == 1 and problem is None
+    best, _ = fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets", deadline=time.monotonic() - 1)
+    assert not [c for c in best if c["found_in"] in ("inline-svg", "header-img")]
+    best, _ = fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets")
+    assert sorted(c["found_in"] for c in best) == ["header-img", "inline-svg"]
+
+
+def test_drawing_a_page_s_svgs_stops_at_the_deadline(monkeypatch):
+    """Each SVG chosen is drawn (its symbols copied, its colors set); past the deadline the rest are left out."""
+    real = fl._resolve_refs
+    monkeypatch.setattr(fl, "_resolve_refs", lambda root, ids: time.sleep(0.1) or real(root, ids))
+    parser = read_page('<header><a href="/" aria-label="Acme Rockets">%s</a></header>' % "".join(
+        '<svg viewBox="0 0 9 9" class="logo"><path d="M0 0h%dv9H0z"/></svg>' % (i + 1) for i in range(40)))
+    best, _ = fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets", deadline=time.monotonic() + 1.0)
+    assert 0 < len([c for c in best if c["found_in"] == "inline-svg"]) <= 20
