@@ -313,3 +313,19 @@ def gif_with_codes(width, height, codes, min_code_size=2):
     image = b"\x2c" + struct.pack("<HHHHB", 0, 0, width, height, 0) + bytes([min_code_size])
     blocks = b"".join(bytes([len(out[i:i + 255])]) + bytes(out[i:i + 255]) for i in range(0, len(out), 255))
     return head + image + blocks + b"\x00\x3b"
+
+
+# A Draco-compressed GLB (KHR_draco_mesh_compression): a 1 x 0.4 x 0.05 box encoded with the Draco encoder three.js r171
+# ships (examples/jsm/libs/draco/draco_encoder.js) and decoded back with its decoder (8 points, 12 faces); the glTF
+# around it laid out as gltf-pipeline and Blender write the extension.
+DRACO_GLB = _b(
+    "Z2xURgIAAAAgAwAAnAIAAEpTT057ImFzc2V0Ijp7InZlcnNpb24iOiIyLjAiLCJnZW5lcmF0b3IiOiJEcmFjbyBlbmNvZGVyIGZyb20gdGhyZWUu"
+    "anMgcjE3MSAobGFuZSBCIGZpeHR1cmUpIn0sImV4dGVuc2lvbnNVc2VkIjpbIktIUl9kcmFjb19tZXNoX2NvbXByZXNzaW9uIl0sImV4dGVuc2lv"
+    "bnNSZXF1aXJlZCI6WyJLSFJfZHJhY29fbWVzaF9jb21wcmVzc2lvbiJdLCJzY2VuZSI6MCwic2NlbmVzIjpbeyJub2RlcyI6WzBdfV0sIm5vZGVz"
+    "IjpbeyJtZXNoIjowLCJuYW1lIjoibG9nbyJ9XSwibWVzaGVzIjpbeyJwcmltaXRpdmVzIjpbeyJhdHRyaWJ1dGVzIjp7IlBPU0lUSU9OIjowfSwi"
+    "aW5kaWNlcyI6MSwibW9kZSI6NCwiZXh0ZW5zaW9ucyI6eyJLSFJfZHJhY29fbWVzaF9jb21wcmVzc2lvbiI6eyJidWZmZXJWaWV3IjowLCJhdHRy"
+    "aWJ1dGVzIjp7IlBPU0lUSU9OIjowfX19fV19XSwiYWNjZXNzb3JzIjpbeyJjb21wb25lbnRUeXBlIjo1MTI2LCJjb3VudCI6OCwidHlwZSI6IlZF"
+    "QzMiLCJtaW4iOlswLDAsMF0sIm1heCI6WzEsMC40LDAuMDVdfSx7ImNvbXBvbmVudFR5cGUiOjUxMjMsImNvdW50IjozNiwidHlwZSI6IlNDQUxB"
+    "UiJ9XSwiYnVmZmVyVmlld3MiOlt7ImJ1ZmZlciI6MCwiYnl0ZU9mZnNldCI6MCwiYnl0ZUxlbmd0aCI6MTA0fV0sImJ1ZmZlcnMiOlt7ImJ5dGVM"
+    "ZW5ndGgiOjEwNH1dfSAgIGgAAABCSU4ARFJBQ08CAgEBAAAACAwACwAAA19LFQEBEAH/AAABAAkDAAACAQEBAA8DARgBCB8BCAcBGAQAUASYAQBk"
+    "ZjMDAAAoswAQM5cZEABi5jIDAgAAAAD/PwAAAAAAAAAAAAAAAAAAAACAPw4=")

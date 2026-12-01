@@ -369,3 +369,54 @@ def test_powershell_quoting_keeps_dollars_and_backticks_literal():
     es = load("embed_snippet")
     assert es._ps_quote("spin $HOME `x` 'q'.gif") == "'spin $HOME `x` ''q''.gif'"
     assert es._ps_quote("-i") == "-i" and es._ps_quote("public/media/logo.gif") == "public/media/logo.gif"
+
+
+# ---------------------------------------------------------------- round 5: Draco and sparse positions
+
+def draco_doc():
+    data = media.DRACO_GLB
+    n = struct.unpack("<I", data[12:16])[0]
+    return json.loads(data[20:20 + n]), data[20 + n + 8:]
+
+
+def test_a_real_draco_glb_passes(run, tmp_path):
+    (tmp_path / "draco.glb").write_bytes(media.DRACO_GLB)
+    r = run("embed_snippet", "draco.glb")
+    assert r.code == 0, r.err
+
+
+@pytest.mark.parametrize("label,change", [
+    ("the Draco view past its buffer", lambda d: d["bufferViews"][0].update(byteOffset=64)),
+    ("no POSITION in the Draco attributes", lambda d: d["meshes"][0]["primitives"][0]["extensions"][
+        "KHR_draco_mesh_compression"]["attributes"].clear()),
+    ("a Draco view that is not there", lambda d: d["meshes"][0]["primitives"][0]["extensions"][
+        "KHR_draco_mesh_compression"].update(bufferView=5)),
+    ("Draco bytes that are not Draco", "bytes"),
+], ids=["view-past-buffer", "no-position", "no-view", "not-draco"])
+def test_a_broken_draco_glb_exits_2(run, tmp_path, label, change):
+    doc, binary = draco_doc()
+    if change == "bytes":
+        binary = b"XXXXX" + binary[5:]
+    else:
+        change(doc)
+    (tmp_path / "bad.glb").write_bytes(glb(doc, binary))
+    r = run("embed_snippet", "bad.glb")
+    assert r.code == 2 and "bad.glb" in r.err, (label, r.out, r.err)
+
+
+def sparse_doc(index_view_length=4):
+    """POSITION with no buffer view of its own: three vertices of zeros, the sparse part setting two of them."""
+    return triangle_doc(accessors=[{"componentType": 5126, "count": 3, "type": "VEC3", "sparse": {
+        "count": 2, "indices": {"bufferView": 1, "componentType": 5123},
+        "values": {"bufferView": 0, "byteOffset": 0}}}],
+        bufferViews=[{"buffer": 0, "byteOffset": 0, "byteLength": 24},
+                     {"buffer": 0, "byteOffset": 24, "byteLength": index_view_length}],
+        buffers=[{"byteLength": 28}])
+
+
+def test_sparse_positions_are_read(run, tmp_path):
+    binary = struct.pack("<6f", 1, 0, 0, 0, 1, 0) + struct.pack("<2H", 1, 2)
+    (tmp_path / "s.glb").write_bytes(glb(sparse_doc(), binary))
+    assert run("embed_snippet", "s.glb").code == 0
+    (tmp_path / "short.glb").write_bytes(glb(sparse_doc(index_view_length=2), binary))  # room for one index, not two
+    assert run("embed_snippet", "short.glb").code == 2

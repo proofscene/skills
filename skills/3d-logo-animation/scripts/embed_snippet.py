@@ -583,7 +583,8 @@ def webm_ok(path):
 def glb_ok(path):
     """A binary glTF 2.0: magic, version 2, a declared length equal to the file length, a JSON chunk first that parses
     into a glTF document (an asset object with a 2.x version, at least one mesh with a primitive), a binary chunk at
-    least as long as the buffer it holds, and chunks that fill the file exactly."""
+    least as long as the buffer it holds, chunks that fill the file exactly, and a scene that shows a mesh whose
+    vertices exist (plain, sparse, meshopt-compressed or Draco-compressed: see _shows_a_mesh)."""
     total = os.path.getsize(path)
     with open(path, "rb") as fh:
         head = fh.read(12)
@@ -594,7 +595,7 @@ def glb_ok(path):
             raise ValueError("the GLB is version %d; glTF 2.0 is needed" % version)
         if length != total:
             raise ValueError("the GLB declares %d bytes but the file holds %d; it is cut off or damaged" % (length, total))
-        pos, doc, binary = 12, None, None
+        pos, doc, binary, bin_at = 12, None, None, 0
         while pos < total:
             fh.seek(pos)
             ch = fh.read(8)
@@ -615,7 +616,7 @@ def glb_ok(path):
                 if not isinstance(doc, dict):
                     raise ValueError("the GLB's JSON chunk is not a glTF document")
             elif ctype == b"BIN\0" and binary is None:
-                binary = clen
+                binary, bin_at = clen, pos + 8
             pos += 8 + clen
         if doc is None:
             raise ValueError("the GLB has no JSON chunk")
@@ -634,7 +635,7 @@ def glb_ok(path):
         need = first.get("byteLength")
         if not isinstance(need, int) or need < 0 or binary is None or binary < need:
             raise ValueError("the GLB's binary chunk is missing or shorter than its buffer")
-    if not _shows_a_mesh(doc, binary or 0, os.path.dirname(os.path.abspath(path))):
+    if not _shows_a_mesh(doc, binary or 0, bin_at, path):
         raise ValueError("the GLB shows no mesh: no scene reaches a primitive whose POSITION accessor reads vertices "
                          "from a buffer that holds them")
 
@@ -643,11 +644,14 @@ _COMPONENT_BYTES = {5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4}
 MAX_GLB_NODES = 100000
 
 
-def _shows_a_mesh(doc, binary, base):
+def _shows_a_mesh(doc, binary, bin_at, path):
     """True when the default scene (scene, else the first) reaches, through its nodes and their children, a mesh with
-    a primitive whose POSITION accessor holds VEC3 vertices that lie inside their buffer view, inside a buffer that
-    has those bytes: the binary chunk, a data: address, a file beside the GLB, or the buffer an EXT_meshopt_compression
-    view names (its fallback buffer has none)."""
+    a primitive whose POSITION vertices exist: an accessor of VEC3 vertices inside its buffer view, or a sparse
+    accessor whose indices and values lie inside theirs, or a KHR_draco_mesh_compression primitive whose Draco data
+    (starting DRACO) lies in its buffer view; each view inside a buffer that has those bytes: the binary chunk, a data:
+    address, a file beside the GLB, or the buffer an EXT_meshopt_compression view names (its fallback buffer has none)."""
+    base = os.path.dirname(os.path.abspath(path))
+
     def items(key):
         v = doc.get(key)
         return v if isinstance(v, list) else []
@@ -660,24 +664,67 @@ def _shows_a_mesh(doc, binary, base):
     def whole(v):
         return isinstance(v, int) and not isinstance(v, bool) and v >= 0
 
-    def buffer_bytes(i):
+    def ext(obj, name):
+        found = (obj.get("extensions") or {}).get(name) if isinstance(obj.get("extensions"), dict) else None
+        return found if isinstance(found, dict) else None
+
+    def buffer_bytes(i, start=0, size=0):
+        """The buffer's length (-1 when it has no bytes); with size, also the bytes at start (b"" when unreadable)."""
         b = entry("buffers", i)
         if b is None or not whole(b.get("byteLength")):
-            return -1
+            return -1, b""
         uri = b.get("uri")
         if uri is None:
-            meshopt = (b.get("extensions") or {}).get("EXT_meshopt_compression") if isinstance(
-                b.get("extensions"), dict) else None
-            return -1 if meshopt else (binary if i == 0 else -1)
+            if ext(b, "EXT_meshopt_compression") or i != 0:
+                return -1, b""
+            if not size:
+                return binary, b""
+            with open(path, "rb") as fh:
+                fh.seek(bin_at + start)
+                return binary, fh.read(size)
         if not isinstance(uri, str):
-            return -1
+            return -1, b""
         if uri.startswith("data:"):
             try:
-                return len(base64.b64decode(uri.split(",", 1)[1])) if ";base64," in uri[:200] else -1
+                data = base64.b64decode(uri.split(",", 1)[1]) if ";base64," in uri[:200] else None
             except (ValueError, IndexError):
-                return -1
+                data = None
+            return (len(data), data[start:start + size]) if data is not None else (-1, b"")
         local = os.path.join(base, urllib.parse.unquote(uri))
-        return os.path.getsize(local) if "://" not in uri and os.path.isfile(local) else -1
+        if "://" in uri or not os.path.isfile(local):
+            return -1, b""
+        if not size:
+            return os.path.getsize(local), b""
+        with open(local, "rb") as fh:
+            fh.seek(start)
+            return os.path.getsize(local), fh.read(size)
+
+    def view_holds(i, need, magic=b""):
+        """The buffer view exists, holds need bytes, and its bytes are in a buffer (starting with magic if given)."""
+        view = entry("bufferViews", i)
+        if view is None:
+            return False
+        length, voff = view.get("byteLength"), view.get("byteOffset", 0)
+        if not (whole(length) and whole(voff)) or need > length:
+            return False
+        meshopt = ext(view, "EXT_meshopt_compression")
+        if meshopt:  # the bytes come compressed from another buffer
+            src, soff, slen = meshopt.get("buffer"), meshopt.get("byteOffset", 0), meshopt.get("byteLength")
+            return whole(soff) and whole(slen) and slen > 0 and 0 <= soff + slen <= buffer_bytes(src)[0]
+        size, head = buffer_bytes(view.get("buffer"), voff, len(magic))
+        return voff + length <= size and head == magic
+
+    def sparse_ok(acc, element):
+        sparse = acc.get("sparse")
+        if not isinstance(sparse, dict) or not whole(sparse.get("count")) or not sparse["count"]:
+            return False
+        idx, val = sparse.get("indices"), sparse.get("values")
+        if not (isinstance(idx, dict) and isinstance(val, dict)) or idx.get("componentType") not in (5121, 5123, 5125):
+            return False
+        ioff, voff = idx.get("byteOffset", 0), val.get("byteOffset", 0)
+        return (whole(ioff) and whole(voff) and
+                view_holds(idx.get("bufferView"), ioff + sparse["count"] * _COMPONENT_BYTES[idx["componentType"]]) and
+                view_holds(val.get("bufferView"), voff + sparse["count"] * element))
 
     def position_ok(prim):
         attrs = prim.get("attributes") if isinstance(prim, dict) else None
@@ -685,22 +732,25 @@ def _shows_a_mesh(doc, binary, base):
         if acc is None or acc.get("type") != "VEC3" or acc.get("componentType") not in _COMPONENT_BYTES:
             return False
         count, offset = acc.get("count"), acc.get("byteOffset", 0)
-        view = entry("bufferViews", acc.get("bufferView"))
-        if not whole(count) or not count or not whole(offset) or view is None:
+        if not whole(count) or not count or not whole(offset):
             return False
         element = 3 * _COMPONENT_BYTES[acc["componentType"]]
+        draco = ext(prim, "KHR_draco_mesh_compression")
+        if draco is not None:  # the vertices are decoded from Draco data, the accessor only describes them
+            names = draco.get("attributes")
+            return isinstance(names, dict) and whole(names.get("POSITION")) and view_holds(
+                draco.get("bufferView"), 5, b"DRACO")
+        if "bufferView" not in acc:  # zeros, with a sparse part that sets some of them
+            return sparse_ok(acc, element)
+        view = entry("bufferViews", acc.get("bufferView"))
+        if view is None:
+            return False
         stride = view.get("byteStride", element)
-        length, voff = view.get("byteLength"), view.get("byteOffset", 0)
-        if not (whole(stride) and whole(length) and whole(voff)) or stride < element:
+        if not whole(stride) or stride < element:
             return False
-        if offset + (count - 1) * stride + element > length:
+        if not view_holds(acc["bufferView"], offset + (count - 1) * stride + element):
             return False
-        meshopt = (view.get("extensions") or {}).get("EXT_meshopt_compression") if isinstance(
-            view.get("extensions"), dict) else None
-        if isinstance(meshopt, dict):  # the bytes come compressed from another buffer
-            src, soff, slen = meshopt.get("buffer"), meshopt.get("byteOffset", 0), meshopt.get("byteLength")
-            return whole(soff) and whole(slen) and slen > 0 and 0 <= soff + slen <= buffer_bytes(src)
-        return voff + length <= buffer_bytes(view.get("buffer"))
+        return "sparse" not in acc or sparse_ok(acc, element)
 
     scene = entry("scenes", doc.get("scene", 0))
     todo = list(scene.get("nodes") or []) if scene is not None and isinstance(scene.get("nodes"), list) else []
