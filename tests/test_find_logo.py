@@ -1210,3 +1210,53 @@ def test_no_key_a_product_page_on_the_parents_site_gives_only_the_products_logo(
     fetched = [p for p, _ in site.requests]
     assert not any(f in fetched for f in ("/files/cust3.svg", "/files/cust4.svg", "/files/icon.svg", "/files/white.png",
                                           "/files/logo.svg"))
+
+
+# ---------------------------------------------------------------- fresh review of round3 (2026-11-30)
+
+def nested_uses(n, levels=3, fills=("#fff",)):
+    """<g id=g0> n rects, <g id=g1> n <use href=#g0>, ... and one <use> of the last group: n**levels rects drawn."""
+    groups = ['<g id="g0">%s</g>' % "".join('<rect x="%d" y="0" width="1" height="1" fill="%s"/>'
+                                           % (i, fills[i % len(fills)]) for i in range(n))]
+    groups += ['<g id="g%d">%s</g>' % (k, '<use href="#g%d"/>' % (k - 1) * n) for k in range(1, levels)]
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d 10"><defs>%s</defs><use href="#g%d"/></svg>'
+            % (n, "".join(groups), levels - 1)).encode()
+
+
+@pytest.mark.parametrize("n,levels,fills", [(12, 3, ("#fff",)),               # the reviewer's file: 10 s before
+                                            (14, 3, ("#fff", "#123456")),     # white and colored: every pair compared
+                                            (60, 3, ("none",))])              # nothing painted, so no count stops it
+def test_paint_reading_is_bounded_for_nested_uses(n, levels, fills):
+    """A 1 KB SVG of nested <use> groups took about 10 s (n=12) and 63 s (n=16) to judge as light or not."""
+    data = nested_uses(n, levels, fills)
+    start = time.monotonic()
+    fl._svg_is_light(data)
+    fl._fix_paint(ET.fromstring(data), {})
+    assert time.monotonic() - start < 1.0
+
+
+def test_css_variables_resolve_once():
+    """Six chained variables, each holding 24 copies of the next, from a page's <style>: seconds of substitution."""
+    css = "".join("--v%d: %s;" % (i, " ".join(["var(--v%d)" % (i + 1)] * 24)) for i in range(6)) + "--v6: #123456;"
+    root = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0h10v10H0z" '
+                         'fill="var(--v0, var(--v1, #abcdef))"/></svg>')
+    start = time.monotonic()
+    fl._fix_paint(root, fl._css_vars(css))
+    assert time.monotonic() - start < 0.5
+    assert root[0].get("fill") in ("#abcdef", "currentColor")
+
+
+def test_a_css_variable_used_many_times_resolves_for_every_use():
+    shapes = '<path d="M0 0h1v1H0z" fill="var(--brand)"/>' * 3000
+    root = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">%s</svg>' % shapes)
+    assert fl._fix_paint(root, fl._css_vars(":root{--brand: #0a7d32}")) == 0
+    assert {el.get("fill") for el in root} == {"#0a7d32"}
+
+
+def test_shapes_at_negative_coordinates_keep_their_place():
+    """A colored badge at x=-50 under white letters is a badge (the letters are ink on it), not a white logo."""
+    zigzag = "".join("l2 %d" % (20 if i % 2 else -20) for i in range(18))
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -20 100 40"><rect x="-50" y="-20" width="100" '
+           'height="40" fill="#00095b"/><path fill="#fff" d="M-40 10%sz"/></svg>' % zigzag).encode()
+    assert fl._shape_box(ET.fromstring(svg)[0], "rect") == (-50.0, -20.0, 50.0, 20.0)
+    assert fl._svg_is_light(svg) is False

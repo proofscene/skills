@@ -1002,10 +1002,14 @@ def _path_box(d):
 def _shape_box(el, name):
     """The box around one shape, roughly (transforms are not applied): (x0, y0, x1, y1), or None."""
     def num(k):
+        # (a size is never negative; a place can be: a badge at x="-50" stays left of the origin)
         try:
-            return abs(float(re.sub(r"[a-z%]+$", "", (el.get(k) or "0").strip().lower()) or 0))
+            value = float(re.sub(r"[a-z%]+$", "", (el.get(k) or "0").strip().lower()) or 0)
         except ValueError:
             return 0.0
+        if not math.isfinite(value):
+            return 0.0
+        return abs(value) if k in ("width", "height", "r", "rx", "ry", "font-size") else value
     if name == "path":
         return _path_box(el.get("d"))
     if name in ("polygon", "polyline"):
@@ -1027,12 +1031,28 @@ def _area(box):
     return (box[2] - box[0]) * (box[3] - box[1]) if box else 0.0
 
 
+MAX_PAINTS = 500   # fills and strokes read from one SVG; more (nested <use> groups can draw millions) is not judged
+
+
+class _TooManyPaints(Exception):
+    pass
+
+
 def _paints(root):
     """(color, weight, box, simple) for each fill and stroke the SVG draws, in drawing order, with the paint it inherits
     (through <use> too); the weight is the area of the box around the shape, so a wordmark's letters outweigh a small
-    mark beside them and a colored square outweighs the white letter on it."""
-    rules, out = _style_rules(root), []
+    mark beside them and a colored square outweighs the white letter on it. None when the SVG draws more than
+    MAX_PAINTS (each element is read once per paint it inherits, so this stays quick)."""
+    try:
+        return _read_paints(root)
+    except _TooManyPaints:
+        return None
+
+
+def _read_paints(root):
+    rules = _style_rules(root)
     ids = {el.get("id"): el for el in root.iter() if el.get("id")}
+    memo, active = {}, set()
 
     def props(el):
         d = {k: el.get(k).strip() for k in ("fill", "stroke", "color", "fill-opacity", "opacity", "display",
@@ -1048,8 +1068,22 @@ def _paints(root):
         return d
 
     def walk(el, fill, stroke, depth, through_use=False, color="#000"):
+        # the paints one element draws with the paint it inherits, read once (a <use> drawn many times reuses them)
+        key = (id(el), fill, stroke, color, through_use)
+        if key in memo:
+            return memo[key]
+        if key in active or depth > 40:
+            return []
+        active.add(key)
+        out = []
+        draw(el, fill, stroke, depth, through_use, color, out)
+        active.discard(key)
+        memo[key] = out
+        return out
+
+    def draw(el, fill, stroke, depth, through_use, color, out):
         name = svg_sanitize._split(el.tag)[1].lower()
-        if depth > 40 or (name in _NOT_DRAWN and not (through_use and name == "symbol")):
+        if name in _NOT_DRAWN and not (through_use and name == "symbol"):
             return
         d = props(el)
         if d.get("display") == "none" or d.get("visibility") == "hidden" or d.get("opacity") in ("0", "0.0"):
@@ -1063,7 +1097,7 @@ def _paints(root):
         if name == "use":
             ref = (el.get("href") or el.get("{%s}href" % svg_sanitize.XLINK_NS) or "").strip()
             if ref.startswith("#") and ids.get(ref[1:]) is not None:
-                walk(ids[ref[1:]], fill, stroke, depth + 10, through_use=True, color=color)
+                add(out, walk(ids[ref[1:]], fill, stroke, depth + 10, through_use=True, color=color))
             return
         if name in _SHAPES:
             box = _shape_box(el, name)
@@ -1073,14 +1107,18 @@ def _paints(root):
                 name in ("path", "polygon") and len(re.findall(r"[A-Za-z]", el.get("d") or "") or
                                                     re.findall(r"[\d.]+[\s,]+[\d.]+", el.get("points") or "")) <= 12)
             if fill.lower() not in ("none", "transparent") and d.get("fill-opacity") not in ("0", "0.0"):
-                out.append((fill, weight, box, simple))
+                add(out, [(fill, weight, box, simple)])
             if stroke.lower() not in ("none", "transparent"):
-                out.append((stroke, weight * 0.15, box, simple))
+                add(out, [(stroke, weight * 0.15, box, simple)])
         for child in el:
-            walk(child, fill, stroke, depth + 1, color=color)
+            add(out, walk(child, fill, stroke, depth + 1, color=color))
 
-    walk(root, "#000", "none", 0)
-    return out
+    def add(out, paints):
+        out.extend(paints)
+        if len(out) > MAX_PAINTS:
+            raise _TooManyPaints()
+
+    return list(walk(root, "#000", "none", 0))
 
 
 def _is_white(color):
@@ -1112,9 +1150,13 @@ def _svg_is_light(clean):
     except ET.ParseError:
         return False
     paints = _paints(root)
+    if paints is None:
+        return False  # more than MAX_PAINTS: not read, and not marked as white
+    whites = [_is_white(c) for c, _, _, _ in paints]
+    colored = [(i, b) for i, (_, _, b, _) in enumerate(paints) if not whites[i] and b]
     white = other = 0.0
     for i, (color, weight, box, simple) in enumerate(paints):
-        if not _is_white(color):
+        if not whites[i]:
             other += weight
             continue
         if box is None:
@@ -1123,11 +1165,9 @@ def _svg_is_light(clean):
         # white drawn on a colored shape is ink on a badge (ford.com's oval, calendly.com's square); a white shape
         # with color drawn over most of it, or a plain white shape with color drawn on it, is a tile or a face behind
         # the logo (dropbox.com's app icon, notion.com's cube); white letters around a red O are neither (nos.nl)
-        on_badge = any(b and not _is_white(c) and _overlap(box, b) >= 0.5 * max(_area(box), 1e-9)
-                       for c, _, b, _ in paints[:i])
-        behind = any(b and not _is_white(c) and (_overlap(box, b) >= 0.5 * max(_area(box), 1e-9) or
-                                                 (simple and _overlap(box, b) >= 0.5 * max(_area(b), 1e-9)))
-                     for c, _, b, _ in paints[i + 1:])
+        on_badge = any(_overlap(box, b) >= 0.5 * max(_area(box), 1e-9) for k, b in colored if k < i)
+        behind = any(_overlap(box, b) >= 0.5 * max(_area(box), 1e-9) or
+                     (simple and _overlap(box, b) >= 0.5 * max(_area(b), 1e-9)) for k, b in colored if k > i)
         if not (on_badge or behind):
             white += weight
     return white > 0 and white >= other
@@ -2102,6 +2142,7 @@ _CSS_VAR_RE = re.compile(r"(--[\w-]+)\s*:\s*([^;{}]+)")
 _VAR_RE = re.compile(r"var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*(?:\([^()]*\))?))?\s*\)")
 _COLOR_VALUE_RE = re.compile(r"^(?:#[0-9a-f]{3,8}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%/+-]+\)|[a-z]+)$", re.I)
 _PAINT_ATTRS = ("fill", "stroke", "stop-color", "color", "flood-color", "lighting-color", "style")
+MAX_VAR_SUBSTITUTIONS = 2000   # variables resolved and fallbacks read for one SVG; past that, currentColor
 
 
 def _css_vars(css):
@@ -2116,17 +2157,29 @@ def _fix_paint(root, css_vars):
     """Colors a logo takes from the page: var(--x) becomes the page's own value of --x (a color only), else its
     fallback, else currentColor; an SVG that paints nothing on its own (fill="none" on the root, the color in the
     page's CSS: miro.com) is drawn in currentColor. Returns how many different variables the page does not define."""
-    missing = set()
+    missing, resolved, budget = set(), {}, [MAX_VAR_SUBSTITUTIONS]
+
+    def value_of(name, depth):
+        # each variable is resolved once (a page can chain variables that each hold many copies of the next)
+        if name not in resolved:
+            resolved[name] = None  # (and a variable that names itself resolves to nothing)
+            known = css_vars.get(name)
+            budget[0] -= 1
+            if known is not None and depth < 5 and budget[0] >= 0:
+                value = sub(known, depth + 1).strip()
+                resolved[name] = value if _COLOR_VALUE_RE.match(value) else None
+        return resolved[name]
 
     def sub(value, depth=0):
         def one(m):
-            known = css_vars.get(m.group(1))
-            if known is not None and depth < 5:
-                resolved = sub(known, depth + 1)
-                if _COLOR_VALUE_RE.match(resolved.strip()):
-                    return resolved.strip()
-            if m.group(2) and _COLOR_VALUE_RE.match(sub(m.group(2), depth + 1).strip()):
-                return sub(m.group(2), depth + 1).strip()
+            known = value_of(m.group(1), depth)
+            if known:
+                return known
+            if m.group(2):
+                budget[0] -= 1
+                fallback = sub(m.group(2), depth + 1).strip() if budget[0] >= 0 else ""
+                if _COLOR_VALUE_RE.match(fallback):
+                    return fallback
             missing.add(m.group(1))
             return "currentColor"
         return _VAR_RE.sub(one, value)
@@ -2138,7 +2191,7 @@ def _fix_paint(root, css_vars):
                 el.set(k, sub(v))
         if svg_sanitize._split(el.tag)[1] == "style" and el.text and "var(" in el.text:
             el.text = sub(el.text)
-    if not _paints(root):
+    if _paints(root) == []:
         _paint_unpainted(root)
     return len(missing)
 
