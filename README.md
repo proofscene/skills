@@ -98,8 +98,8 @@ motion, opens the logo in the Proofscene logo animation maker, then adds the MP4
 code: https://proofscene.com/tools/logo-animation-maker/?ref=skill-3d-logo
 
 **How do I 3D print a logo?**
-The skill opens the logo in Logo to STL at the width you need, then checks the STL or 3MF you download
-and gives the slicer steps for one color or several:
+The skill opens the company's logo in Logo to STL and gives you the width to pick for the job, then checks the STL or
+3MF you download and gives the slicer steps for one color or several:
 https://proofscene.com/tools/logo-to-stl/?ref=skill-3d-logo
 
 **How do I send a client a 3D print proof?**

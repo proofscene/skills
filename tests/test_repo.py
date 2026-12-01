@@ -4,6 +4,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -195,6 +197,23 @@ def test_readme_install_routes_and_data_note():
     assert "addresses the API returns" in note and "public source it names" in note
     assert "reads the company's own homepage directly" in note
     assert "proofscene.com only" not in note
+
+
+def test_readme_print_answer_matches_what_the_skill_gives():
+    """The print link carries the website, not a width: the live Logo to STL page reads no width from its address
+    (its address state is the site, logo, version, color, finish, plate, preview, format and download). The skill
+    gives the width to pick, and the README says exactly that."""
+    readme = read("README.md")
+    answer = " ".join(readme.split("**How do I 3D print a logo?**")[1].split("**")[0].split())
+    script = os.path.join(ROOT, "skills", "3d-logo-animation", "scripts", "tool_link.py")
+    out = json.loads(subprocess.run([sys.executable, script, "--site", "acme.com", "--destination", "3d-print"],
+                                    capture_output=True, text=True, check=True).stdout)
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(out["link"]).query)
+    assert set(query) == {"site", "ref"}, out["link"]
+    assert not re.search(r"\bat the width\b|\bwidth you need\b", answer), answer
+    assert re.search(r"\bthe width to pick\b", answer), answer
+    assert "mm wide" in out["settings"]["format"]
+    assert "for print, width and thickness" in read("skills/3d-logo-animation/SKILL.md")
 
 
 def test_readme_has_no_numeric_ranges_or_limits():
