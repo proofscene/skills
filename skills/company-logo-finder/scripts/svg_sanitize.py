@@ -16,6 +16,7 @@ Python 3.9+ standard library only. Reads and writes local files only.
 import argparse
 import base64
 import collections
+import functools
 import html
 import math
 import re
@@ -629,6 +630,7 @@ def _zero_opacity(value):
     return m is not None and m[1] in ("", "%") and m[0] <= 0
 
 
+@functools.lru_cache(maxsize=4096)
 def _paints(value):
     """A fill or stroke that puts color down: not none, not transparent, not a color with zero alpha."""
     v = _keyword(value)
@@ -828,7 +830,12 @@ def _raster_bytes(value):
     return None
 
 
-MAX_DRAW_STEPS = 200000  # elements the drawing check visits, <use> included; a logo needs a tiny fraction of this
+# steps one drawing check may take, every walk together (an element looked at in one state, <use> followed): a
+# base, and more for each element of a larger file. Of 13,504 real SVGs in the corpora the most any needs is 504
+# (an icon sprite of 879 elements) and none needs more than 2 per element; a small hostile file stops in about a
+# quarter second.
+DRAW_STEPS = 20000
+DRAW_STEPS_PER_ELEMENT = 2
 VISIBLE_OPACITY = 8 / 255.0  # paint fainter than this, every opacity on the way multiplied, shows nothing
 _ABS_UNITS = {"": 1.0, "px": 1.0, "pt": 4.0 / 3.0, "pc": 16.0, "mm": 96.0 / 25.4, "cm": 96.0 / 2.54, "in": 96.0}
 _ANGLE_UNITS = {"": 1.0, "deg": 1.0, "rad": 180.0 / math.pi, "grad": 0.9, "turn": 360.0}
@@ -856,6 +863,7 @@ def _opacity(value):
     return min(1.0, max(0.0, m[0] / 100.0 if m[1] == "%" else m[0]))
 
 
+@functools.lru_cache(maxsize=4096)
 def _color_alpha(value):
     """The alpha a paint puts down, from 0 to 1: that of #rgba, #rrggbbaa and the color functions, 0 for transparent,
     1 for any other paint (a named color, a gradient, currentColor)."""
@@ -875,6 +883,7 @@ def _color_alpha(value):
     return 1.0
 
 
+@functools.lru_cache(maxsize=4096)
 def _is_black(value):
     """Whether a paint is black, which gives no light in a luminance mask: black, #000, rgb(0 0 0), hsl(h s 0%)."""
     v = _keyword(value)
@@ -1023,6 +1032,16 @@ def _fragment(value):
     return m.group(2) if m else None
 
 
+_INHERITED = object()  # a stroke width the element leaves to its parent
+
+
+class _Facts:
+    """What one element declares, as the drawing check reads it (see _Drawing._facts)."""
+    __slots__ = ("decl", "animated", "hidden", "span_hidden", "paint", "fill_opacity", "stroke_opacity",
+                 "stroke_width", "miter", "opacity", "transform", "clip", "mask", "offset", "viewport",
+                 "filter", "non_scaling", "ref", "picture", "text", "spans", "tails")
+
+
 class _Drawing:
     """Finds one painted, visible shape with real geometry, following <use> to what it shows. Each element is looked
     at once per inherited state (a memo), so <use> chains that fan out cost no more than the elements they name.
@@ -1031,9 +1050,13 @@ class _Drawing:
     every opacity on the way and the SVG's own box, and a shape counts only when it reaches into that box with paint
     left to see. Anything it cannot place (a percentage, a filter, an animation, a nested viewport) counts as shown."""
 
-    def __init__(self, styles, conditional, root=None, place=False):
+    def __init__(self, styles, conditional, root=None, place=False, budget=None, limit=None):
         self.styles, self.conditional, self.root, self.place = styles, conditional, root, place
-        self.memo, self.steps, self.shapes, self.boxes, self.clips = {}, 0, {}, {}, {}
+        self.memo, self.shapes, self.boxes, self.clips, self.covers = {}, {}, {}, {}, {}
+        self.facts, self.masks, self.mask_states = {}, {}, {}
+        # steps taken so far by every walk of this check (shared), and where this walk must stop
+        self.budget = budget if budget is not None else [0]
+        self.limit = limit if limit is not None else DRAW_STEPS
         # a rule whose selector is too complex to match here may paint any shape
         self.maybe_paint = any(_paints(d.get("fill")) or _paints(d.get("stroke")) for d in styles.unmatched)
         window, self.markers, self.non_scaling = None, False, False
@@ -1078,26 +1101,16 @@ class _Drawing:
             names |= {"display", "opacity", "visibility", "*"}  # a CSS animation may change anything
         return names
 
-    def drawn(self, el, st=None, via_use=False, seen=frozenset(), depth=0):
-        st = st or self.start
-        key = (el, st, via_use)
-        if key in self.memo:
-            return self.memo[key]
-        self.steps += 1
-        if self.steps > MAX_DRAW_STEPS:
-            raise SvgError("is too complex to check")
-        result = self.memo[key] = self._drawn(el, st, via_use, seen, depth)
-        return result
-
-    def _inherit(self, decl, animated, st):
-        """The state the element passes on: visibility, fill and stroke; placed, also the opacities (a group's opacity
-        multiplies what it holds), the stroke's width and miter limit."""
-        vis, fill, stroke = (st[i] if _keyword(decl.get(k)) in ("", "inherit") else _keyword(decl.get(k))
-                             for i, k in enumerate(("visibility", "fill", "stroke")))
-        if "visibility" in animated:
-            vis = "visible"
-        if not self.place or st.filtered:
-            return st._replace(visibility=vis, fill=fill, stroke=stroke)
+    def _facts(self, el):
+        """What the element itself declares, read once per walk however many states it is met in: a long value, many
+        children or an embedded picture then costs once, not once per placement."""
+        f = self.facts.get(el)
+        if f is not None:
+            return f
+        f = self.facts[el] = _Facts()
+        name = local_name(el)
+        decl = f.decl = self._declared(el)
+        animated = f.animated = self._animated(el, decl)
 
         def given(k):
             return _keyword(decl.get(k)) not in ("", "inherit")
@@ -1105,36 +1118,82 @@ class _Drawing:
         def moving(k):
             return k in animated or "*" in animated
 
-        fo = 1.0 if moving("fill-opacity") else _opacity(decl["fill-opacity"]) if given("fill-opacity") else st.fill_opacity
-        so = 1.0 if moving("stroke-opacity") else (_opacity(decl["stroke-opacity"]) if given("stroke-opacity")
-                                                   else st.stroke_opacity)
-        width, miter = st.stroke_width, st.miter
+        display_none, zero = _keyword(decl.get("display")) == "none", _zero_opacity(decl.get("opacity"))
+        f.span_hidden = display_none or zero
+        f.hidden = (display_none and "display" not in animated or zero and "opacity" not in animated
+                    or name == "svg" and any(_measure(decl.get(k)) is not None and _measure(decl.get(k))[0] <= 0
+                                             for k in ("width", "height")))
+        f.paint = tuple(_keyword(decl.get(k)) if given(k) else None for k in ("visibility", "fill", "stroke"))
+        f.fill_opacity = 1.0 if moving("fill-opacity") else _opacity(decl["fill-opacity"]) if given("fill-opacity") \
+            else None
+        f.stroke_opacity = 1.0 if moving("stroke-opacity") else _opacity(decl["stroke-opacity"]) \
+            if given("stroke-opacity") else None
+        f.stroke_width = _INHERITED
         if moving("stroke-width"):
-            width = None
+            f.stroke_width = None
         elif given("stroke-width"):
             m = _measure(decl["stroke-width"])
-            width = None if m is None or m[1] not in _ABS_UNITS else width if m[0] < 0 else m[0] * _ABS_UNITS[m[1]]
-        if given("stroke-miterlimit"):
-            m = _measure(decl["stroke-miterlimit"])
-            miter = m[0] if m is not None and m[1] == "" and m[0] >= 1 else miter
-        alpha = st.alpha if moving("opacity") else st.alpha * _opacity(decl.get("opacity"))
-        return st._replace(visibility=vis, fill=fill, stroke=stroke, fill_opacity=fo, stroke_opacity=so,
-                           stroke_width=width, miter=miter, alpha=alpha)
+            f.stroke_width = None if m is None or m[1] not in _ABS_UNITS else _INHERITED if m[0] < 0 \
+                else m[0] * _ABS_UNITS[m[1]]
+        m = _measure(decl.get("stroke-miterlimit")) if given("stroke-miterlimit") else None
+        f.miter = m[0] if m is not None and m[1] == "" and m[0] >= 1 else None
+        f.opacity = 1.0 if moving("opacity") else _opacity(decl.get("opacity"))
+        f.transform = (None, False) if moving("transform") else _own_transform(decl)
+        f.clip = None if {"clip-path", "*"} & animated else _fragment(decl.get("clip-path"))
+        f.mask = None if {"mask", "*"} & animated else _fragment(decl.get("mask"))
+        f.offset = (_length(decl.get("x")), _length(decl.get("y"))) if name == "use" else None
+        f.viewport = (name == "svg" and el is not self.root) or (name == "symbol" and any(
+            el.get(k) is not None for k in ("viewBox", "x", "y", "width", "height")))
+        f.filter = _keyword(decl.get("filter")) not in ("", "none")
+        f.non_scaling = _keyword(decl.get("vector-effect")) == "non-scaling-stroke"
+        f.ref = (el.get("href") or el.get("{%s}href" % XLINK_NS) or "").strip()[1:] if name == "use" else None
+        f.picture = self._picture(el, decl) if name == "image" else False
+        f.text = bool((el.text or "").strip())
+        f.spans = [child for child in el if local_name(child) in ("tspan", "textPath", "a")]
+        f.tails = any((child.tail or "").strip() for child in el)
+        return f
 
-    def _place_in(self, el, name, decl, animated, st, via_use, seen, depth):
+    def drawn(self, el, st=None, via_use=False, seen=frozenset(), depth=0):
+        st = st or self.start
+        key = (el, st, via_use)
+        if key in self.memo:
+            return self.memo[key]
+        self._step()
+        result = self.memo[key] = self._drawn(el, st, via_use, seen, depth)
+        return result
+
+    def _step(self):
+        self.budget[0] += 1
+        if self.budget[0] > self.limit:
+            raise SvgError("is too complex to check")
+
+    def _inherit(self, f, st):
+        """The state the element passes on: visibility, fill and stroke; placed, also the opacities (a group's opacity
+        multiplies what it holds), the stroke's width and miter limit."""
+        vis, fill, stroke = (st[i] if f.paint[i] is None else f.paint[i] for i in range(3))
+        if "visibility" in f.animated:
+            vis = "visible"
+        if not self.place or st.filtered:
+            return st._replace(visibility=vis, fill=fill, stroke=stroke)
+        return st._replace(visibility=vis, fill=fill, stroke=stroke,
+                           fill_opacity=st.fill_opacity if f.fill_opacity is None else f.fill_opacity,
+                           stroke_opacity=st.stroke_opacity if f.stroke_opacity is None else f.stroke_opacity,
+                           stroke_width=st.stroke_width if f.stroke_width is _INHERITED else f.stroke_width,
+                           miter=st.miter if f.miter is None else f.miter, alpha=st.alpha * f.opacity)
+
+    def _place_in(self, el, name, f, st, seen, depth):
         """The state for what the element holds, or None when nothing in it can show: faded below VISIBLE_OPACITY,
         flattened by a transform, clipped to nothing or outside the box, masked to nothing."""
         if st.alpha < VISIBLE_OPACITY:
             return None
         ctm, flat, window = st.ctm, st.flat, st.window
         if el is not self.root:  # the outer <svg>'s own transform moves its box, not its drawing within it
-            own, flattens = (None, False) if "transform" in animated or "*" in animated else _own_transform(decl)
+            own, flattens = f.transform
             flat = flat or flattens
             ctm = _multiply(ctm, own) if ctm is not None and own is not None else None
         if flat and not self.non_scaling:
             return None
-        clip = _fragment(decl.get("clip-path"))
-        target = self.styles.ids.get(clip) if clip and not {"clip-path", "*"} & animated else None
+        target = self.styles.ids.get(f.clip) if f.clip else None
         if target is not None and local_name(target) == "clipPath":
             region = self._clip_region(target, ctm)
             if region == _EMPTY:
@@ -1144,57 +1203,58 @@ class _Drawing:
                                                         min(window[2], region[2]), min(window[3], region[3]))
                 if window[0] >= window[2] or window[1] >= window[3]:
                     return None
-        mask = _fragment(decl.get("mask"))
-        target = self.styles.ids.get(mask) if mask and not {"mask", "*"} & animated else None
+        target = self.styles.ids.get(f.mask) if f.mask else None
         if target is not None and local_name(target) == "mask" and self._mask_blank(target, ctm, window, seen, depth):
             return None
         if name == "use" and ctm is not None:  # x and y move what it shows, not the <use> itself
-            x, y = _length(decl.get("x")), _length(decl.get("y"))
+            x, y = f.offset
             ctm = None if x is None or y is None else _multiply(ctm, (1.0, 0.0, 0.0, 1.0, x, y))
-        if (name == "svg" and el is not self.root) or (name == "symbol" and any(
-                el.get(k) is not None for k in ("viewBox", "x", "y", "width", "height"))):
+        if f.viewport:
             ctm = None  # a viewport of its own: what it holds is not placed here
-        filtered = _keyword(decl.get("filter")) not in ("", "none")
-        return st._replace(ctm=ctm, window=window, flat=flat, filtered=filtered)
+        return st._replace(ctm=ctm, window=window, flat=flat, filtered=f.filter)
 
     def _clip_region(self, clip, ctm):
         """_EMPTY when the clip lets nothing through (no child with an inside), else the box it lets through in the
-        SVG's units, or None when that box is not known here."""
+        SVG's units (around everything its children cover), or None when that box is not known here."""
         key = (clip, ctm)
         if key not in self.clips:
-            self.clips[key] = self._clip_box(clip, ctm)
+            local = region = self._clip_cover(clip)
+            if local is not _EMPTY:
+                own = self._facts(clip).transform[0]
+                region = None if None in (local, ctm, own) or _keyword(clip.get("clipPathUnits")) == \
+                    "objectboundingbox" else _map_box(_multiply(ctm, own), local)
+            self.clips[key] = region
         return self.clips[key]
 
-    def _clip_box(self, clip, ctm):
-        base = None
-        if ctm is not None and _keyword(clip.get("clipPathUnits")) != "objectboundingbox":
-            own = _own_transform(self._declared(clip))[0]
-            base = _multiply(ctm, own) if own is not None else None
+    def _clip_cover(self, clip):
+        """_EMPTY, or the box the clip's children cover in its own units (None when that is not known here): read once
+        per walk, wherever the clip is used."""
+        if clip in self.covers:
+            return self.covers[clip]
         box, unknown, inside = None, False, False
         for child in clip:
             name = local_name(child)
             if name in ANIMATIONS or name in ("title", "desc", "metadata"):
                 continue
-            decl = self._declared(child)
-            if _keyword(decl.get("display")) == "none" or _keyword(decl.get("visibility")) in _HIDDEN_VISIBILITY:
+            f = self._facts(child)
+            if _keyword(f.decl.get("display")) == "none" or _keyword(f.decl.get("visibility")) in _HIDDEN_VISIBILITY:
                 continue
-            if name not in SHAPES or name in ("text", "image") or self._animated(child, decl):
+            if name not in SHAPES or name in ("text", "image") or f.animated:
                 unknown = True  # text, <use>, a group: browsers differ, so it lets something through
                 continue
-            own, flattens = _own_transform(decl)
-            if flattens or not _shape_extent(name, decl)[1]:
+            own, flattens = _own_transform(f.decl)
+            if flattens or not self._extent(child, name, f.decl)[1]:
                 continue
             inside = True
-            shape = _shape_box(name, decl)
-            placed = _map_box(_multiply(base, own), shape) if None not in (base, own, shape) else None
+            shape = self._box(child, name, f.decl)
+            placed = _map_box(own, shape) if None not in (own, shape) else None
             if placed is None:
                 unknown = True
             else:
                 box = placed if box is None else (min(box[0], placed[0]), min(box[1], placed[1]),
                                                   max(box[2], placed[2]), max(box[3], placed[3]))
-        if not inside and not unknown:
-            return _EMPTY
-        return None if unknown else box
+        self.covers[clip] = _EMPTY if not inside and not unknown else None if unknown else box
+        return self.covers[clip]
 
     def _mask_blank(self, mask, ctm, window, seen, depth):
         """True when the mask lets nothing through: nothing in it is painted and shown, or (as a luminance mask, the
@@ -1202,17 +1262,21 @@ class _Drawing:
         ident = mask.get("id")
         if ident in seen:
             return False
-        chain, node = [], mask
-        while node is not None:
-            chain.append(node)
-            node = self.styles.parents.get(node)
-        st = self.start._replace(window=window, lum=_keyword(self._declared(mask).get("mask-type")) != "alpha",
-                                 ctm=None if _keyword(mask.get("maskContentUnits")) == "objectboundingbox" else ctm)
-        for node in reversed(chain):  # mask content inherits from the mask and its ancestors
-            decl = self._declared(node)
-            st = self._inherit(decl, self._animated(node, decl), st)
-        st = st._replace(alpha=1.0)
-        return not any(self.drawn(child, st, False, seen | {ident}, depth + 1) for child in mask)
+        key = (mask, ctm, window)
+        if key not in self.masks:
+            if mask not in self.mask_states:  # mask content inherits from the mask and its ancestors
+                chain, node = [], mask
+                while node is not None:
+                    chain.append(node)
+                    node = self.styles.parents.get(node)
+                st = self.start._replace(lum=_keyword(self._facts(mask).decl.get("mask-type")) != "alpha")
+                for node in reversed(chain):
+                    st = self._inherit(self._facts(node), st)
+                self.mask_states[mask] = st._replace(alpha=1.0)
+            st = self.mask_states[mask]._replace(
+                window=window, ctm=None if _keyword(mask.get("maskContentUnits")) == "objectboundingbox" else ctm)
+            self.masks[key] = not any(self.drawn(child, st, False, seen | {ident}, depth + 1) for child in mask)
+        return self.masks[key]
 
     def _painting(self, st):
         """(whether the fill shows, whether the stroke shows) in this state."""
@@ -1228,18 +1292,12 @@ class _Drawing:
         name = local_name(el)
         if depth > 200 or (name in NOT_DRAWN and not (via_use and name == "symbol")):
             return False
-        decl = self._declared(el)
-        animated = self._animated(el, decl)
-        if _keyword(decl.get("display")) == "none" and "display" not in animated:
+        f = self._facts(el)
+        if f.hidden:
             return False
-        if _zero_opacity(decl.get("opacity")) and "opacity" not in animated:
-            return False
-        if name == "svg" and any(_measure(decl.get(k)) is not None and _measure(decl.get(k))[0] <= 0
-                                 for k in ("width", "height")):
-            return False
-        st = self._inherit(decl, animated, st)
+        st = self._inherit(f, st)
         if self.place and not st.filtered:
-            st = self._place_in(el, name, decl, animated, st, via_use, seen, depth)
+            st = self._place_in(el, name, f, st, seen, depth)
             if st is None:
                 return False
         if name == "text":
@@ -1248,24 +1306,23 @@ class _Drawing:
             if st.visibility in _HIDDEN_VISIBILITY:
                 return False
             if name == "image":
-                return self._picture(el, decl) and self._reaches(el, name, decl, st, False)
+                return f.picture and self._reaches(el, name, f, st, False)
             # a fill shows only over some area, a stroke along some length (a line has no inside to fill)
             fills, strokes = self._painting(st)
             fills = fills and name != "line"
             if not (fills or strokes):
                 return False
-            length, area = self._extent(el, name, decl)
+            length, area = self._extent(el, name, f.decl)
             if not (strokes and length or fills and area):
                 return False
-            if self.place and st.flat and not (strokes and _keyword(decl.get("vector-effect")) == "non-scaling-stroke"):
+            if self.place and st.flat and not (strokes and f.non_scaling):
                 return False
-            return self._reaches(el, name, decl, st, strokes)
+            return self._reaches(el, name, f, st, strokes)
         if name == "use":
-            ref = (el.get("href") or el.get("{%s}href" % XLINK_NS) or "").strip()[1:]
-            target = self.styles.ids.get(ref)
-            if target is None or ref in seen:
+            target = self.styles.ids.get(f.ref)
+            if target is None or f.ref in seen:
                 return False
-            return self.drawn(target, st, True, seen | {ref}, depth + 1)
+            return self.drawn(target, st, True, seen | {f.ref}, depth + 1)
         return any(self.drawn(child, st, False, seen, depth + 1) for child in el)
 
     def _extent(self, el, name, decl):
@@ -1273,40 +1330,38 @@ class _Drawing:
             self.shapes[el] = _shape_extent(name, decl)
         return self.shapes[el]
 
-    def _reaches(self, el, name, decl, st, strokes):
+    def _box(self, el, name, decl):
+        if el not in self.boxes:
+            self.boxes[el] = _shape_box(name, decl)
+        return self.boxes[el]
+
+    def _reaches(self, el, name, f, st, strokes):
         """Whether the shape, its stroke included, reaches into the area the SVG shows (True when that is not known)."""
-        if not self.place or st.filtered or st.window is None or st.ctm is None or self._animated(el, decl):
+        if not self.place or st.filtered or st.window is None or st.ctm is None or f.animated:
             return True
         if self.markers and name in ("path", "line", "polyline", "polygon"):
             return True  # markers on it may draw anywhere
-        if el not in self.boxes:
-            self.boxes[el] = _shape_box(name, decl)
-        box = self.boxes[el]
+        box = self._box(el, name, f.decl)
         if box is None:
             return True
         margin = 0.0
         if strokes:
-            if st.stroke_width is None or _keyword(decl.get("vector-effect")) == "non-scaling-stroke":
+            if st.stroke_width is None or f.non_scaling:
                 return True
             margin = st.stroke_width / 2.0 * max(st.miter, 1.5)  # miter joins reach this far, square caps less
         placed = _map_box(st.ctm, (box[0] - margin, box[1] - margin, box[2] + margin, box[3] + margin))
         return placed is None or _overlaps(placed, st.window)
 
     def _text_drawn(self, el, st, depth):
-        self.steps += 1
-        if self.steps > MAX_DRAW_STEPS:
-            raise SvgError("is too complex to check")
+        self._step()
+        f = self._facts(el)
         fills, strokes = self._painting(st)
         shows = st.visibility not in _HIDDEN_VISIBILITY and (fills or strokes)
-        if shows and (el.text or "").strip():
+        if shows and (f.text or f.tails):
             return True
-        for child in el:
-            if local_name(child) in ("tspan", "textPath", "a") and depth < 200:
-                decl = self._declared(child)
-                if _keyword(decl.get("display")) != "none" and not _zero_opacity(decl.get("opacity")):
-                    if self._text_drawn(child, self._inherit(decl, self._animated(child, decl), st), depth + 1):
-                        return True
-            if shows and (child.tail or "").strip():
+        for child in f.spans if depth < 200 else ():
+            span = self._facts(child)
+            if not span.span_hidden and self._text_drawn(child, self._inherit(span, st), depth + 1):
                 return True
         return False
 
@@ -1348,23 +1403,29 @@ def _draws(root):
 
     The shape must also show in the SVG's box: some of it inside the viewBox (as transforms, clips and nested boxes
     place it), not flattened by a transform, not clipped or masked to nothing, and with paint at VISIBLE_OPACITY or more
-    once every opacity on the way is multiplied. A drawing too intricate to place shape by shape (more placements than
-    MAX_DRAW_STEPS) is judged by its paint alone."""
+    once every opacity on the way is multiplied.
+
+    All the walks share one budget of DRAW_STEPS plus DRAW_STEPS_PER_ELEMENT for each element: placing may use half
+    of it, and a drawing too intricate to place shape by shape within that is judged by its paint alone, with the
+    rest. Past the whole budget, the SVG is too complex to check and counts as drawing nothing."""
     try:
         styles = Styles(root)
     except (SvgError, RecursionError):
         return False
 
-    def check(place):
-        return _Drawing(styles, False, root, place).drawn(root) or _Drawing(styles, True, root, place).drawn(root)
+    budget = [0]
+    total = DRAW_STEPS + DRAW_STEPS_PER_ELEMENT * sum(1 for _ in root.iter())
+
+    def check(place, limit):
+        return any(_Drawing(styles, conditional, root, place, budget, limit).drawn(root) for conditional in (False, True))
 
     if _Drawing.can_place(styles):
         try:
-            return check(True)
+            return check(True, total // 2)
         except (SvgError, RecursionError):
             pass
     try:
-        return check(False)
+        return check(False, total)
     except (SvgError, RecursionError):
         return False
 

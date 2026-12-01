@@ -925,4 +925,63 @@ def test_a_drawing_too_intricate_to_place_counts_what_it_paints(tmp_path):
         levels.append('<g id="l%d">%s</g>' % (i, uses))
     svg = HEAD % "" + "<defs>" + "".join(levels) + '</defs><use href="#l8"/></svg>'
     draws, took = draws_in_time(tmp_path, svg)
-    assert draws is True and took < 10
+    assert draws is True and took < 1.0
+
+
+def fan_out(leaf, levels, extra="", width=6):
+    """width uses of the level below at distinct offsets, levels deep: width**levels placements of the leaf, all
+    apart."""
+    parts = ['<g id="l0">%s</g>' % leaf]
+    for i in range(1, levels + 1):
+        parts.append('<g id="l%d">%s</g>' % (i, "".join('<use href="#l%d" x="%d"/>' % (i - 1, k * width ** (i - 1))
+                                                         for k in range(width))))
+    return HEAD % "" + extra + "<defs>" + "".join(parts) + '</defs><use href="#l%d"/></svg>' % levels
+
+
+@pytest.mark.parametrize("label,svg", [
+    ("under a clip of 2000 rects", fan_out('<rect x="20" width="1" height="1" clip-path="url(#c)"/>', 8,
+                                           '<clipPath id="c">%s</clipPath>'
+                                           % "".join('<rect x="%d" width="1" height="1"/>' % (i + 30) for i in range(2000)))),
+    ("under a mask of 2000 rects", fan_out('<rect x="20" width="1" height="1" mask="url(#m)"/>', 8,
+                                           '<mask id="m">%s</mask>'
+                                           % "".join('<rect x="%d" width="1" height="1" fill="#fff"/>' % (i + 30)
+                                                     for i in range(2000)))),
+    ("a long transform", fan_out('<rect x="20" width="1" height="1" transform="%s"/>' % ("translate(1 1) " * 3000), 8)),
+    ("a long opacity", fan_out('<rect x="20" width="1" height="1" opacity="%s0.5"/>' % (" " * 200000), 8)),
+    ("text with many children", fan_out('<text x="20" transform="scale(0)">%s</text>' % ("<title>t</title>" * 3000), 8)),
+    ("a shape with many children", fan_out('<rect x="20" width="1" height="1">%s</rect>' % ("<title>t</title>" * 3000), 8)),
+    ("3000 shapes under one mask of 2000 rects", HEAD % "" + '<mask id="m">%s</mask>' % "".join(
+        '<rect x="%d" width="1" height="1" fill="#fff"/>' % (i + 30) for i in range(2000))
+     + '<rect x="20" width="1" height="1" mask="url(#m)"/>' * 3000 + "</svg>"),
+    ("unpainted text of 3000 spans", fan_out('<text x="20" fill="none">%s</text>' % ("<tspan>a</tspan>" * 3000), 8)),
+], ids=["clip", "mask", "transform", "opacity", "text", "titles", "one-mask", "spans"])
+def test_a_large_element_costs_once_not_once_per_placement(tmp_path, label, svg):
+    draws, took = draws_in_time(tmp_path, svg)
+    assert took < 2.0, (label, took)  # over 30 s when read once per placement
+
+
+def test_every_walk_shares_one_budget(monkeypatch):
+    """4 levels of 7 uses (about 8,000 placed steps a walk, under half the budget) and a rule for the dark scheme, so
+    both schemes are walked: the two placed walks together pass half the budget, so the paint alone decides."""
+    sv = fl.svg_sanitize
+    svg = fan_out('<rect x="20" width="1" height="1"/>', 4, "<style>@media (prefers-color-scheme: dark){rect{fill:red}}"
+                                                            "</style>", width=7)
+    root = sv.parse_svg(svg)
+    total = sv.DRAW_STEPS + sv.DRAW_STEPS_PER_ELEMENT * sum(1 for _ in root.iter())
+    placed = []
+    step = sv._Drawing._step
+
+    def counted(self):
+        placed.append(self.place)
+        step(self)
+
+    monkeypatch.setattr(sv._Drawing, "_step", counted)
+    assert sv._draws(root) is True
+    assert sum(placed) <= total // 2 + 1 and len(placed) <= total + 1, (sum(placed), len(placed), total)
+
+
+def test_a_large_file_whose_shape_comes_late_is_read():
+    """15,000 hidden rectangles before the one that shows: a larger file gets more steps, so it is read to the end."""
+    svg = HEAD % "" + '<rect width="5" height="5" visibility="hidden"/>' * 15000 + '<rect width="5" height="5"/></svg>'
+    clean, checks = fl.check_file(svg.encode(), "svg")
+    assert clean is not None, checks
