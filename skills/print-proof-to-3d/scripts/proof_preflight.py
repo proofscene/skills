@@ -298,36 +298,49 @@ def _lzw(data, early=1, limit=STREAM_MAX):
     return bytes(out)
 
 
-def _ascii85(data):
+def _too_big(limit):
+    return PDFError("a stream unpacks to more than %d MB" % (limit // (1024 * 1024)))
+
+
+def _ascii85(data, limit=STREAM_MAX):
     data = re.sub(rb"\s", b"", data)
     if data.startswith(b"<~"):
         data = data[2:]
     end = data.find(b"~>")
     if end >= 0:
         data = data[:end]
+    # the size it unpacks to, before anything is built: each z is 4 bytes, every other 5 characters are 4 bytes
+    zeros = data.count(b"z")
+    if zeros * 4 + (len(data) - zeros) * 4 // 5 + 4 > limit:
+        raise _too_big(limit)
     return base64.a85decode(data)
 
 
-def _asciihex(data):
+def _asciihex(data, limit=STREAM_MAX):
     end = data.find(b">")
     hexd = re.sub(rb"[^0-9A-Fa-f]", b"", data[:end] if end >= 0 else data)
     if len(hexd) % 2:
         hexd += b"0"
+    if len(hexd) // 2 > limit:
+        raise _too_big(limit)
     return bytes.fromhex(hexd.decode("ascii"))
 
 
-def _runlength(data):
+def _runlength(data, limit=STREAM_MAX):
     out = bytearray()
     i = 0
     while i < len(data):
         n = data[i]
         if n == 128:
             break
+        size = n + 1 if n < 128 else 257 - n
+        if len(out) + size > limit:  # checked before the run is written
+            raise _too_big(limit)
         if n < 128:
             out += data[i + 1:i + 2 + n]
             i += n + 2
         else:
-            out += data[i + 1:i + 2] * (257 - n)
+            out += data[i + 1:i + 2] * size
             i += 2
     return bytes(out)
 
@@ -638,24 +651,28 @@ class Document(object):
         if not isinstance(parms, list):
             parms = [parms] * len(filters)
         data = stream.raw
+        limit = STREAM_MAX
         for i, f in enumerate(filters):
             f = str(self.get(f))
             p = self.get(parms[i]) if i < len(parms) else None
             p = p if isinstance(p, dict) else {}
+            # every filter is given the limit and checks it while it writes; the result is checked again after
             if f in ("FlateDecode", "Fl"):
-                data = _predict(_flate(data, STREAM_MAX), p)
+                data = _predict(_flate(data, limit), p)
             elif f in ("LZWDecode", "LZW"):
-                data = _predict(_lzw(data, p.get("EarlyChange", 1)), p)
+                data = _predict(_lzw(data, p.get("EarlyChange", 1), limit), p)
             elif f in ("ASCII85Decode", "A85"):
-                data = _ascii85(data)
+                data = _ascii85(data, limit)
             elif f in ("ASCIIHexDecode", "AHx"):
-                data = _asciihex(data)
+                data = _asciihex(data, limit)
             elif f in ("RunLengthDecode", "RL"):
-                data = _runlength(data)
+                data = _runlength(data, limit)
             elif f == "Crypt":
                 continue
             else:
                 return b""  # image codecs: nothing here needs the pixels
+            if len(data) > limit:
+                raise _too_big(limit)
             self.decoded += len(data)
             if self.decoded > DECODE_BUDGET:
                 raise PDFError("the file unpacks to more than %d MB" % (DECODE_BUDGET // (1024 * 1024)))

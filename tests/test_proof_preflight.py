@@ -384,6 +384,61 @@ def test_lzw_decoding_matches_a_known_stream():
     assert mod._lzw(bytes.fromhex("800B6050220C0C8501")) == bytes([45, 45, 45, 45, 45, 65, 45, 45, 45, 66])
 
 
+def load_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("proof_preflight_bounds", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("name", ["runlength", "ascii85"])
+def test_a_filter_never_builds_more_than_one_stream_may_hold(name):
+    """The per-stream limit holds while a filter writes its output, not only after it has built it."""
+    import tracemalloc
+
+    data = {
+        # 1,000,000 runs of 128 copies: a 2,000,000-byte RunLength stream that would unpack to 128,000,000 bytes
+        "runlength": bytes([129, 0x20]) * 1000000,
+        # 20,000,000 'z' groups: ASCII85 that would unpack to 80,000,000 bytes
+        "ascii85": b"z" * 20000000 + b"~>",
+    }[name]
+    mod = load_module()
+    decode = {"runlength": mod._runlength, "ascii85": mod._ascii85}[name]
+    tracemalloc.start()
+    try:
+        with pytest.raises(mod.PDFError):
+            decode(data, mod.STREAM_MAX)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < mod.STREAM_MAX + 16 * 1024 * 1024, "peak %.0f MB" % (peak / 1048576.0)
+
+
+def test_every_filter_output_is_held_to_the_stream_limit(tmp_path):
+    """A chain of filters: each step's output is checked, so the decoded stream never passes the limit."""
+    mod = load_module()
+    small = mod.Stream({"Filter": [mod.Name("ASCIIHexDecode"), mod.Name("RunLengthDecode")]},
+                       (bytes([129, 0x41]) * 300).hex().encode() + b">")
+    doc = mod.Document.__new__(mod.Document)
+    doc.decoded, doc.data = 0, b""
+    doc.get = lambda v, depth=0: v
+    assert doc.decode(small) == b"A" * 128 * 300
+    mod.STREAM_MAX = 1000
+    with pytest.raises(mod.PDFError):
+        doc.decode(small)
+    # a filter that overshoots without saying so is caught by the check after it
+    mod._runlength = lambda data, limit: b"x" * (limit + 1)
+    with pytest.raises(mod.PDFError):
+        doc.decode(small)
+    # and a whole PDF with such a stream still reads, the stream left out
+    objs = text_page({}, [b"Job ID: RL-1"])
+    rl = bytes([129, 0x20]) * 1000000 + b"\x80"
+    objs[4] = b"<< /Filter /RunLengthDecode /Length %d >>\nstream\n" % len(rl) + rl + b"\nendstream"
+    code, r, _ = run(write(tmp_path, "rl.pdf", build(objs)))
+    assert code == 0 and r["pages"] == 1 and r["text_found"] is False
+
+
 # ---------------------------------------------------------------- hostile and broken files
 
 def test_reference_cycles_and_deep_nesting_end_quickly(tmp_path):
