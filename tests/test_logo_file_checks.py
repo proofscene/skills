@@ -324,3 +324,65 @@ def test_long_class_lists_are_checked_in_time(tmp_path):
            % classes + '<path class="y" d="M0 0"/>' * 8000 + "</g></svg>")
     draws, took = draws_in_time(tmp_path, svg)
     assert draws is False and took < 5
+
+
+# ---------------------------------------------------------------- a DOCTYPE with no internal subset
+
+ILLUSTRATOR = ('<?xml version="1.0" encoding="utf-8"?>\n'
+               '<!-- Generator: Adobe Illustrator 24.0.0, SVG Export Plug-In . SVG Version: 6.00 Build 0)  -->\n'
+               '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n'
+               '<svg version="1.1" id="Layer_1" xmlns="http://www.w3.org/2000/svg" '
+               'xmlns:xlink="http://www.w3.org/1999/xlink" x="0px" y="0px" viewBox="0 0 200 50" '
+               'style="enable-background:new 0 0 200 50;" xml:space="preserve">\n'
+               '<style type="text/css">.st0{fill:#FFCC00;}</style>\n<path class="st0" d="M0 0h50v50H0z"/>\n</svg>\n')
+POTRACE = ('<?xml version="1.0" standalone="no"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 20010904//EN"\n'
+           ' "http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd">\n<svg version="1.0" '
+           'xmlns="http://www.w3.org/2000/svg" width="520.000000pt" height="520.000000pt" '
+           'viewBox="0 0 520.000000 520.000000" preserveAspectRatio="xMidYMid meet">\n<metadata>\nCreated by potrace 1.14'
+           '\n</metadata>\n<g transform="translate(0,520) scale(0.1,-0.1)" fill="#000000" stroke="none">\n'
+           '<path d="M100 100 l3000 0 0 3000 -3000 0z"/>\n</g>\n</svg>\n')
+
+
+@pytest.mark.parametrize("label,svg", [
+    ("Illustrator, SVG 1.1", ILLUSTRATOR),
+    ("potrace, SVG 1.0 (a pinned-tab icon)", POTRACE),
+    ("a bare doctype", '<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path d="M0 0h9v9H0z"/>'
+                       '</svg>'),
+], ids=["illustrator", "potrace", "bare"])
+def test_a_doctype_without_an_internal_subset_is_dropped_and_the_logo_kept(label, svg):
+    clean, checks = fl.check_file(svg.encode("utf-8"), "svg")
+    assert clean is not None and checks["ok"], (label, checks)
+    assert b"DOCTYPE" not in clean
+
+
+@pytest.mark.parametrize("label,svg", [
+    ("an entity in the internal subset", '<!DOCTYPE svg [<!ENTITY a "x">]><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">'
+                                         '<text>&a;</text></svg>'),
+    ("an empty internal subset", '<!DOCTYPE svg [ ]><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path d="M0 0h9v9z"/>'
+                                 '</svg>'),
+    ("Illustrator's entity subset", '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd" [\n<!ENTITY ns_svg '
+                                    '"http://www.w3.org/2000/svg">\n]><svg xmlns="&ns_svg;" viewBox="0 0 9 9"><path d="M0 0h9v9z"/></svg>'),
+    ("two doctypes", '<!DOCTYPE svg><!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path d="M0 0h9v9z"/></svg>'),
+    ("an entity outside a doctype", '<!ENTITY a "x"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path d="M0 0h9v9z"/></svg>'),
+    ("a reference to an entity the doctype would define", '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd">'
+                                                          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><text>&nbsp;</text>'
+                                                          '</svg>'),
+], ids=["entity", "empty-subset", "illustrator-entities", "two", "bare-entity", "undefined-entity"])
+def test_a_doctype_with_an_internal_subset_or_entities_is_still_refused(label, svg):
+    clean, checks = fl.check_file(svg.encode("utf-8"), "svg")
+    assert clean is None and checks["ok"] is False, (label, checks)
+    assert "DTD" in checks["reason"] or "parse" in checks["reason"], (label, checks)
+
+
+def test_the_logo_wall_sizes_an_illustrator_svg_and_refuses_entities(tmp_path):
+    lw = load("logo_wall")
+    (tmp_path / "a.svg").write_text(ILLUSTRATOR, encoding="utf-8")
+    assert lw.image_size(str(tmp_path / "a.svg")) == (200.0, 50.0)
+    (tmp_path / "b.svg").write_text('<!DOCTYPE svg [<!ENTITY a "x">]><svg xmlns="http://www.w3.org/2000/svg" '
+                                    'viewBox="0 0 9 9"/>', encoding="utf-8")
+    with pytest.raises(lw.SizeError):
+        lw.image_size(str(tmp_path / "b.svg"))
+    (tmp_path / "c.svg").write_text('<!DOCTYPE svg [ ]><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"/>',
+                                    encoding="utf-8")
+    with pytest.raises(lw.SizeError, match="DTD"):
+        lw.image_size(str(tmp_path / "c.svg"))

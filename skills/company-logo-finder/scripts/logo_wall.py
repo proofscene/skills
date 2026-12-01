@@ -45,8 +45,13 @@ _ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), 
 _JPEG_SOF = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 
 
+_PLAIN_DOCTYPE_RE = re.compile(r"<!DOCTYPE\s+[^\[\]<>]*>", re.I)
+
+
 def svg_size(data):
     text = data.decode("utf-8-sig", errors="replace")
+    # a DOCTYPE with no internal subset (Illustrator's and potrace's plain SVG line) is dropped; any other is refused
+    text = _PLAIN_DOCTYPE_RE.sub("", text, count=1)
     if re.search(r"<!DOCTYPE|<!ENTITY", text, re.I):
         raise SizeError("the SVG has a DTD or entities")
     try:

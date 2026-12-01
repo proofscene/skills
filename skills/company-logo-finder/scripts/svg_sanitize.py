@@ -809,8 +809,19 @@ def _draws(root):
         return False
 
 
+_PLAIN_DOCTYPE_RE = re.compile(r"<!DOCTYPE\s+[^\[\]<>]*>", re.I)
+
+
+def drop_plain_doctype(text):
+    """The text without its first DOCTYPE when that one has no internal subset (the plain SVG 1.0 or 1.1 line
+    Illustrator and potrace write); nothing is fetched from it, so dropping it changes nothing. A DOCTYPE with an
+    internal subset, a second DOCTYPE and any entity stay in place, and parse_svg refuses them."""
+    return _PLAIN_DOCTYPE_RE.sub("", text, count=1)
+
+
 def parse_svg(data):
-    """Parse SVG bytes or text into an ElementTree element, refusing DTDs and entities. Raises SvgError."""
+    """Parse SVG bytes or text into an ElementTree element, refusing DTDs and entities (a lone DOCTYPE with no internal
+    subset is dropped first). Raises SvgError."""
     if isinstance(data, bytes):
         if len(data) > MAX_BYTES:
             raise SvgError("larger than 10 MB")
@@ -820,6 +831,7 @@ def parse_svg(data):
             raise SvgError("not UTF-8 text")
     else:
         text = str(data)
+    text = drop_plain_doctype(text)
     if re.search(r"<!DOCTYPE|<!ENTITY", text, re.I):
         raise SvgError("has a DTD or entities")
     try:
