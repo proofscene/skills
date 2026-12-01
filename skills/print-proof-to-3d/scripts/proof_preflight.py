@@ -20,9 +20,16 @@ import base64
 import json
 import os
 import re
-import shlex
 import sys
 import zlib
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import proofscene_proof  # noqa: E402  (the sibling API script: its send command and its shell quoting)
+
+# one rule for both scripts: PowerShell on Windows (& runs the program), sh elsewhere and in Git Bash
+shell_line = proofscene_proof.shell_line
 
 VERSION = "1.0.0"
 REF = "skill-print-proof"
@@ -1333,13 +1340,13 @@ def check(path, want_text=False):
     report["ready"] = report["fits_upload"] and not not_embedded and not report["encrypted"] and \
         (not text_found or all(blocks[k] for k in ("header", "faces", "specification")))
     # a complete argument list: this Python, the API script beside this one, then the subcommand
-    client = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proofscene_proof.py")
+    client = os.path.abspath(proofscene_proof.__file__)
     send = [sys.executable or "python3", client, "send", "--file", path, "--publish"]
     if sheet.get("link_code"):
         send += ["--slug", sheet["link_code"]]
     report["next"] = {
         "with_key": send,
-        "with_key_shell": " ".join(shlex.quote(a.replace(os.sep, "/")) for a in send),
+        "with_key_shell": shell_line(send),
         "without_key": "https://proofscene.com/how-it-works/?ref=" + REF,
         "demo": "https://proofscene.com/demo/?ref=" + REF,
     }
