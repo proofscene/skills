@@ -86,6 +86,8 @@ DAMAGED = [
      b"\x10\x00\x00\x00" + (119).to_bytes(3, "little") + (39).to_bytes(3, "little")),
     ("WebP cut short", media.WEBP_LOSSY[:100]),
     ("WebP picture without its start code", media.WEBP_LOSSY[:23] + b"\x00\x00\x00" + media.WEBP_LOSSY[26:]),
+    ("WebP canvas over a damaged picture", b"RIFF" + struct.pack("<I", 4 + 18 + 24) + b"WEBPVP8X" + struct.pack("<I", 10) +
+     b"\x00" * 4 + (99).to_bytes(3, "little") + (49).to_bytes(3, "little") + b"VP8 " + struct.pack("<I", 16) + b"j" * 16),
     ("SVG whose root is not svg", '<html xmlns="http://www.w3.org/1999/xhtml"><svg viewBox="0 0 120 40"/></html>'),
 ]
 

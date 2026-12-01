@@ -431,36 +431,55 @@ def _copy(el, count):
 _COMPOUND_RE = re.compile(r"^(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)$")
 _IMPORTANT_RE = re.compile(r"\s*!\s*important\s*$", re.I)
 MAX_STYLE_WORK = 2000000  # selector steps one file may take; a logo needs a tiny fraction of this
+ALWAYS, CONDITIONAL, NEVER = 0, 1, 2  # when a rule applies on a screen
 
 
 def local_name(el):
     return _split(el.tag)[1] if isinstance(el.tag, str) else ""
 
 
-def style_rules(css, _conditional=False):
-    """(selector list, declarations, conditional) for every rule of a style sheet; rules inside @media and @supports
-    are included and marked conditional (they apply only on some screens or in some color schemes)."""
+def _media_applies(query):
+    """ALWAYS for a media query every screen meets (screen, all, none given), NEVER for print only, else CONDITIONAL
+    (a color scheme, a width, a feature)."""
+    kinds = [q.strip().lower() for q in query.split(",")]
+    if all(k in ("", "screen", "all", "only screen", "only all") for k in kinds):
+        return ALWAYS
+    if all(k in ("print", "only print", "speech") for k in kinds):
+        return NEVER
+    return CONDITIONAL
+
+
+def style_rules(css, _when=ALWAYS):
+    """(selector list, body, when) for every rule of a style sheet; rules inside @media and @supports are included,
+    marked CONDITIONAL when they apply only on some screens or in some color schemes, and left out for print only."""
     out = []
     for prelude, body in _css_blocks(css or ""):
         if body is None:
             continue
         if prelude.startswith("@"):
-            if re.match(r"@(media|supports)\b", prelude, re.I):
-                out += style_rules(body, True)
+            m = re.match(r"@(media|supports)\b(.*)$", prelude, re.I | re.S)
+            if m:
+                when = _media_applies(m.group(2)) if m.group(1).lower() == "media" else CONDITIONAL
+                when = max(when, _when)
+                if when != NEVER:
+                    out += style_rules(body, when)
             continue
-        out.append((prelude, body, _conditional))
+        out.append((prelude, body, _when))
     return out
 
 
-def declarations(text):
-    """{property: value} of a style attribute or a rule's body (later wins, !important dropped)."""
+def declarations(text, important=None):
+    """{property: value} of a style attribute or a rule's body (later wins). With important=False only the normal
+    declarations, with important=True only the !important ones (marker dropped), with None all of them."""
     out = {}
     for decl in _split_top(text or "", ";"):
         if ":" in decl:
             prop, value = decl.split(":", 1)
             prop = prop.strip().lower()
-            if prop:
-                out[prop] = _IMPORTANT_RE.sub("", value.strip())
+            value = value.strip()
+            flagged = bool(_IMPORTANT_RE.search(value))
+            if prop and (important is None or important == flagged):
+                out[prop] = _IMPORTANT_RE.sub("", value)
     return out
 
 
@@ -486,19 +505,11 @@ def parse_selector(selector):
     return comps or None
 
 
-def _compound_ok(el, compound):
-    tag, classes, ids = compound
-    if tag != "*" and local_name(el).lower() != tag:
-        return False
-    if classes and not classes <= set((el.attrib.get("class") or "").split()):
-        return False
-    return not ids or ids == {el.attrib.get("id")}
-
-
 class Styles:
-    """What each element of a clean SVG declares, in cascade order: its presentation attributes, then the <style>
-    rules that match it (by specificity, then order), then its style attribute. Selectors are matched for tag, .class,
-    #id, * and the descendant and child combinators; a rule with a more complex selector is listed in `unmatched`."""
+    """What each element of a clean SVG declares, in cascade order: its presentation attributes, the <style> rules that
+    match it (by specificity, then order), its style attribute, then the !important rules and the style attribute's
+    !important part. Selectors are matched for tag, .class, #id, * and the descendant and child combinators; a rule
+    with a more complex selector is listed in `unmatched`. Rules for print only are left out."""
 
     def __init__(self, root):
         self.parents = {child: parent for parent in root.iter() for child in parent}
@@ -507,30 +518,44 @@ class Styles:
             ident = el.get("id")
             if ident and ident not in self.ids:
                 self.ids[ident] = el
-        self.unmatched, self.by_key, self.memo, self.work = [], {}, {}, 0
+        self.unmatched, self.by_key, self.memo, self.classes, self.work = [], {}, {}, {}, 0
         order = 0
         for el in root.iter():
             if local_name(el) != "style":
                 continue
-            for selector_list, body, conditional in style_rules(el.text):
-                decls = declarations(body)
+            for selector_list, body, when in style_rules(el.text):
+                normal, important = declarations(body, False), declarations(body, True)
                 for selector in selector_list.split(","):
                     comps = parse_selector(selector)
                     if comps is None:
-                        self.unmatched.append(decls)
+                        self.unmatched.append(dict(normal, **important))
                         continue
                     tag, classes, ids = comps[-1][0]
                     key = ("#", next(iter(ids))) if ids else (".", next(iter(classes))) if classes else ("", tag)
                     spec = (sum(len(c[0][2]) for c in comps), sum(len(c[0][1]) for c in comps),
                             sum(c[0][0] != "*" for c in comps))
-                    self.by_key.setdefault(key, []).append((spec, order, comps, decls, conditional))
+                    self.by_key.setdefault(key, []).append((spec, order, comps, normal, important, when))
                     order += 1
+
+    def _class_set(self, el):
+        found = self.classes.get(el)
+        if found is None:
+            found = self.classes[el] = frozenset((el.attrib.get("class") or "").split())
+        return found
+
+    def _compound_ok(self, el, compound):
+        tag, classes, ids = compound
+        if tag != "*" and local_name(el).lower() != tag:
+            return False
+        if classes and not classes <= self._class_set(el):
+            return False
+        return not ids or ids == {el.attrib.get("id")}
 
     def _matches(self, el, comps, i):
         self.work += 1
         if self.work > MAX_STYLE_WORK:
             raise SvgError("has style rules too many or too complex to check")
-        if not _compound_ok(el, comps[i][0]):
+        if not self._compound_ok(el, comps[i][0]):
             return False
         if i == 0:
             return True
@@ -545,21 +570,26 @@ class Styles:
 
     def declared(self, el, conditional=True):
         """{property: value} the element declares after the cascade (inherited values are not included); without the
-        rules inside @media and @supports when conditional is False."""
+        rules inside @media and @supports that apply only on some screens when conditional is False."""
         if (el, conditional) in self.memo:
             return self.memo[(el, conditional)]
         out = {k.lower(): v for k, v in el.attrib.items() if not k.startswith("{")}
-        keys = [("", "*"), ("", local_name(el).lower())] + [(".", c) for c in (el.get("class") or "").split()]
+        keys = [("", "*"), ("", local_name(el).lower())] + [(".", c) for c in self._class_set(el)]
         if el.get("id"):
             keys.append(("#", el.get("id")))
         found = []
         for key in keys:
             for rule in self.by_key.get(key, ()):
-                if (conditional or not rule[4]) and self._matches(el, rule[2], len(rule[2]) - 1):
+                if (conditional or rule[5] == ALWAYS) and self._matches(el, rule[2], len(rule[2]) - 1):
                     found.append(rule)
-        for rule in sorted(found, key=lambda r: (r[0], r[1])):
+        found.sort(key=lambda r: (r[0], r[1]))
+        style = el.get("style")
+        for rule in found:
             out.update(rule[3])
-        out.update(declarations(el.get("style")))
+        out.update(declarations(style, False))
+        for rule in found:
+            out.update(rule[4])
+        out.update(declarations(style, True))
         self.memo[(el, conditional)] = out
         return out
 
@@ -657,23 +687,44 @@ def _raster_bytes(value):
     return None
 
 
-class _Drawing:
-    """Finds one painted, visible shape with real geometry, following <use> to what it shows."""
+MAX_DRAW_STEPS = 200000  # elements the drawing check visits, <use> included; a logo needs a tiny fraction of this
 
-    def __init__(self, root):
-        self.styles = Styles(root)
+
+class _Drawing:
+    """Finds one painted, visible shape with real geometry, following <use> to what it shows. Each element is looked
+    at once per inherited state (a memo), so <use> chains that fan out cost no more than the elements they name."""
+
+    def __init__(self, styles, conditional):
+        self.styles, self.conditional = styles, conditional
+        self.memo, self.steps = {}, 0
+        # a rule whose selector is too complex to match here may paint any shape
+        self.maybe_paint = any(_paints(d.get("fill")) or _paints(d.get("stroke")) for d in styles.unmatched)
+
+    def _declared(self, el):
+        return self.styles.declared(el, self.conditional)
 
     def _animated(self, el, decl):
         names = {_keyword(child.get("attributeName")) for child in el if local_name(child) in ANIMATIONS}
-        if decl.get("animation") or decl.get("animation-name"):
+        running = _keyword(decl.get("animation-name") or decl.get("animation"))
+        if running and running.split()[0] not in ("none", "initial", "unset", "inherit"):
             names |= {"display", "opacity", "visibility"}
         return names
 
     def drawn(self, el, inherited=("visible", "black", "none"), via_use=False, seen=frozenset(), depth=0):
+        key = (el, inherited, via_use)
+        if key in self.memo:
+            return self.memo[key]
+        self.steps += 1
+        if self.steps > MAX_DRAW_STEPS:
+            raise SvgError("is too complex to check")
+        result = self.memo[key] = self._drawn(el, inherited, via_use, seen, depth)
+        return result
+
+    def _drawn(self, el, inherited, via_use, seen, depth):
         name = local_name(el)
         if depth > 200 or (name in NOT_DRAWN and not (via_use and name == "symbol")):
             return False
-        decl = self.styles.declared(el)
+        decl = self._declared(el)
         animated = self._animated(el, decl)
         if _keyword(decl.get("display")) == "none" and "display" not in animated:
             return False
@@ -692,7 +743,7 @@ class _Drawing:
             # a line has no inside to fill; a polyline or polygon of two points has none either
             fills = _paints(state[1]) and name != "line" and not (
                 name in ("polyline", "polygon") and len(_NUMBERS_RE.findall(decl.get("points") or "")) < 6)
-            painted = name == "image" or fills or _paints(state[2])
+            painted = name == "image" or fills or _paints(state[2]) or self.maybe_paint
             return state[0] not in _HIDDEN_VISIBILITY and painted and self._geometry(el, name, decl)
         if name == "use":
             ref = (el.get("href") or el.get("{%s}href" % XLINK_NS) or "").strip()[1:]
@@ -703,12 +754,15 @@ class _Drawing:
         return any(self.drawn(child, state, False, seen, depth + 1) for child in el)
 
     def _text_drawn(self, el, state, depth):
-        shows = state[0] not in _HIDDEN_VISIBILITY and (_paints(state[1]) or _paints(state[2]))
+        self.steps += 1
+        if self.steps > MAX_DRAW_STEPS:
+            raise SvgError("is too complex to check")
+        shows = state[0] not in _HIDDEN_VISIBILITY and (_paints(state[1]) or _paints(state[2]) or self.maybe_paint)
         if shows and (el.text or "").strip():
             return True
         for child in el:
             if local_name(child) in ("tspan", "textPath", "a") and depth < 200:
-                decl = self.styles.declared(child)
+                decl = self._declared(child)
                 if _keyword(decl.get("display")) != "none" and not _zero_opacity(decl.get("opacity")):
                     inner = tuple(state[i] if _keyword(decl.get(k)) in ("", "inherit") else _keyword(decl.get(k))
                                   for i, k in enumerate(("visibility", "fill", "stroke")))
@@ -746,9 +800,11 @@ def _draws(root):
     """True when the SVG paints something: a visible shape with real geometry (a path with segments after its moveto,
     a rectangle, circle or ellipse of positive size, a line of some length, a polyline or polygon of two points or
     more, text with characters, an embedded picture), not hidden by display, visibility or zero opacity on itself or
-    an ancestor, with a fill or stroke; followed through <use>."""
+    an ancestor, with a fill or stroke; followed through <use>. It is enough that it draws on screens with or without
+    the rules that apply only to some (a color scheme, a width); rules for print only never count."""
     try:
-        return _Drawing(root).drawn(root)
+        styles = Styles(root)
+        return _Drawing(styles, False).drawn(root) or _Drawing(styles, True).drawn(root)
     except (SvgError, RecursionError):
         return False
 

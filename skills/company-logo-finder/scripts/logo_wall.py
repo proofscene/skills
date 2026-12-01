@@ -225,7 +225,8 @@ def webp_size(data):
     size, picture = None, False
     for kind, body, first in _riff_chunks(data, 12, end):
         if kind in (b"VP8 ", b"VP8L"):
-            size = size or _vp8_size(kind, body)
+            picture_size = _vp8_size(kind, body)  # checked even when a VP8X canvas already gave the size
+            size = size or picture_size
             picture = True
         elif kind == b"VP8X":
             if len(body) < 10 or not first:

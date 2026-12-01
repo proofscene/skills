@@ -374,13 +374,9 @@ def _zip_directory_ok(path):
     with open(path, "rb") as fh:
         fh.seek(max(0, size - (22 + 65535)))
         tail = fh.read()
-        at = len(tail)
-        while True:  # the end record whose comment length reaches exactly to the end of the file
-            at = tail.rfind(b"PK\x05\x06", 0, at)
-            if at < 0:
-                raise MeshError("not a 3MF file (not a ZIP package)")
-            if at + 22 <= len(tail) and at + 22 + struct.unpack("<H", tail[at + 20:at + 22])[0] == len(tail):
-                break
+        at = tail.rfind(b"PK\x05\x06")  # the record Python's zipfile reads too: the last one, bytes after it allowed
+        if at < 0 or at + 22 > len(tail):
+            raise MeshError("not a 3MF file (not a ZIP package)")
         entries, directory = struct.unpack("<H", tail[at + 10:at + 12])[0], struct.unpack("<I", tail[at + 12:at + 16])[0]
         if entries == 0xFFFF or directory == 0xFFFFFFFF:
             loc = tail[at - 20:at] if at >= 20 else b""

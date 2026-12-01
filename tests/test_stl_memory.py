@@ -217,3 +217,12 @@ def test_a_3mf_tag_longer_than_the_cap_is_refused(run, tmp_path):
         z.writestr("3D/3dmodel.model", model)
     r = run("stl_info", "tag.3mf")
     assert r.code == 2 and "longer" in r.err, r.out + r.err
+
+
+def test_a_3mf_with_bytes_after_its_zip_end_reads_as_before(run, tmp_path):
+    """Python's zipfile (which the earlier reader used alone) opens a package with bytes after its end record."""
+    pts, tris = torus(8, 4)
+    path = write_3mf(tmp_path / "tail.3mf", pts, tris)
+    path.write_bytes(path.read_bytes() + b"\0" * 16)
+    r = run("stl_info", "tail.3mf")
+    assert r.code == 0 and r.json["triangles"] == 64, r.err

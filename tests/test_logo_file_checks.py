@@ -3,6 +3,8 @@ included) and an SVG only when it really draws something. Real logo files from c
 import base64
 import os
 import struct
+import subprocess
+import sys
 import zlib
 
 import pytest
@@ -223,6 +225,11 @@ DRAWS_NOTHING = [
     ("transparent fill", "", '<g fill="transparent"><rect width="5" height="5"/></g>'),
     ("use of a hidden shape", "", '<defs><rect id="r" width="5" height="5" display="none"/></defs><use href="#r"/>'),
     ("use cycle", "", '<g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g>'),
+    ("hidden on screens", "", '<style>@media screen{svg{display:none}}</style><rect width="5" height="5"/>'),
+    ("an animation that is none", "", '<style>.a{opacity:0}@media (prefers-reduced-motion:reduce){*{animation:none}}'
+                                      '</style><rect class="a" width="5" height="5"/>'),
+    ("an important none", "", '<style>rect{fill:none !important}</style><rect width="5" height="5" '
+                              'style="fill:#000"/>'),
 ]
 
 DRAWS = [
@@ -251,6 +258,13 @@ DRAWS = [
                                              'fill="none"/>'),
     ("gradient fill", "", '<linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient>'
                           '<rect width="5" height="5" fill="url(#g)"/>'),
+    ("hidden only when printed", "", '<style>@media print{svg{display:none}}</style><path d="M0 0L9 9L0 9z"/>'),
+    ("hidden only in the dark scheme", "", '<style>@media (prefers-color-scheme: dark){svg{display:none}}</style>'
+                                           '<path d="M0 0L9 9L0 9z"/>'),
+    ("painted by a pseudo-class rule", "", '<style>path{fill:none} path:first-child{fill:#123456}</style>'
+                                           '<path d="M0 0L9 9L0 9z"/>'),
+    ("an important paint beats the style attribute", "", '<style>path{fill:#000 !important}</style>'
+                                                         '<path style="fill:none" d="M0 0L9 9L0 9z"/>'),
 ]
 
 
@@ -274,3 +288,39 @@ def test_real_svg_logos_still_pass(name):
         data = fh.read()
     clean, checks = fl.check_file(data, "svg")
     assert clean is not None and checks["ok"], (name, checks)
+
+
+SANITIZE = ("import sys, time; sys.path.insert(0, sys.argv[1]); import svg_sanitize; t = time.time(); "
+            "info = svg_sanitize.sanitize(open(sys.argv[2], 'rb').read())[1]; "
+            "print(info['draws'], round(time.time() - t, 2))")
+
+
+def draws_in_time(tmp_path, svg, seconds=20):
+    """(draws, seconds) of the sanitizer on one file in a fresh process, which is stopped if it runs past the limit."""
+    path = tmp_path / "x.svg"
+    path.write_text(svg, encoding="utf-8")
+    proc = subprocess.run([sys.executable, "-c", SANITIZE, os.path.dirname(fl.__file__), str(path)],
+                          capture_output=True, text=True, timeout=seconds)
+    assert proc.returncode == 0, proc.stderr
+    draws, took = proc.stdout.split()
+    return draws == "True", float(took)
+
+
+def test_use_fan_out_is_checked_in_time(tmp_path):
+    """Groups that each show the previous group ten times: 10**8 paths if every <use> were followed again."""
+    parts = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><defs><g id="a0"><path d="M0 0"/></g>']
+    for i in range(1, 9):
+        parts.append('<g id="a%d">' % i + "".join('<use href="#a%d"/>' % (i - 1) for _ in range(10)) + "</g>")
+    draws, took = draws_in_time(tmp_path, "".join(parts) + '</defs><use href="#a8"/></svg>')
+    assert draws is False and took < 5
+    parts[-1] = parts[-1].replace("</g>", '<rect width="1" height="1"/></g>')
+    draws, took = draws_in_time(tmp_path, "".join(parts) + '</defs><use href="#a8"/></svg>')
+    assert draws is True and took < 5
+
+
+def test_long_class_lists_are_checked_in_time(tmp_path):
+    classes = " ".join("c%d" % i for i in range(8000))
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><style>.x .y{fill:red}</style><g class="%s">'
+           % classes + '<path class="y" d="M0 0"/>' * 8000 + "</g></svg>")
+    draws, took = draws_in_time(tmp_path, svg)
+    assert draws is False and took < 5
