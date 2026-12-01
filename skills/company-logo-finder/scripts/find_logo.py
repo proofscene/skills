@@ -22,8 +22,10 @@ import html
 import html.parser
 import http.client
 import ipaddress
+import itertools
 import json
 import math
+import operator
 import os
 import re
 import socket
@@ -817,7 +819,7 @@ def _unfilter_rows(raw, width, height, bpp, offsets, start=0):
         yield row
 
 
-MAX_COLOR_SCAN_BYTES = 16 * 1024 * 1024  # palette and color-key pictures are read byte by byte up to this size
+DEADLINE_CHECK_ROWS = 32  # rows read between looks at the run's deadline
 
 
 def _png_row_bytes(info):
@@ -847,25 +849,44 @@ def _png_row_bytes(info):
             at += size
 
 
+_SWAR = {}
+
+
 def _unfilter(ftype, line, prev, bpp):
-    """One row with its PNG filter undone (bpp: bytes a pixel, at least 1)."""
+    """One row with its PNG filter undone (bpp: bytes a pixel, at least 1), at bytes level where the filter allows it:
+    None as it is, Up as one big-integer addition of the two rows byte by byte, Sub as running sums of each byte position;
+    Average and Paeth, which depend on the byte just decoded, in one tight loop per byte position."""
     if ftype == 0:
         return line
+    n = len(line)
     if ftype == 2:
-        return bytes((x + y) & 255 for x, y in zip(line, prev))
-    out = bytearray(len(line))
-    for i, x in enumerate(line):
-        a = out[i - bpp] if i >= bpp else 0
+        if n not in _SWAR:
+            _SWAR.clear()
+            _SWAR[n] = (int.from_bytes(b"\x7f" * n, "little"), int.from_bytes(b"\x80" * n, "little"))
+        low, high = _SWAR[n]
+        x, y = int.from_bytes(line, "little"), int.from_bytes(prev, "little")
+        return (((x & low) + (y & low)) ^ ((x ^ y) & high)).to_bytes(n, "little")
+    out = bytearray(n)
+    for o in range(bpp):
         if ftype == 1:
-            pred = a
-        elif ftype == 3:
-            pred = (a + prev[i]) >> 1
+            out[o::bpp] = bytes(map(operator.and_, itertools.accumulate(line[o::bpp]), itertools.repeat(255)))
+            continue
+        res, a, c = bytearray(), 0, 0
+        if ftype == 3:
+            for x, b in zip(line[o::bpp], prev[o::bpp]):
+                a = (x + ((a + b) >> 1)) & 255
+                res.append(a)
         else:
-            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
-            q = a + b - c
-            pa, pb, pc = abs(q - a), abs(q - b), abs(q - c)
-            pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
-        out[i] = (x + pred) & 255
+            for x, b in zip(line[o::bpp], prev[o::bpp]):
+                pa = b - c if b > c else c - b
+                pb = a - c if a > c else c - a
+                pc = a + b - c - c
+                if pc < 0:
+                    pc = -pc
+                a = (x + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+                res.append(a)
+                c = b
+        out[o::bpp] = res
     return bytes(out)
 
 
@@ -898,25 +919,23 @@ def _alpha_used(info):
     return False
 
 
-def _key_used(info):
+def _key_used(info, deadline=None):
     """True when some pixel shows the see-through color the tRNS chunk names: a palette entry below full opacity, or
     the gray or RGB color key. Every row is unfiltered and every palette index checked against the palette (an index
-    past its end is damage). ValueError when the picture is damaged or too large to read this way."""
+    past its end is damage). ValueError when the picture is damaged, or when the run's deadline passes first."""
     color, depth, trns = info["color_type"], info["bit_depth"], info["trns"]
-    if sum(p[5] * p[6] for p in info["passes"]) > MAX_COLOR_SCAN_BYTES:
-        raise ValueError("the PNG is too large to read its colors (over %d MB)" % (MAX_COLOR_SCAN_BYTES >> 20))
     unit = max(1, _PNG_CHANNELS[color] * depth // 8)
     if color == 3:
         entries = len(info["plte"]) // 3
         see = {i for i, a in enumerate(trns) if a < 255}
         values = range(1 << depth)
         bad, hit = [i >= entries for i in values], [i in see for i in values]
-    elif color == 0:
+    elif color == 0 and depth <= 8:
         key = int.from_bytes(trns, "big")
-        values = range(1 << min(depth, 8))
+        values = range(1 << depth)
         bad, hit = [False for _ in values], [i == key for i in values]
-    else:
-        key = bytes(trns[1::2]) if depth == 8 else bytes(trns)
+    else:  # the key's bytes as a pixel holds them: 16-bit gray, or RGB (8 bits: the low byte of each sample)
+        key = bytes(trns[:2]) if color == 0 else bytes(trns[1::2]) if depth == 8 else bytes(trns)
     per = 8 // depth if depth < 8 else 1
     if color in (0, 3) and depth <= 8:
         # a table for each byte value: any pixel in it past the palette, any pixel in it see-through
@@ -924,7 +943,9 @@ def _key_used(info):
         byte_bad = bytes(any(bad[(b >> (8 - bits * (k + 1))) & mask] for k in range(per)) for b in range(256))
         byte_hit = bytes(any(hit[(b >> (8 - bits * (k + 1))) & mask] for k in range(per)) for b in range(256))
     used, current, prev = False, None, b""
-    for p, ftype, line in _png_row_bytes(info):
+    for n, (p, ftype, line) in enumerate(_png_row_bytes(info)):
+        if deadline is not None and n % DEADLINE_CHECK_ROWS == 0 and time.monotonic() > deadline:
+            raise ValueError("the time limit (--time-limit) was reached while reading the PNG's colors")
         if p is not current:
             current, prev = p, bytes(len(line))
         row = _unfilter(ftype, line, prev, unit)
@@ -954,7 +975,7 @@ def _tail(row, whole, count, depth, table):
     return any(table[(b >> (8 - depth * (k + 1))) & mask] for k in range(count))
 
 
-def png_transparency(info):
+def png_transparency(info, deadline=None):
     """(True, None) when the PNG really shows a transparent background, else (False, the reason): an alpha channel
     with some pixel below full opacity, or a tRNS color that some pixel uses."""
     color = info["color_type"]
@@ -965,7 +986,7 @@ def png_transparency(info):
     if info["trns"] is not None:
         if color == 3 and info["trns"].count(255) == len(info["trns"]):
             return False, "the PNG's palette transparency is fully opaque"
-        if _key_used(info):
+        if _key_used(info, deadline):
             return True, None
         return False, "the PNG has a transparent color that no pixel uses (no transparent background)"
     return False, "the PNG has no transparency (no alpha channel and no tRNS chunk)"
@@ -1307,7 +1328,7 @@ def _overlap(a, b):
     return w * h if w > 0 and h > 0 else 0.0
 
 
-def check_file(data, ext):
+def check_file(data, ext, deadline=None):
     """Return (bytes to save, checks) for a usable logo file, or (None, checks with the reason)."""
     if ext == "svg":
         clean, info = clean_svg(data)
@@ -1324,7 +1345,7 @@ def check_file(data, ext):
     if ext == "png":
         try:
             info = png_info(data)
-            transparent, reason = png_transparency(info)
+            transparent, reason = png_transparency(info, deadline)
         except ValueError as e:
             return None, {"ok": False, "reason": str(e)}
         if max(info["width"], info["height"]) < MIN_PNG_SIDE:
@@ -1491,7 +1512,7 @@ def collect(cands, args, budget):
                 skipped.append(dict(note, reason="no file"))
                 continue
             ext = sniff_ext(data, mime, kind)
-            clean, checks = check_file(data, ext)
+            clean, checks = check_file(data, ext, budget.deadline)
             # the file as served and as it would be written: one that holds the key is never written
             if clean is not None and (carries_key(data, ext) or (clean is not data and carries_key(clean, ext))):
                 clean, checks = None, {"ok": False, "reason": KEY_IN_FILE}

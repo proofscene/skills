@@ -5,6 +5,7 @@ import os
 import struct
 import subprocess
 import sys
+import time
 import zlib
 
 import pytest
@@ -571,3 +572,76 @@ def test_a_color_key_counts_only_when_a_pixel_has_that_color():
     row = b"\x00" + b"\x01\x02\x03" * w
     rgb = png(ihdr(w, 1, color=2), chunk(b"tRNS", b"\x00\x01\x00\x02\x00\x03"), chunk(b"IDAT", zlib.compress(row)))
     assert fl.check_file(rgb, "png")[0] is not None
+
+
+# ---------------------------------------------------------------- round 5: color keys at any depth, large pictures in time
+
+PNGS = os.path.join(FIXTURES, "png")  # made by ImageMagick 7.1 (libpng, adaptive filters): see the test below
+
+
+@pytest.mark.parametrize("name", ["gray16-trns-2400.png", "rgb-trns-2400.png", "palette-4000.png"])
+def test_large_color_key_and_palette_pngs_are_read_not_refused(name):
+    """ImageMagick: a circle on white, white made transparent: 2400 x 2400 16-bit gray with a tRNS key, 2400 x 2400 RGB
+    with a tRNS key (17 MB of rows), 4000 x 4000 palette with tRNS."""
+    with open(os.path.join(PNGS, name), "rb") as fh:
+        data = fh.read()
+    clean, checks = fl.check_file(data, "png")
+    assert clean == data and checks["ok"] and checks["png_alpha"], (name, checks)
+
+
+def test_a_16_bit_gray_key_counts_only_when_a_pixel_has_it():
+    w = 64
+    row = b"\x00" + b"\x12\x34" * w
+    unused = png(ihdr(w, 2, depth=16, color=0), chunk(b"tRNS", b"\x12\x35"), chunk(b"IDAT", zlib.compress(row * 2)))
+    clean, checks = fl.check_file(unused, "png")
+    assert clean is None and "no pixel" in checks["reason"], checks
+    used = png(ihdr(w, 2, depth=16, color=0), chunk(b"tRNS", b"\x12\x34"), chunk(b"IDAT", zlib.compress(row * 2)))
+    assert fl.check_file(used, "png")[0] is not None
+    # the key's two bytes across two pixels (34 12) do not count
+    row = b"\x00" + b"\x00\x12\x34\x00" * (w // 2)
+    across = png(ihdr(w, 1, depth=16, color=0), chunk(b"tRNS", b"\x12\x34"), chunk(b"IDAT", zlib.compress(row)))
+    assert fl.check_file(across, "png")[0] is None
+
+
+def paeth_palette(width, height):
+    """A palette PNG with tRNS whose every row is Paeth-filtered (by png_filter): the slowest rows to read."""
+    rnd_rows = [bytes(((x * 7 + y * 3) // 5) % 4 for x in range(width)) for y in range(height)]
+    data = png_filter(rnd_rows, 1, [4] * height)
+    return png(ihdr(width, height, color=3), chunk(b"PLTE", b"\x00\x00\x00\x10\x20\x30\xff\xff\xff\x80\x80\x80"),
+               chunk(b"tRNS", b"\x00"), chunk(b"IDAT", zlib.compress(data)))
+
+
+def test_the_color_reading_stops_at_the_run_deadline():
+    data = paeth_palette(300, 200)
+    assert fl.check_file(data, "png")[0] is not None
+    clean, checks = fl.check_file(data, "png", deadline=time.monotonic() - 1)
+    assert clean is None and "time limit" in checks["reason"], checks
+
+
+def test_every_unfilter_matches_the_reference_on_random_rows():
+    import random
+    rnd = random.Random(5)
+    for bpp in (1, 2, 3, 4, 6, 8):
+        for ftype in range(5):
+            n = bpp * rnd.randint(1, 40)
+            prev, row = bytes(rnd.randrange(256) for _ in range(n)), bytes(rnd.randrange(256) for _ in range(n))
+            encoded = png_filter([prev, row], bpp, [0, ftype])
+            assert fl._unfilter(ftype, encoded[n + 2:], prev, bpp) == row, (bpp, ftype)
+
+
+def test_the_finder_passes_its_deadline_to_the_file_check(monkeypatch):
+    seen = []
+
+    def check(data, ext, deadline=None):
+        seen.append(deadline)
+        return None, {"ok": False, "reason": "seen"}
+
+    monkeypatch.setattr(fl, "check_file", check)
+
+    class Args:
+        max, timeout = 3, 5
+
+    budget = fl.Budget(30)
+    cand = {"id": "x", "kind": "png", "data_url": "data:image/png;base64," + base64.b64encode(png_bytes(64, 64)).decode()}
+    fl.collect([cand], Args, budget)
+    assert seen == [budget.deadline]
