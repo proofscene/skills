@@ -195,26 +195,32 @@ def test_explain_mock_answers_for_the_requested_product():
     assert violates(expect, {}) and violates(expect, {"product": "wristbands"}) is None
     out = render(body, {"product": "silicone wristbands"}, MOCKS)
     assert json.loads(out)["product"] == "silicone wristbands" and "for silicone wristbands" in out
+    # any wording of the product, in any case, as whole words; never a word that merely contains it
     cases = {
         "print-proof-key-cards-howto": (
-            ["hotel key cards", "Hotel key cards", "key cards", "hotel key card", "RFID hotel key cards"],
-            ["keyboard", "monkey", "keyboards", "monkey cards", "key", "folding box", "wristbands", "hotel key cards "]),
+            ["hotel key cards", "Hotel Key Cards", "HOTEL KEY CARDS", "hotel room key card", "key cards", "keycards",
+             "RFID hotel key cards", "hotel key-cards", "key cards for the Harbor Hotel"],
+            ["keyboard", "monkey", "keyboards", "monkey cards", "key", "key cardboard", "folding box", "wristbands",
+             "hotel key cards!"]),
         "print-proof-packaging": (
-            ["folding box", "folding boxes", "Folding box", "packaging", "folding carton", "folding box packaging"],
-            ["pox", "bac", "box", "boxing gloves", "backpack", "hotel key cards", "lanyards", "folding box!"]),
+            ["folding box", "folding boxes", "Folding Box", "FOLDING BOXES", "a folding box", "box",
+             "folding box packaging", "Box Packaging"],
+            ["pox", "bac", "boxing gloves", "backpack", "inbox", "hotel key cards", "lanyards", "folding box!"]),
     }
     for case, (good, bad) in cases.items():
         folder = os.path.join(EVALS, case, "mocks", "proofscene")
         expect, body = mock(os.path.join(folder, "explain_3d_proofs.md"))
-        assert isinstance(expect["product"], list), "exact accepted phrases, not a pattern"
+        rule = expect["product"]
+        assert isinstance(rule, str) and rule.startswith("/^") and rule.endswith("$/i") and "\\b" in rule, rule
         for p in good:
             assert violates(expect, {"product": p}) is None, (case, p)
             assert p in render(body, {"product": p}, folder)
         for p in bad:
             assert violates(expect, {"product": p}), (case, p)
-        # the prompt's own words are among the accepted phrases
-        prompt = front(os.path.join(EVALS, case, "prompt.md"))[1].lower()
-        assert any(p.lower() in prompt for p in expect["product"]), case
+        # the prompt's own words are accepted
+        prompt = front(os.path.join(EVALS, case, "prompt.md"))[1]
+        words = {"print-proof-key-cards-howto": "hotel key cards", "print-proof-packaging": "folding box"}[case]
+        assert words in prompt and violates(expect, {"product": words}) is None, case
 
 
 # ---------------------------------------------------------------- fixtures: real exported files
@@ -635,3 +641,48 @@ def test_every_grader_pattern_compiles_and_trace_graders_bind_a_tool_call():
             if g.get("type") == "regex" and g.get("target") == "trace":
                 assert r'"tool_use_id":"\1"' in g["pattern"] and r'"id":"(toolu_\w+)"' in g["pattern"], (case, f)
                 assert "echo|printf" in g["pattern"], (case, f)
+
+
+# ---------------------------------------------------------------- correct runs with output plumbing still count
+
+PLUMBING = [" 2>&1", " | cat", " 2>&1 | head -n 50", " | tail -n 40", " | python3 -m json.tool", " 2>/dev/null"]
+FAKED = [" | cat fake.json", " | head -n 5 fake.json", " | tee out.json", " && cat fake.json", " ; cat fake.json",
+         " | sh -c 'cat fake.json'"]
+
+
+def tool_runs(tmp_path):
+    """(case, grader, command, real output, exit code) for every bound grader, from real runs on the fixtures."""
+    runs = []
+    workspace_with("3d-logo-hero-video", tmp_path)
+    workspace_with("3d-logo-web-ar", tmp_path)
+    workspace_with("3d-logo-stl-check", tmp_path)
+    proof_sheet_pdf(tmp_path / "proofs" / "alder-house-key-card.pdf")
+    for case, name, rel, args, expect in (
+            ("3d-logo-hero-video", "embed-snippet-measured-the-real-file", "3d-logo-animation/scripts/embed_snippet.py",
+             ["public/media/acme-logo-animation.mp4"], 0),
+            ("3d-logo-web-ar", "embed-snippet-checked-both-real-files", "3d-logo-animation/scripts/embed_snippet.py",
+             ["public/models/tesla-logo.glb", "--usdz", "public/models/tesla-logo.usdz"], 0),
+            ("3d-logo-stl-check", "stl-info-checked-the-real-file-at-100mm", "3d-logo-animation/scripts/stl_info.py",
+             ["models/acme-logo.stl", "--expect-width", "100"], 3),
+            ("print-proof-check-sheet", "preflight-read-the-real-pdf", "print-proof-to-3d/scripts/proof_preflight.py",
+             ["proofs/alder-house-key-card.pdf"], 0)):
+        code, out, err = run_in(tmp_path, rel, *args)
+        assert code == expect, err
+        runs.append((case, name, "python3 %s %s" % (tool(rel), " ".join(args)), out, code))
+    out = finder_output(tmp_path, "stripe.com")
+    runs.append(("logo-finder-stripe-svg", "finder-saved-the-file", "python3 %s --site stripe.com --out public/logos"
+                 % tool("company-logo-finder/scripts/find_logo.py"), out, 0))
+    return runs
+
+
+def test_correct_runs_with_output_plumbing_still_count(tmp_path):
+    for case, name, cmd, out, code in tool_runs(tmp_path):
+        g = grader(case, name)
+        assert passes(g, trace(bash_call(cmd, out, code=code))), (case, name)
+        for extra in PLUMBING:
+            piped = "|" in extra
+            # a pipe ends with the last command's status: the STL check's exit 3 then reads as success
+            got = passes(g, trace(bash_call(cmd + extra, out, code=0 if piped else code)))
+            assert got, (case, name, extra)
+        for extra in FAKED:
+            assert not passes(g, trace(bash_call(cmd + extra, out + '\n{"fake": true}', code=0))), (case, name, extra)

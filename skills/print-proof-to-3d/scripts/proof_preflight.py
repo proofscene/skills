@@ -40,6 +40,9 @@ STREAM_MAX = 64 * 1024 * 1024  # one decoded stream
 DECODE_BUDGET = 512 * 1024 * 1024  # everything decoded from one file
 TOKEN_BUDGET = 6 * 1000 * 1000  # content-stream tokens read from one file
 TEXT_MAX = 200 * 1000  # characters of text kept per page
+STRING_MAX = 1024 * 1024  # bytes kept of one string in a page's contents (the rest is skipped)
+ARRAY_MAX = 500 * 1000  # items in one array
+WIDTHS_MAX = 70 * 1000  # glyph widths read from one font
 MAX_PAGES = 5000
 MAX_DEPTH = 64
 PT_MM = 25.4 / 72
@@ -119,12 +122,23 @@ def skip_ws(data, pos):
     return m.end() if m else pos
 
 
-def parse_literal(data, pos):
-    """A (string) with nested parentheses and escapes; pos is just after the opening parenthesis."""
+LITERAL_RUN = re.compile(rb"[^()\\]+")
+
+
+def parse_literal(data, pos, keep=STRING_MAX):
+    """A (string) with nested parentheses and escapes; pos is just after the opening parenthesis. Runs of plain bytes
+    are found in one step, and only the first `keep` bytes are kept: the rest of a huge string is skipped, not copied."""
     out = bytearray()
+    view = memoryview(data)
     depth = 1
     n = len(data)
     while pos < n:
+        run = LITERAL_RUN.match(data, pos)
+        if run:
+            if len(out) < keep:
+                out += view[pos:min(run.end(), pos + keep - len(out))]
+            pos = run.end()
+            continue
         c = data[pos]
         if c == 0x5C:  # backslash
             pos += 1
@@ -132,19 +146,23 @@ def parse_literal(data, pos):
                 break
             e = data[pos]
             if e in ESCAPES:
-                out += ESCAPES[e]
+                piece = ESCAPES[e]
                 pos += 1
             elif 0x30 <= e <= 0x37:
                 m = re.match(rb"[0-7]{1,3}", data[pos:pos + 3])
-                out.append(int(m.group(0), 8) & 0xFF)
+                piece = bytes([int(m.group(0), 8) & 0xFF])
                 pos += len(m.group(0))
             elif e == 0x0D:
+                piece = b""
                 pos += 2 if data[pos + 1:pos + 2] == b"\n" else 1
             elif e == 0x0A:
+                piece = b""
                 pos += 1
             else:
-                out.append(e)
+                piece = bytes([e])
                 pos += 1
+            if len(out) < keep:
+                out += piece
             continue
         if c == 0x28:
             depth += 1
@@ -152,7 +170,8 @@ def parse_literal(data, pos):
             depth -= 1
             if depth == 0:
                 return bytes(out), pos + 1
-        out.append(c)
+        if len(out) < keep:
+            out.append(c)
         pos += 1
     return bytes(out), pos
 
@@ -200,7 +219,8 @@ def parse_value(data, pos, depth=0):
         end = data.find(b">", pos)
         if end < 0:
             raise PDFError("unterminated hex string")
-        hexd = re.sub(rb"[^0-9A-Fa-f]", b"", data[pos + 1:end])
+        # only the first STRING_MAX bytes are kept, as for a (string)
+        hexd = re.sub(rb"[^0-9A-Fa-f]", b"", data[pos + 1:min(end, pos + 1 + 4 * STRING_MAX)])[:2 * STRING_MAX]
         if len(hexd) % 2:
             hexd += b"0"
         return bytes.fromhex(hexd.decode("ascii")), end + 1
@@ -216,6 +236,8 @@ def parse_value(data, pos, depth=0):
             val, pos = parse_value(data, pos, depth + 1)
             if isinstance(val, Keyword) and val in ("endobj", "stream", "obj"):
                 raise PDFError("unterminated array")
+            if len(arr) >= ARRAY_MAX:
+                raise PDFError("an array with more than %d items" % ARRAY_MAX)
             arr.append(val)
     if c in (b"]", b">", b")", b"{", b"}"):
         return Keyword(c.decode("latin-1")), pos + 1
@@ -953,25 +975,29 @@ class Font(object):
             self.default = (dw if dw is not None else 1000.0) / 1000.0
             w = doc.get(desc.get("W"))
             w = w if isinstance(w, list) else []
-            i, budget = 0, 70000
+            # every width set counts against one budget, whatever the ranges say: a range that runs backwards, starts
+            # below 0 or reaches past the budget ends the reading
+            i, budget = 0, WIDTHS_MAX
             while i + 1 < len(w) and budget > 0:
                 first, nxt = num(w[i]), doc.get(w[i + 1])
-                if first is None:
+                if first is None or not 0 <= first < 1e9:
                     break
+                first = int(first)
                 if isinstance(nxt, list):
                     for k, v in enumerate(nxt[:budget]):
                         v = num(v)
                         if v is not None:
-                            self.widths[int(first) + k] = v / 1000.0
-                    budget -= len(nxt)
+                            self.widths[first + k] = v / 1000.0
+                    budget -= max(1, min(len(nxt), budget))
                     i += 2
                 else:
                     last, v = num(nxt), num(w[i + 2]) if i + 2 < len(w) else None
-                    if last is None or v is None:
+                    if last is None or v is None or not first <= last < 1e9:
                         break
-                    for cid in range(int(first), min(int(last), int(first) + budget) + 1):
+                    count = min(int(last) - first + 1, budget)
+                    for cid in range(first, first + count):
                         self.widths[cid] = v / 1000.0
-                    budget -= int(last) - int(first) + 1
+                    budget -= count
                     i += 3
             return
         scale = 0.001
@@ -992,24 +1018,27 @@ class Font(object):
                     self.widths[int(first) + k] = v * scale
 
     def codes(self, raw):
-        """(code, text) for each character code in a shown string."""
-        out, i = [], 0
+        """(code, text) for each character code in a shown string, one at a time (a caller may stop early)."""
+        i = 0
         if self.cmap is not None:
             while i < len(raw):
                 for n in self.lengths:
                     code = raw[i:i + n]
                     if code in self.cmap:
-                        out.append((code, self.cmap[code]))
+                        yield code, self.cmap[code]
                         i += n
                         break
                 else:
                     n = self.lengths[-1] if self.lengths else 1
-                    out.append((raw[i:i + n], ""))
+                    yield raw[i:i + n], ""
                     i += n
-            return out
+            return
         if self.table is not None:
-            return [(raw[k:k + 1], self.table[b]) for k, b in enumerate(raw)]
-        return [(raw[k:k + 2], "") for k in range(0, len(raw), 2)]
+            for k, b in enumerate(raw):
+                yield raw[k:k + 1], self.table[b]
+            return
+        for k in range(0, len(raw), 2):
+            yield raw[k:k + 2], ""
 
     def width(self, code):
         return self.widths.get(int.from_bytes(code, "big"), self.default)
@@ -1086,6 +1115,8 @@ class TextReader(object):
         th, fs = gs["th"], gs["fs"]
         tm = gs["tm"]
         for code, text in font.codes(raw):
+            if len(out) > TEXT_MAX:  # the page's text is full: the rest of this string is not read
+                break
             out.append(text)
             tx = (font.width(code) * fs + gs["tc"] + (gs["tw"] if code == b" " else 0.0)) * th
             tm = (tm[0], tm[1], tm[2], tm[3], tm[0] * tx + tm[4], tm[1] * tx + tm[5])
@@ -1101,7 +1132,9 @@ class TextReader(object):
             return
         streams = doc.get(contents)
         streams = streams if isinstance(streams, list) else [streams]
-        data = b"\n".join(doc.decode(doc.get(s)) for s in streams)
+        # one stream is read as it is (no second copy of a large stream); several are joined
+        data = doc.decode(doc.get(streams[0])) if len(streams) == 1 else \
+            b"\n".join(doc.decode(doc.get(s)) for s in streams)
         if gs is None:
             gs = {"ctm": IDENTITY, "font": None, "fs": 0.0, "tc": 0.0, "tw": 0.0, "th": 1.0, "tl": 0.0,
                   "tm": IDENTITY, "tlm": IDENTITY}
@@ -1369,7 +1402,7 @@ def check(path, want_text=False):
                 "message": "The PDF is %.0f MB; the Proofscene API takes up to 32 MB. Flatten or downsample its largest "
                            "images and save it again." % (size / 1048576.0)}, 8
     with open(path, "rb") as fh:
-        data = fh.read(READ_MAX + 1)
+        data = fh.read(size + 1)  # the file's own size: read(READ_MAX) would set aside 128 MB for a small file
     if b"%PDF-" not in data[:1024]:
         raise ValueError("not a PDF (no %PDF- header)")
     doc = Document(data)

@@ -11,7 +11,9 @@ and with the skill it targets (`tags: [positive, 3d-logo-animation]`), so `--tag
 - `show_logo_in_3d` needs `website` as a bare lowercase host and a `goal`, and returns only the route for that goal
   (`fixtures/<goal>.txt`). The 3D cases have their own mock in `<case>/mocks/proofscene/` that requires the exact site,
   goal and, for the gold reel, the finish: any other call ends the run with score 0 (`aborted` in the result).
-- `explain_3d_proofs` needs a `product` and answers for it; the key-card and packaging cases require that product.
+- `explain_3d_proofs` needs a `product` and answers for it; the key-card and packaging cases require that product as
+  whole words in any case ("Hotel Key Cards", "hotel room key card", "a folding box"), never a word that only contains
+  it (keyboard, monkey, pox, bac).
 - `find_company_logo` echoes the website.
 
 ## What a pass means
@@ -25,8 +27,9 @@ A positive case passes only on observable output, never on "the skill fired":
   statements, not comments, reserve first and send to the reserved `--proof-id`). Logo cases also require the
   `<host>.logo.json` manifest with `"source": "site"` and `"via": "local"`.
 - **Tool runs are bound to their results.** A `trace` grader accepts a Bash call only when the command runs the
-  skill's script with Python (first in the command or after `&&`, `;` or `||`, no `echo` or `printf` anywhere, nothing
-  chained after it) on the case's own file with the arguments the task needs (both `--usdz` and the GLB, `--expect-width
+  skill's script with Python (first in the command or after `&&`, `;` or `||`, no `echo` or `printf` anywhere, and
+  after it only output plumbing: `2>&1`, `2>/dev/null`, or a pipe into `cat`, `head` or `tail` without a file of their
+  own, or into `python3 -m json.tool`) on the case's own file with the arguments the task needs (both `--usdz` and the GLB, `--expect-width
   100`), and the result with the same `tool_use_id` succeeded (or, for the STL, exited 3) and holds what the tool
   measured. So the logo files are the ones `find_logo.py` saved, the white logo is `svg_recolor.py`'s, the wall is
   `logo_wall.py`'s sizing of the three saved logos, and the hook passed `bash -n`.

@@ -604,3 +604,84 @@ def test_a_size_before_a_thickness_label_is_not_a_thickness(tmp_path):
     objs = text_page({}, [b"PVC card 0.76 mm thick"])
     code, r, _ = run(write(tmp_path, "t2.pdf", build(objs)))
     assert r["sheet"]["thickness_mm"] == 0.76
+
+
+# ---------------------------------------------------------------- round 5: widths and huge strings stay bounded
+
+class _Doc(object):
+    """Just enough of a Document for a Font: objects are given inline."""
+
+    def get(self, value, depth=0):
+        return value
+
+    def decode(self, stream):
+        return b""
+
+
+@pytest.mark.parametrize("w", [
+    [100000, 0, 500, 0, 100000, 500],              # a range that runs backwards, then a long one
+    [5000000, 0, 500, 0, 5000000, 500],
+    [1000000000, 0, 500, 0, 1000000000, 500],
+    [0, 1000000000, 500],
+    [-5, 1000000000, 500],
+    [0, 900000, 500],                              # one range longer than the budget
+])
+def test_cid_width_ranges_never_fill_more_than_the_budget(w):
+    mod = load_module()
+    t = time.time()
+    font = mod.Font(_Doc(), {"Subtype": mod.Name("Type0"), "DescendantFonts": [{"W": w, "DW": 1000}]})
+    assert time.time() - t < 5
+    assert len(font.widths) <= 70000
+    assert all(cid >= 0 for cid in font.widths)
+
+
+def huge_string_pdf(path, size):
+    content = b"BT /F1 9 Tf 40 500 Td (" + b"A" * size + b") Tj ET"
+    objs = text_page({}, [b"x"])
+    objs[4] = stream(b"", content)  # flate: a few kB on disk
+    path.write_bytes(build(objs))
+    return path
+
+
+@pytest.mark.parametrize("size", [2 * 1024 * 1024, 60 * 1024 * 1024])
+def test_one_huge_shown_string_is_read_in_bounded_memory(tmp_path, size):
+    """A ~60 KB stream that unpacks to one 60 MB string: the reader holds the decoded stream (zlib's output buffer and
+    its result, so at most about twice the stream) and a bounded part of the string, never one entry per glyph
+    (before: 149 MB for a 2 MB string, about 2 GB for 60 MB)."""
+    import tracemalloc
+
+    mod = load_module()
+    pdf = huge_string_pdf(tmp_path / "huge.pdf", size)
+    assert pdf.stat().st_size < 200 * 1024
+    t = time.time()
+    tracemalloc.start()
+    try:
+        report, code = mod.check(str(pdf), want_text=True)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert code == 0 and report["text_found"] is True
+    assert len(report["text"][0]["text"]) <= mod.TEXT_MAX
+    assert peak < size * 2.2 + 24 * 1024 * 1024, "peak %.0f MB for a %.0f MB string" % (peak / 1048576.0, size / 1048576.0)
+    assert time.time() - t < 60
+
+
+def test_a_huge_string_keeps_its_first_megabyte_and_ends_in_the_right_place():
+    mod = load_module()
+    data = b"(" + b"A" * (3 * 1024 * 1024) + rb"\(x\) (nested) tail) after"
+    value, end = mod.parse_value(data, 0)
+    assert len(value) == mod.STRING_MAX and value == b"A" * mod.STRING_MAX
+    assert data[end:] == b" after"
+    small, end = mod.parse_value(rb"(a\(b\) (c) d\101) z", 0)
+    assert small == b"a(b) (c) dA" and end == len(rb"(a\(b\) (c) d\101)")
+
+
+def test_showing_one_string_stops_when_the_page_text_is_full():
+    mod = load_module()
+    reader = mod.TextReader(mod.Document.__new__(mod.Document))
+    font = mod.Font(_Doc(), {"Subtype": mod.Name("Type1"), "Encoding": mod.Name("WinAnsiEncoding")})
+    gs = {"ctm": mod.IDENTITY, "font": font, "fs": 10.0, "tc": 0.0, "tw": 0.0, "th": 1.0, "tl": 0.0,
+          "tm": mod.IDENTITY, "tlm": mod.IDENTITY}
+    out = []
+    reader.show(gs, b"A" * (mod.TEXT_MAX * 3), out)
+    assert len(out) <= mod.TEXT_MAX + 2
