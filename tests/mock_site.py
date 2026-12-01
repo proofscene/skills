@@ -150,6 +150,138 @@ LAZY = (b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
     b'<img class="cust-logo" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/files/cust%d.svg">' % i
     for i in range(1, 6)) + b"</section></body></html>")
 
+# the second code review of the no-key route and the live checks of apple.com, ge.com and slack.com (2026-11-30):
+# one page per finding
+_SOLO = b'<svg class="site-logo" viewBox="0 0 120 40"><path d="M0 0h120v40H0z" fill="#e4572e"/></svg>'
+OFFSITE_HOME = (b"""<!doctype html><html><head><title>Acme UK</title>
+<link rel="icon" type="image/svg+xml" href="/files/icon.svg"></head><body>
+<header><a href="https://www.acme.com/uk/" aria-label="Acme home">""" + _SOLO + b"""</a></header>
+<main><a href="https://partner.example/"><img class="logo" alt="" src="/files/cust1.svg"></a></main></body></html>""")
+SHORT_PUNCT = b"""<!doctype html><html><head><title>AT&amp;T Official Site</title>
+<meta property="og:site_name" content="AT&amp;T"></head><body>
+<div class="intro"><img alt="AT&amp;T logo" src="/files/logo-mark.svg"></div></body></html>"""
+TAGLINE = b"""<!doctype html><html><head><title>Acme Rockets | Time tracking</title></head><body>
+<header><a href="/" aria-label="Acme Rockets home">""" + _SOLO + b"""</a></header>
+<div class="award"><img class="award-logo" alt="Time Doctor logo" src="/files/cust1.svg"></div></body></html>"""
+TAGLINE_FT = TAGLINE.replace(b"Time tracking", b"Financial infrastructure for the internet").replace(
+    b"Time Doctor logo", b"Financial Times logo")
+# a one-word tagline is not a name either ("Doctor Who logo" on a page titled "Acme Rockets | Doctor")
+TAGLINE_WORD = TAGLINE.replace(b"Time tracking", b"Doctor").replace(b"Time Doctor logo", b"Doctor Who logo")
+# a name of several words is named whole: "Financial Analytics logo" is not "Financial Times" (ft.com)
+SITE_NAME = (b"""<!doctype html><html><head><title>FT</title><meta property="og:site_name" content="Financial Times">
+</head><body><header><a href="/" aria-label="Financial Times home">""" + _SOLO + b"""</a></header>
+<div class="award"><img class="award-logo" alt="Financial Analytics logo" src="/files/cust1.svg"></div></body></html>""")
+SPLIT = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/"><svg class="logo-mark" viewBox="0 0 10 10"><path d="M0 0h10v10H0z" fill="#e4572e"/></svg>
+<svg viewBox="0 0 50 10"><path d="M0 0h50v10H0z" fill="#111111"/></svg></a>
+<button class="menu-toggle" aria-label="Open menu"><svg viewBox="0 0 24 24" class="icon"><path d="M0 0h24v2H0z"/></svg>
+</button></header></body></html>"""
+CLASS_NAME = b"""<!doctype html><html><head><title>Rockets for everyone</title></head><body>
+<header><svg class="acme-rockets" viewBox="0 0 120 40"><path d="M0 0h120v40H0z" fill="#e4572e"/></svg>
+<svg class="acme-rockets-search" viewBox="0 0 24 24"><path d="M0 0h24v2H0z"/></svg></header></body></html>"""
+OWN_LABELS = ("Footer logo", "Sticky logo", "Logo Startseite", "Logo retina", "Logo transparent", "Logo entreprise")
+OWN_LABEL_PAGES = {"/own-label-%d" % i: b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<div class="wrap"><img alt="%s" src="/files/logo-mark.svg"></div></body></html>""" % label.encode()
+                   for i, label in enumerate(OWN_LABELS, 1)}
+MENU_LOGO = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<div class="elementor-element mobile-menu-logo"><img src="/files/acme-mark.svg" alt=""></div>
+<ul class="menu"><li class="menu-logo"><img src="/files/logo-mark.svg" alt=""></li></ul></body></html>"""
+OWN_VARIANTS = (b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/" aria-label="Acme Rockets home">""" + _SOLO + b"""</a></header>
+<div class="mobile-drawer"><svg class="mobile-logo" viewBox="0 0 120 40"><path d="M0 0h120v39H0z" fill="#111111"/></svg></div>
+<div class="sticky-bar"><img class="logo" src="/files/logo.3f2a1b.svg"></div>
+<footer><svg class="footer-logo" viewBox="0 0 120 40"><path d="M0 0h120v38H0z" fill="#ffffff"/></svg></footer>
+</body></html>""")
+CARDS_HOME = b"""<!doctype html><html><head><title>Cards</title></head><body>
+<div class="top"><a href="/" title="Acme Cards home"><svg viewBox="0 0 120 40"><path d="M0 0h120v40H0z" fill="#e4572e"/>
+</svg></a></div></body></html>"""
+LAZY_SRC = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/"><img src="/assets/placeholder.gif" data-srcset="/files/acme-logo.svg 1x" alt="Acme Rockets"></a>
+<picture><source srcset="/files/wordmark.svg" type="image/svg+xml"><img src="/files/wordmark.png" alt="Acme Rockets logo">
+</picture></header></body></html>"""
+PROMO = b"""<!doctype html><html><head><title>Apple</title></head><body>
+<nav class="globalnav"><a href="/" aria-label="Apple" class="globalnav-link globalnav-link-apple"><span aria-hidden="true">
+<svg viewBox="0 0 14 44"><path d="M1 14h12v16H1z" fill="#111111"/></svg></span></a></nav>
+<section class="homepage-section">""" + b"".join(
+    b'<div class="promo-tile"><a href="/%s/"><img src="/files/promo_logo_apple_%s_large.png" alt=""></a></div>' % (p, p)
+    for p in (b"watch_series_12__eck6698frlqq", b"card__28vxrcexz0ia", b"upgrade__lwuohffdzjem")) + b"""
+<div class="promo-tile"><img src="/files/promo_logo_apple_card__28vxrcexz0ia_large.png" alt="Apple Card"></div>
+</section></body></html>"""
+SISTER = b"""<!doctype html><html><head><title>GE | Building a world that works</title></head><body>
+<header class="header"><nav class="navbar"><a class="navbar-brand" href="/"><img alt="General Electric"
+title="General Electric Logo" src="/files/logo.svg"></a></nav></header>
+<figure class="wp-block-image"><img alt="GE Vernova" class="lazyload" data-src="/files/gevernovalogo-white.svg"
+src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></figure>
+<figure class="hero-gehc-logo"><img alt="GE Vernova" class="lazyload" data-src="/files/ge-hlthcr_standard_rgb-white.png"
+src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></figure></body></html>"""
+# the same with file and class names that do not say which one is white
+WHITE_UNNAMED = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/" aria-label="Acme Rockets"><img src="/files/acme-nav-a.png" alt="Acme Rockets" class="nav-logo">
+<img src="/files/acme-nav-b.png" alt="Acme Rockets" class="nav-logo"></a></header></body></html>"""
+WHITE_FIRST = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header role="banner"><nav><div class="c-acmelogo"><a class="c-acmelogo--white" href="/" aria-label="Acme Rockets">
+<img src="/files/acme-logo-nav-white.png" alt="Acme Rockets" class="c-acmelogo--white">
+<img src="/files/acme-logo-nav-black.png" alt="Acme Rockets" class="c-acmelogo--black"></a></div></nav></header>
+</body></html>"""
+
+# found on the 124-site corpus run (2026-11-30): one page per defect
+# spiegel.de: the logo's <symbol> sits in a sprite after more than 120 other SVGs
+LATE_SPRITE = (b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/" aria-label="Acme Rockets home"><svg width="120" height="40"><use href="#late-logo"></use></svg></a>
+</header>""" + b"".join(b'<svg viewBox="0 0 24 24" class="c%d"><path d="M0 0h24v2H0z"/></svg>' % i for i in range(130)) +
+               b"""<svg style="display:none"><symbol id="late-logo" viewBox="0 0 120 40"><path d="M0 0h120v40H0z"
+fill="#e4572e"/></symbol></svg></body></html>""")
+# tchibo.de: the header logo is <use href="/files/sprite.svg#logo"> (another file), with framework attributes
+EXT_SPRITE = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/" aria-label="Acme Rockets home"><svg role="img" width="84" height="24" data-v-1=""><use
+href="/files/sprite.svg#logo" data-v-1=""></use></svg></a></header></body></html>"""
+SPRITE_FILE = (b'<svg xmlns="http://www.w3.org/2000/svg"><symbol id="cart" viewBox="0 0 12 12"><path d="M0 0h12v12H0z"/>'
+               b'</symbol><symbol id="logo" viewBox="0 0 80 24" fill="none"><path d="M0 0h80v24H0z" fill="#c0a468"/>'
+               b'</symbol></svg>')
+# wise.com, miro.com: the logo's color is a CSS variable or a class the page's style sheet fills
+CSS_PAINT = b"""<!doctype html><html><head><title>Acme Rockets</title><style>:root{--brand:#0a7d32}</style></head><body>
+<header><a href="/" aria-label="Acme Rockets home"><svg viewBox="0 0 120 40" fill="none" class="mark"><path
+fill="var(--brand)" d="M0 0h60v40H0z"/><path fill="var(--unknown-ink)" d="M60 0h60v40H60z"/></svg></a>
+<div class="site-nav-logo"><svg viewBox="0 0 120 40" fill="none" class="logo-wordmark"><path class="tw:fill-primary"
+d="M0 0h120v40H0z"/></svg></div></header></body></html>"""
+# elementor.com: WordPress puts wp-custom-logo on <body>; a chat button near the top is not the logo
+BODY_CLASS = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body class="home wp-custom-logo">
+<div><button aria-label="Open chat"><img src="/files/cust1.svg" alt=""></button></div>
+<header><a href="/" aria-label="Acme Rockets home">""" + _SOLO + b"""</a></header></body></html>"""
+# magnoliabakery.com, printed.com: a page drawn by JavaScript sets its logo in a script; kering.com's brand list and
+# notion.com's customer list use logo keys too
+SCRIPT_LOGO = (b"""<!doctype html><html><head><title>Acme Rockets</title></head><body><div id="app"></div>
+<script type="application/json" data-vue-props>{"name": "Header", "logo_svg": "\\u003csvg viewbox=\\"0 0 120 40\\" """
+               b"""xmlns=\\"http:\\/\\/www.w3.org\\/2000\\/svg\\"\\u003e\\u003cpath d=\\"M0 0h120v40H0z\\" """
+               b"""fill=\\"#e4572e\\"\\u003e\\u003c\\/path\\u003e\\u003c\\/svg\\u003e"}</script>
+<script>window.data = {"brands": [{"brandLogo": "/files/cust1.svg"}, {"brandLogo": "/files/cust2.svg"}],
+"widget": {"logoUrl": "/assets/trustpilot/logo.png"}};</script></body></html>""")
+# intercom.com: JSON-LD also names a product's logo (Fin); themeisle.com's og:logo is a web agency's
+STRUCTURED = b"""<!doctype html><html><head><title>Acme Rockets</title>
+<meta property="og:logo" content="/files/VertiStudio_logo1.png">
+<script type="application/ld+json">{"@graph": [{"@type": "SoftwareApplication", "name": "Fin", "logo":
+"/files/cust2.svg"}, {"@type": "Organization", "name": "Acme Rockets", "logo": "/files/logo-mark.svg"}]}</script>
+</head><body><p>Hello</p></body></html>"""
+# ford.com: icons in links to anchors on the homepage ("/#prequalify") with labels like "Pre-Qualify logo"
+ANCHOR_LINKS = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/"><svg viewBox="0 0 120 40"><path d="M0 0h120v40H0z" fill="#e4572e"/></svg></a></header>
+<div class="kba-bar"><a href="/#prequalify"><img class="kba__logo" alt="Pre-Qualify logo" src="/files/cust1.svg"></a>
+<a href="/#updates"><img class="kba__logo" alt="Send Me Updates logo" src="/files/cust2.svg"></a></div></body></html>"""
+# otto.de: twelve sizes of one opaque app icon used up the downloads before the SVG favicon
+ICON_SIZES = (b"""<!doctype html><html><head><title>Acme Rockets</title>""" + b"".join(
+    b'<link rel="apple-touch-icon" sizes="%dx%d" href="/files/touch.png?s=%d">' % (s, s, s)
+    for s in (192, 180, 167, 152, 144, 128, 120, 114, 76, 72, 60, 57)) +
+    b"""<link rel="icon" type="image/svg+xml" href="/files/icon.svg"></head><body><p>Hello</p></body></html>""")
+# ford.com, calendly.com: white letters on a colored badge; notion.com: a white face with a black outline
+BADGES = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/" aria-label="Acme Rockets home"><svg viewBox="0 0 80 30" class="logo"><path d="M40 0C18 0 0 7 0 15C0
+23 18 30 40 30C62 30 80 23 80 15C80 7 62 0 40 0Z" fill="#00095B"/><path d="M10 10C12 9 14 9 16 10L18 12L20 14L22 16
+L24 18L26 20L28 19L30 18L32 17L34 16L36 15L38 14L40 13L42 12L44 12L46 13L48 14L50 15L52 16L54 17L56 18L58 19L60 20
+L62 19L64 18L66 17L68 16L70 15Z" fill="white"/></svg></a>
+<a href="/" aria-label="Acme Rockets"><svg viewBox="0 0 100 100" class="logo-cube"><path d="M10 10L20 5L30 10L40 5L50 10
+L60 5L70 10L80 5L90 10L90 90L10 90Z" fill="#fff"/><path d="M5 5L50 0L95 5L95 95L50 100L5 95Z M12 12L12 88L88 88L88
+12Z" fill="#000"/></svg></a></header></body></html>"""
+
 NOTHING = b"""<!doctype html><html><head><title>Hello</title></head><body><p>Nothing to see here.</p></body></html>"""
 
 BIG = ACME.replace(b"</body>", b"<!--" + b"x" * (3 * 1024 * 1024) + b"--></body>")
@@ -176,10 +308,31 @@ def white_png(width, height):
             chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
 
 
+def wordmark_png(width, height, letters, mark=b"\xe0\x1e\x5a"):
+    """A wordmark in the given letter color (3 bytes) with a colored mark at its left, on a transparent background:
+    slack.com's nav logo. The letters are three fifths of the drawn pixels."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    split = width // 4
+    row = b"\x00" + (mark + b"\xff") * split + (letters + b"\xff" + b"\x00\x00\x00\x00") * ((width - split) // 2)
+    row += b"\x00\x00\x00\x00" * (width - split - (width - split) // 2 * 2)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
+
+
 PAGES = {"/acme": ACME, "/hostile": HOSTILE, "/sprite": SPRITE, "/sprite-offset": SPRITE_OFFSET, "/nothing": NOTHING, "/big": BIG, "/brands": BRANDS,
          "/tabbar": TABBAR, "/marquee": MARQUEE,
          "/badge": BADGE, "/hdr-badge": HDR_BADGE, "/hdr-grid": HDR_GRID, "/short": SHORT, "/harvest": HARVEST,
-         "/variants": VARIANTS, "/lazy": LAZY}
+         "/variants": VARIANTS, "/lazy": LAZY,
+         "/offsite-home": OFFSITE_HOME, "/short-punct": SHORT_PUNCT, "/tagline": TAGLINE, "/tagline-ft": TAGLINE_FT,
+         "/split": SPLIT, "/class-name": CLASS_NAME, "/menu-logo": MENU_LOGO, "/own-variants": OWN_VARIANTS,
+         "/cards-home": CARDS_HOME, "/lazy-src": LAZY_SRC, "/promo": PROMO, "/sister": SISTER,
+         "/white-first": WHITE_FIRST, **OWN_LABEL_PAGES,
+         "/late-sprite": LATE_SPRITE, "/ext-sprite": EXT_SPRITE, "/css-paint": CSS_PAINT, "/body-class": BODY_CLASS,
+         "/script-logo": SCRIPT_LOGO, "/structured": STRUCTURED, "/anchor-links": ANCHOR_LINKS,
+         "/icon-sizes": ICON_SIZES, "/badges": BADGES, "/tagline-word": TAGLINE_WORD, "/site-name": SITE_NAME,
+         "/white-unnamed": WHITE_UNNAMED}
 FILES = {
     **{"/files/%s.svg" % name: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
                                                  b'<path d="M0 0h120v%dH0z" fill="#%s"/></svg>' % (h, color))
@@ -187,6 +340,20 @@ FILES = {
                               ("logo-mark", 37, b"e4572e"))},
     **{"/files/cust%d.svg" % i: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 98 32">'
                                                   b'<path d="M0 0h98v%dH0z"/></svg>' % (20 + i)) for i in range(1, 6)},
+    **{"/files/%s.svg" % name: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
+                                                 b'<path d="M0 0h120v%dH0z" fill="#%s"/></svg>' % (h, color))
+       for name, h, color in (("acme-logo", 36, b"e4572e"), ("acme-mark", 35, b"e4572e"), ("logo.3f2a1b", 34, b"111111"),
+                              ("logo", 33, b"111111"), ("gevernovalogo-white", 32, b"ffffff"))},
+    **{"/files/promo_logo_apple_%s_large.png" % name: ("image/png", png_bytes(300, 60 + i, alpha=True))
+       for i, name in enumerate(("watch_series_12__eck6698frlqq", "card__28vxrcexz0ia", "upgrade__lwuohffdzjem"))},
+    "/files/ge-hlthcr_standard_rgb-white.png": ("image/png", white_png(240, 80)),
+    "/files/acme-logo-nav-white.png": ("image/png", wordmark_png(240, 60, b"\xff\xff\xff")),
+    "/files/acme-logo-nav-black.png": ("image/png", wordmark_png(240, 60, b"\x1d\x1c\x1d")),
+    "/files/sprite.svg": ("image/svg+xml", SPRITE_FILE),
+    "/files/acme-nav-a.png": ("image/png", wordmark_png(240, 60, bytes([255, 255, 255]))),
+    "/files/acme-nav-b.png": ("image/png", wordmark_png(240, 60, bytes([29, 28, 29]))),
+    "/files/VertiStudio_logo1.png": ("image/png", png_bytes(240, 80, alpha=True)),
+    "/assets/trustpilot/logo.png": ("image/png", png_bytes(240, 80, alpha=True)),
     "/files/favicon32.png": ("image/png", png_bytes(32, 32, alpha=True)),
     "/files/wordmark.png": ("image/png", png_bytes(300, 60, alpha=True)),
     "/files/wordmark.svg": ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 60">'
