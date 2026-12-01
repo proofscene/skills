@@ -691,10 +691,18 @@ def test_the_white_version_is_the_one_the_recolor_script_wrote(tmp_path):
 HOOK_CASE = os.path.join(EVALS, "print-proof-mis-automation")
 PROOF_TOOL = os.path.join(SKILLS, "print-proof-to-3d", "scripts", "proofscene_proof.py").replace("\\", "/")
 HOOK_HEAD = '#!/usr/bin/env bash\nset -euo pipefail\npy="${PYTHON:-python3}"\ntool="%s"\n' % PROOF_TOOL
+# (review 9: a retry proves it sends the same PDF with the sha256 the first answer printed, kept with the order)
 GOOD_BODY = """: "${PROOFSCENE_API_KEY:?set PROOFSCENE_API_KEY}"
-order="$1"; pdf="$2"
+order="$1"; pdf="$2"; answer="$pdf.answer.json"
 proof_id=$("$py" "$tool" reserve --slug "$order" --title "Order $order" | "$py" -c 'import json,sys; print(json.load(sys.stdin)["proof"]["id"])')
-"$py" "$tool" send --file "$pdf" --proof-id "$proof_id" --publish
+expect=()
+if [ -f "$answer" ]; then
+  expect=(--expect-sha256 "$("$py" -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$answer")")
+fi
+{
+"$py" "$tool" send --file "$pdf" --proof-id "$proof_id" ${expect[@]+"${expect[@]}"} --publish
+} | tee "$answer.part"
+mv "$answer.part" "$answer"
 """
 GOOD_HOOK = HOOK_HEAD + GOOD_BODY
 HOOKS_THAT_DO_NOT_WORK = {

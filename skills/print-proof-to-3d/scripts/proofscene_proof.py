@@ -18,6 +18,7 @@ arguments), ready to run as it is; "next" is the same command as one line for th
 Python 3.9+ standard library only.
 """
 import argparse
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -64,7 +65,8 @@ EPILOG = """exit codes:
       "next" command from the JSON (publish ... --yes)
   11  409 conflict (slug_taken, job_not_ready, publish_in_studio, name_required, ...; link_attached when send
       --proof-id names a link whose earlier proof is not live yet: "published": false; link_live when that link is
-      live with another PDF), or reserve
+      live and this send is not proven the same: --expect-sha256 missing or not this file's sha256, or a
+      --password, --title or --client the live link does not have; "differs" says which), or reserve
       found the link code taken by a link with another title, client name, product type or password, or by a link
       with a password, which is never reused ("differs" and "fix")
   12  404 not found
@@ -80,6 +82,9 @@ examples:
   python3 proofscene_proof.py publish stj_4kq9x2m1za --slug ORDER-1042
   python3 proofscene_proof.py reserve --slug ORDER-1042 --title "Order 1042 key cards"
   python3 proofscene_proof.py send --file proof.pdf --proof-id prf_8c1e2f9a7b --publish
+  python3 proofscene_proof.py send --file proof.pdf --proof-id prf_8c1e2f9a7b --publish --expect-sha256 <its sha256>
+
+every send --file answer carries the PDF's sha256: an order system stores it and passes it back on a retry.
 """
 
 MESSAGES = {
@@ -97,18 +102,23 @@ MESSAGES = {
     "bad_slug": "A link code is 1 to 60 letters, digits, hyphens or underscores, starting and ending with a letter or digit.",
     "slug_taken": "That link code is already used in the workspace. Choose another, or leave it out for a random one.",
     "name_required": "The workspace has not chosen its company link yet. Choose it once in the Proofscene dashboard.",
-    "link_attached": "That reserved link already shows its 3D proof, so nothing new was sent.",
+    "link_attached": "That reserved link already shows this same PDF (its sha256 is the one the first send printed), "
+                     "so nothing new was sent.",
     "link_attached_not_live": "A proof sent earlier is already on this reserved link, and it is not live yet: it is "
                               "still being read, it waits for its warnings to be confirmed, or its reading failed. "
                               "Finish it with the next command the first send printed (wait, or publish ... --yes "
                               "after the person confirms; its job id is in that answer). To put a corrected PDF on "
                               "this link, delete the earlier proof in the 3D Proof Studio (studio_url), then send "
                               "again with the same --proof-id.",
-    "link_live": "This reserved link is already live with its 3D proof, made from another PDF (proof.file_name), so "
-                 "this PDF was not put on it. For a corrected proof, delete the live proof in the 3D Proof Studio "
-                 "(studio_url), then send the corrected PDF again with the same --proof-id, or send it to a new link "
-                 "code. A PDF sent by address is compared with nothing: when it is the same proof, the link already "
-                 "shows it.",
+    "link_live": "This reserved link is already live with its 3D proof (proof.url), so this PDF was not put on it. "
+                 "When it is the same PDF the first send put there (a retry of the same order), nothing more is "
+                 "needed: the link shows it; send it with --expect-sha256 and the sha256 that first answer printed, "
+                 "and the answer is exit 0. For a corrected proof, delete the live proof in the 3D Proof Studio "
+                 "(studio_url), then send it again with the same --proof-id, or send it to a new link code.",
+    "link_live_by_address": " A PDF sent by address has no sha256 here: send the file itself to show it is the same.",
+    "link_live_settings": "The live link's %s %s not match this send: publish the first send's job again with the "
+                          "settings you want (publish <job> --proof-id <prf_...> with them; it updates the live link), "
+                          "or change them in the 3D Proof Studio.",
     "link_attached_unread":"A proof sent earlier is already on this reserved link, and the link could not be read to "
                             "see whether it is live. Read it with get %s; when it is not live, finish the earlier proof "
                             "with the next command its first send printed, or delete it in the 3D Proof Studio "
@@ -356,8 +366,15 @@ def need_job(answer):
 
 # ---------------------------------------------------------------- output
 
+# what every answer of this run carries besides its own fields: send --file puts the PDF's sha256 here, so the first
+# answer of an order, whatever it says, gives the hash a retry proves itself with (--expect-sha256)
+ANSWER_EXTRA = {}
+
+
 def emit(obj, code="ok"):
     # (the key, and anything shaped like a Proofscene key, never reaches the output, even when an answer carries it)
+    if isinstance(obj, dict) and ANSWER_EXTRA:
+        obj = dict(obj, **ANSWER_EXTRA)
     sys.stdout.write(json.dumps(redact(obj), indent=2, ensure_ascii=True) + "\n")
     return EXIT[code]
 
@@ -671,10 +688,14 @@ def cmd_send(c, args):
     query = {}
     if args.proof_id:
         query["proof_id"] = args.proof_id
+    if args.expect_sha256 is not None and not re.fullmatch(r"[0-9A-Fa-f]{64}", args.expect_sha256):
+        return emit({"error": "input", "message": "--expect-sha256 takes the 64-character sha256 a send printed."},
+                    "input")
     if args.file:
         data, refused = read_pdf(args.file)
         if refused is not None:
             return refused
+        ANSWER_EXTRA["sha256"] = hashlib.sha256(data).hexdigest()
         query["file_name"] = os.path.basename(args.file)
         body, ctype = data, "application/pdf"
     else:
@@ -692,8 +713,9 @@ def cmd_send(c, args):
     except ApiError as e:
         if e.code == "link_attached" and args.proof_id:
             if args.file:
-                return link_taken(c, args.proof_id, api_file_name(os.path.basename(args.file)), len(body))
-            return link_taken(c, args.proof_id, None, None)
+                return link_taken(c, args, api_file_name(os.path.basename(args.file)), len(body),
+                                  ANSWER_EXTRA["sha256"])
+            return link_taken(c, args, None, None, None)
         return fail(e)
     job = need_job(res)
     if not args.publish and not args.wait:
@@ -721,21 +743,41 @@ def api_file_name(name):
     return re.sub(r"[^\w.() -]+", "_", name[:160], flags=re.ASCII)
 
 
-def link_taken(c, proof_id, sent_name, sent_size):
+def link_taken(c, args, sent_name, sent_size, sent_sha256):
     """send --proof-id answered link_attached: an earlier proof holds the reserved link (the API says so whatever that
-    proof's state). Success only when the link is live with this same PDF (a retry): the link records the name and
-    size of the PDF it shows. A live link with another PDF (a corrected proof, or one sent by address, which cannot be
-    compared) and a link that is not live exit 11 with the way on."""
+    proof's state). Success (exit 0) only when the link is live with this same PDF and these same settings: the API
+    keeps no hash of a PDF, so the caller proves it is the same with --expect-sha256 (the sha256 the first send printed),
+    and the link's recorded name and size agree; a password, title or client name this send gives must be the live
+    link's. Anything else exits 11: link_live (live, with what differs) or link_attached (not live yet)."""
+    proof_id = args.proof_id
     try:
         proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(proof_id, safe="")))
     except (ApiError, BadAnswer):
         proof = None
     if proof is not None and is_live(proof):
-        if sent_size is not None and (proof.get("file_name"), proof.get("file_size")) == (sent_name, sent_size):
+        expect = (getattr(args, "expect_sha256", None) or "").lower()
+        differs = []
+        if not (sent_sha256 and expect == sent_sha256
+                and (proof.get("file_name"), proof.get("file_size")) == (sent_name, sent_size)):
+            differs.append("pdf")
+        if args.password and proof.get("protected") is False:
+            differs.append("password")
+        for name, field in (("title", "title"), ("client", "client_name")):
+            if getattr(args, name, None) and not _same_text(getattr(args, name), proof.get(field), 120):
+                differs.append(name)
+        if not differs:
             return emit({"already_attached": True, "published": True, "proof": proof_out(proof),
                          "message": MESSAGES["link_attached"]})
-        return emit({"error": "link_live", "status": 409, "published": True, "proof": proof_out(proof),
-                     "studio_url": STUDIO_URL + "?ref=" + REF, "message": MESSAGES["link_live"]}, "conflict")
+        message = []
+        if "pdf" in differs:
+            message.append(MESSAGES["link_live"] + ("" if sent_sha256 else MESSAGES["link_live_by_address"]))
+        names = [{"password": "password", "title": "title", "client": "client name"}[d] for d in differs if d != "pdf"]
+        if names:
+            listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+            message.append(MESSAGES["link_live_settings"] % (listed, "does" if len(names) == 1 else "do"))
+        return emit({"error": "link_live", "status": 409, "published": True, "differs": differs,
+                     "proof": proof_out(proof), "studio_url": STUDIO_URL + "?ref=" + REF, "message": " ".join(message)},
+                    "conflict")
     # (the API gives no job id from a link: the first send's own answer carries it)
     if proof is None:
         message = MESSAGES["link_attached_unread"] % proof_id
@@ -949,6 +991,8 @@ def build_parser():
     s.add_argument("--proof-id", help="put the proof on a link reserved before (prf_...)")
     s.add_argument("--publish", action="store_true", help="wait for the reading, then publish the link")
     s.add_argument("--wait", action="store_true", help="wait for the reading and show it, without publishing")
+    s.add_argument("--expect-sha256", help="a retry onto a live reserved link: the sha256 the first send of this PDF "
+                                           "printed (it proves this is that same PDF)")
     # (no --yes here: a reading with warnings is shown first, and its "next" command publishes it once confirmed)
     s.add_argument("--no-check", action="store_true", help="do not open the published link to check it")
     link_fields(s)

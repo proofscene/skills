@@ -95,13 +95,17 @@ the proof is being prepared until the 3D proof lands on it. A retry never makes 
   what to do: for a link with a password, reserve another `--slug` or read that link as it is with `get`; for another
   product type, reserve another `--slug`; for the same order with another title, client name or password, the `fix`
   command sets them when the proof is published onto the link.
-- `send --proof-id` again with the same PDF, once the link shows it, answers `"already_attached": true,
-  "published": true` and sends nothing new. A different PDF (a corrected proof) to a live link exits 11 with
-  `link_live`: delete the live proof in the 3D Proof Studio (`studio_url`) and send it again with the same
-  `--proof-id`, or send it to a new link code. When the proof sent earlier is not live yet (still being read, waiting
-  for its warnings to be confirmed, or its reading failed), it exits 11 with `"published": false`: finish that proof
-  with the `next` command its first send printed (keep that JSON with the order: the API names no job from a link),
-  or, for a corrected PDF, delete the earlier proof in the 3D Proof Studio and send again.
+- Every `send --file` answer carries the PDF's `sha256`; keep it with the order. Once the link is live, a retry
+  answers `"already_attached": true, "published": true` (exit 0, nothing sent) only with `--expect-sha256` set to
+  that stored hash, the same file, and no `--password`, `--title` or `--client` that differs from the live link's.
+  Anything else exits 11 with `link_live` and `differs`: `pdf` (no hash, another hash, another file, or a PDF sent by
+  `--url`: for the same order there is nothing to do, the link already shows its proof; for a corrected proof,
+  delete the live proof in the 3D Proof Studio (`studio_url`) and send it again with the same `--proof-id`, or send
+  it to a new link code), and `password`, `title` or `client` (publish the first send's job again with the settings
+  wanted: it updates the live link). When the proof sent earlier is not live yet (still being read, waiting for its
+  warnings to be confirmed, or its reading failed), it exits 11 with `"published": false`: finish that proof with
+  the `next` command its first send printed (the API names no job from a link), or, for a corrected PDF, delete the
+  earlier proof in the 3D Proof Studio and send again.
 
 ## 5. Read back before publishing
 
