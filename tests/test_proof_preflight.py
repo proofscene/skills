@@ -595,3 +595,12 @@ def test_words_and_lines_come_from_where_the_glyphs_land(tmp_path):
     lines = r["text"][0]["text"].splitlines()
     assert lines == ["FRONT BACK", "Customer: Harbor", "Size", "Job ID: TX-90"], lines
     assert r["faces"]["front_named"] and r["faces"]["back_named"] and r["sheet"]["job_number"] == "TX-90"
+
+
+def test_a_size_before_a_thickness_label_is_not_a_thickness(tmp_path):
+    objs = text_page({}, [b"Size: 350gsm folding boxboard 96 x 96 mm Thickness: Quantity: 1,000 pcs"])
+    code, r, _ = run(write(tmp_path, "t.pdf", build(objs)))
+    assert code == 0 and "thickness_mm" not in r["sheet"]
+    objs = text_page({}, [b"PVC card 0.76 mm thick"])
+    code, r, _ = run(write(tmp_path, "t2.pdf", build(objs)))
+    assert r["sheet"]["thickness_mm"] == 0.76
