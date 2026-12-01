@@ -62,7 +62,8 @@ EPILOG = """exit codes:
    9  the reading failed, or the wait ran out of time
   10  the reading has warnings (send --publish or publish): show them to the person, and once they confirm run the
       "next" command from the JSON (publish ... --yes)
-  11  409 conflict (slug_taken, job_not_ready, publish_in_studio, link_attached, name_required, ...), or reserve
+  11  409 conflict (slug_taken, job_not_ready, publish_in_studio, name_required, ...; link_attached when send
+      --proof-id names a link whose earlier proof is not live yet: "published": false), or reserve
       found the link code taken by a link with another title, client name, product type or password, or by a link
       with a password, which is never reused ("differs" and "fix")
   12  404 not found
@@ -94,7 +95,19 @@ MESSAGES = {
     "bad_slug": "A link code is 1 to 60 letters, digits, hyphens or underscores, starting and ending with a letter or digit.",
     "slug_taken": "That link code is already used in the workspace. Choose another, or leave it out for a random one.",
     "name_required": "The workspace has not chosen its company link yet. Choose it once in the Proofscene dashboard.",
-    "link_attached": "That reserved link already has its 3D proof, so no second one was made.",
+    "link_attached": "That reserved link already shows its 3D proof, so nothing new was sent.",
+    "link_attached_not_live": "A proof sent earlier is already on this reserved link, and it is not live yet: it is "
+                              "still being read, it waits for its warnings to be confirmed, or its reading failed. "
+                              "Finish it with the next command the first send printed (wait, or publish ... --yes "
+                              "after the person confirms; its job id is in that answer). To put a corrected PDF on "
+                              "this link, delete the earlier proof in the 3D Proof Studio (studio_url), then send "
+                              "again with the same --proof-id.",
+    "link_attached_unread": "A proof sent earlier is already on this reserved link, and the link could not be read to "
+                            "see whether it is live. Read it with get %s; when it is not live, finish the earlier proof "
+                            "with the next command its first send printed, or delete it in the 3D Proof Studio "
+                            "(studio_url) and send again.",
+    "reading_failed_on_link":"The reserved link keeps this proof until it is deleted: delete it in the 3D Proof Studio "
+                              "(studio_url), then send the corrected PDF with the same --proof-id.",
     "link_not_found": "No reserved link with that proof_id in this workspace.",
     "not_found": "Not found in this workspace.",
     "job_not_ready": "The proof is still being read. Run wait, then publish.",
@@ -603,7 +616,12 @@ def finish_reading(c, args, job):
     if job.get("status") == "error":
         problem = job.get("problem") if isinstance(job.get("problem"), dict) else {}
         msg = " ".join(x for x in (problem.get("message"), problem.get("fix")) if isinstance(x, str) and x)
-        return emit({"error": "reading_failed", "job": shown, "message": msg or "The proof could not be read."}, "failed")
+        out = {"error": "reading_failed", "job": shown, "message": msg or "The proof could not be read."}
+        if getattr(args, "proof_id", None):
+            # the failed proof stays on the reserved link until it is deleted in the Studio
+            out["message"] += " " + MESSAGES["reading_failed_on_link"]
+            out["studio_url"] = "%s?job=%s&ref=%s" % (STUDIO_URL, urllib.parse.quote(job_id, safe=""), REF)
+        return emit(out, "failed")
     if not args.publish:
         return emit(dict({"job": shown}, **next_step(publish_args(args, job_id))))
     if job.get("published") and valid_proof(job.get("proof")):
@@ -646,12 +664,7 @@ def cmd_send(c, args):
         res = c.call("POST", "/api/v1/jobs", body=body, content_type=ctype, query=query or None)
     except ApiError as e:
         if e.code == "link_attached" and args.proof_id:
-            # a retry for a reserved link that already has its proof: report that link, make nothing new
-            try:
-                proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(args.proof_id, safe="")))
-            except (ApiError, BadAnswer):
-                proof = None
-            return emit({"already_attached": True, "proof": proof_out(proof), "message": MESSAGES["link_attached"]})
+            return link_taken(c, args.proof_id)
         return fail(e)
     job = need_job(res)
     if not args.publish and not args.wait:
@@ -659,6 +672,34 @@ def cmd_send(c, args):
         return emit(dict({"job": job_out(job)}, **dict(next_step(["wait", job["id"]]),
                                                        **next_step(publish_args(args, job["id"]), "then"))))
     return finish_reading(c, args, job)
+
+
+STUDIO_URL = "https://proofscene.com/dashboard/studio/"
+
+
+def is_live(proof):
+    """The API marks a link that shows a published 3D proof with settings.viewer "html"."""
+    settings = proof.get("settings") if isinstance(proof, dict) else None
+    return isinstance(settings, dict) and settings.get("viewer") == "html"
+
+
+def link_taken(c, proof_id):
+    """send --proof-id answered link_attached: an earlier proof holds the reserved link (the API says so whatever that
+    proof's state). Success only when the link is live; otherwise exit 11 with what finishes the earlier proof."""
+    try:
+        proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(proof_id, safe="")))
+    except (ApiError, BadAnswer):
+        proof = None
+    if proof is not None and is_live(proof):
+        return emit({"already_attached": True, "published": True, "proof": proof_out(proof),
+                     "message": MESSAGES["link_attached"]})
+    # (the API gives no job id from a link: the first send's own answer carries it)
+    if proof is None:
+        message = MESSAGES["link_attached_unread"] % proof_id
+    else:
+        message = MESSAGES["link_attached_not_live"]
+    return emit({"error": "link_attached", "status": 409, "published": False if proof is not None else None,
+                 "proof": proof_out(proof), "studio_url": STUDIO_URL + "?ref=" + REF, "message": message}, "conflict")
 
 
 LOCAL_SUFFIXES = ("localhost", "local", "localdomain", "internal", "intranet", "lan", "home", "corp", "private",

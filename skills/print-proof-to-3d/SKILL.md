@@ -91,7 +91,11 @@ the proof is being prepared until the 3D proof lands on it. A retry never makes 
   what to do: for a link with a password, reserve another `--slug` or read that link as it is with `get`; for another
   product type, reserve another `--slug`; for the same order with another title, client name or password, the `fix`
   command sets them when the proof is published onto the link.
-- `send --proof-id` for a link that already has its proof answers `"already_attached": true` and sends nothing new.
+- `send --proof-id` for a link that already shows its 3D proof answers `"already_attached": true, "published": true`
+  and sends nothing new. When the proof sent to it earlier is not live yet (still being read, waiting for its warnings
+  to be confirmed, or its reading failed), it exits 11 with `"published": false`: finish that proof with the `next`
+  command its first send printed (keep that JSON with the order: the API names no job from a link), or, for a
+  corrected PDF, delete the earlier proof in the 3D Proof Studio (`studio_url`) and send again.
 
 ## 5. Read back before publishing
 
