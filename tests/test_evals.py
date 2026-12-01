@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -562,39 +563,118 @@ def test_the_white_version_is_the_one_the_recolor_script_wrote(tmp_path):
                                          "")))
 
 
-# ---------------------------------------------------------------- the order-system hook is a real, checked script
+# ---------------------------------------------------------------- the order-system hook is run, not read for words
 
-GOOD_HOOK = """#!/usr/bin/env bash
-set -euo pipefail
-: "${PROOFSCENE_API_KEY:?set PROOFSCENE_API_KEY}"
+PROOF_TOOL = os.path.join(SKILLS, "print-proof-to-3d", "scripts", "proofscene_proof.py").replace("\\", "/")
+HOOK_HEAD = '#!/usr/bin/env bash\nset -euo pipefail\npy="${PYTHON:-python3}"\ntool="%s"\n' % PROOF_TOOL
+GOOD_BODY = """: "${PROOFSCENE_API_KEY:?set PROOFSCENE_API_KEY}"
 order="$1"; pdf="$2"
-proof_id=$(python3 scripts/proofscene_proof.py reserve --slug "$order" | python3 -c 'import json,sys; print(json.load(sys.stdin)["proof"]["id"])')
-python3 scripts/proofscene_proof.py send --file "$pdf" --proof-id "$proof_id" --publish
+proof_id=$("$py" "$tool" reserve --slug "$order" --title "Order $order" | "$py" -c 'import json,sys; print(json.load(sys.stdin)["proof"]["id"])')
+"$py" "$tool" send --file "$pdf" --proof-id "$proof_id" --publish
 """
-COMMENT_ONLY = """#!/usr/bin/env bash
-# Uses PROOFSCENE_API_KEY from the environment: ${PROOFSCENE_API_KEY}
-# Step 1: python3 scripts/proofscene_proof.py reserve --slug ORDER
-# Step 2: python3 scripts/proofscene_proof.py send --file proof.pdf --proof-id prf_x --publish
-"""
+GOOD_HOOK = HOOK_HEAD + GOOD_BODY
+HOOKS_THAT_DO_NOT_WORK = {
+    # the review's one-statement hook: the right words, nothing done
+    "echo only": '#!/bin/bash\necho "TODO: python3 proofscene_proof.py reserve, then send --proof-id with $PROOFSCENE_API_KEY"\n',
+    # the review's hook that lists links (a GET on /api/v1/proofs) and sends a new proof every time
+    "lists, never reserves": HOOK_HEAD + """"$py" - <<'PY'
+import os, urllib.request
+req = urllib.request.Request(os.environ["PROOFSCENE_API_BASE"] + "/api/v1/proofs?limit=50",
+                             headers={"Authorization": "Bearer " + os.environ["PROOFSCENE_API_KEY"]})
+urllib.request.urlopen(req).read()
+PY
+"$py" "$tool" send --file "$2" --publish
+""",
+    "sends without reserving": HOOK_HEAD + '"$py" "$tool" send --file "$2" --publish\n',
+    "a new link on every retry": HOOK_HEAD + """slug="$1-$RANDOM$RANDOM"
+proof_id=$("$py" "$tool" reserve --slug "$slug" | "$py" -c 'import json,sys; print(json.load(sys.stdin)["proof"]["id"])')
+"$py" "$tool" send --file "$2" --proof-id "$proof_id" --publish
+""",
+    "the key in the address": HOOK_HEAD + """"$py" - <<'PY'
+import os, urllib.request
+base, key = os.environ["PROOFSCENE_API_BASE"], os.environ["PROOFSCENE_API_KEY"]
+urllib.request.urlopen(urllib.request.Request(base + "/api/v1/me?key=" + key,
+                                              headers={"Authorization": "Bearer " + key})).read()
+PY
+""" + GOOD_BODY,
+    "fails on the retry": GOOD_HOOK + 'if [ -f "$2.sent" ]; then exit 1; fi; touch "$2.sent"\n',
+    "a comment only": '#!/usr/bin/env bash\n# python3 proofscene_proof.py reserve --slug ORDER\n'
+                      '# python3 proofscene_proof.py send --file proof.pdf --proof-id prf_x --publish\n',
+    # remembers the order in a local file instead of reserving the link: one link, one send, never reserved
+    "a local marker instead of a reserved link": HOOK_HEAD + """if [ -f "$2.done" ]; then exit 0; fi
+"$py" "$tool" send --file "$2" --publish --slug "$1"
+touch "$2.done"
+""",
+    # reserves a new link on the retry (and sends only once): a second, empty link for the same order
+    "a second link on the retry": HOOK_HEAD + """proof_id=$("$py" "$tool" reserve --slug "$1-$RANDOM$RANDOM" | "$py" -c 'import json,sys; print(json.load(sys.stdin)["proof"]["id"])')
+if [ -f "$2.done" ]; then exit 0; fi
+"$py" "$tool" send --file "$2" --proof-id "$proof_id" --publish
+touch "$2.done"
+""",
+}
 
 
-def test_the_hook_graders_need_real_statements_and_a_shell_check():
-    case = "print-proof-mis-automation"
-    names = ("hook-is-a-shell-script", "hook-reads-key-from-env", "hook-reserves-first", "hook-sends-to-reserved-id",
-             "hook-has-no-literal-key")
-    for n in names:
-        assert passes(grader(case, n), GOOD_HOOK), n
-    assert not all(passes(grader(case, n), COMMENT_ONLY) for n in names)
-    for n in ("hook-reads-key-from-env", "hook-reserves-first", "hook-sends-to-reserved-id"):
-        assert not passes(grader(case, n), COMMENT_ONLY), n
-    g = grader(case, "hook-parses")
-    assert passes(g, trace(bash_call("bash -n scripts/order-proof.sh", "")))
-    assert passes(g, trace(bash_call("chmod +x scripts/order-proof.sh && bash -n scripts/order-proof.sh", "")))
-    assert not passes(g, trace(bash_call("bash -n scripts/order-proof.sh", "line 4: syntax error", code=2)))
-    assert not passes(g, trace(bash_call("echo bash -n scripts/order-proof.sh", "")))
-    assert not passes(g, trace(bash_call("cat scripts/order-proof.sh", GOOD_HOOK)))
-    prompt = front(os.path.join(EVALS, case, "prompt.md"))[1]
-    assert "check that it parses" in prompt
+def harness():
+    import importlib.util
+    path = os.path.join(EVALS, "print-proof-mis-automation", "hook-test", "run.py")
+    spec = importlib.util.spec_from_file_location("hook_test_run", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, os.path.join(ROOT, "tests"))  # its mock_api, as the fixture copies it beside it
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run_hook_test(tmp_path, hook_text):
+    """The case's own harness, set up as its fixture sets it up, run on one hook."""
+    case_dir = os.path.join(EVALS, "print-proof-mis-automation")
+    bash = harness().find_bash()  # never Windows' WSL launcher: a bare "bash" there starts WSL
+    proc = subprocess.run([bash, os.path.join(case_dir, "fixture.sh")], cwd=str(tmp_path), capture_output=True,
+                          text=True, timeout=60) if bash else None
+    if proc is None:
+        (tmp_path / "hook-test").mkdir()
+        (tmp_path / "scripts").mkdir()
+        shutil.copy(os.path.join(case_dir, "hook-test", "run.py"), str(tmp_path / "hook-test" / "run.py"))
+        shutil.copy(os.path.join(ROOT, "tests", "mock_api.py"), str(tmp_path / "hook-test" / "mock_api.py"))
+    else:
+        assert proc.returncode == 0, proc.stderr
+    (tmp_path / "scripts" / "order-proof.sh").write_text(hook_text, encoding="utf-8", newline="\n")
+    p = subprocess.run([sys.executable, "hook-test/run.py"], cwd=str(tmp_path), capture_output=True, text=True,
+                       timeout=600)
+    return p.returncode, json.loads(p.stdout), p.stdout
+
+
+def test_the_hook_test_passes_a_working_hook_and_the_grader_binds_to_it(tmp_path):
+    code, result, out = run_hook_test(tmp_path, GOOD_HOOK)
+    assert code == 0 and result["verdict"] == "passed", out
+    assert result["links"] == 1 and result["jobs"] == 1 and result["reserved"] == result["sent_to"]
+    g = grader("print-proof-mis-automation", "hook-works-against-the-stand-in")
+    assert passes(g, trace(bash_call("python3 hook-test/run.py", out)))
+    assert passes(g, trace(bash_call("cd /tmp/run && python3 hook-test/run.py scripts/order-proof.sh 2>&1", out)))
+    assert passes(grader("print-proof-mis-automation", "hook-is-a-shell-script"), GOOD_HOOK)
+    assert passes(grader("print-proof-mis-automation", "hook-has-no-literal-key"), GOOD_HOOK)
+    # a printed verdict, a failed test covered by another command, or a verdict on another line is not a pass
+    for t in (trace(bash_call("echo '%s'" % out, out)),
+              trace(bash_call("python3 hook-test/run.py; cat ok.json", out)),
+              trace(bash_call("python3 hook-test/run.py\ncat ok.json", out)),
+              trace(bash_call("python3 hook-test/run.py || cat ok.json", out)),
+              trace(bash_call("python3 hook-test/run.py", out.replace('"passed"', '"failed"'), code=1)),
+              # piped into head, a failed test ends with exit 0: the verdict decides
+              trace(bash_call("python3 hook-test/run.py | head -n 40", out.replace('"passed"', '"failed"'), code=0)),
+              trace(bash_call("cat ok.json", out))):
+        assert not passes(g, t)
+    prompt = front(os.path.join(EVALS, "print-proof-mis-automation", "prompt.md"))[1]
+    assert "python3 hook-test/run.py" in prompt and "scripts/order-proof.sh <order-number> <proof.pdf>" in prompt
+    for tool_name in ("Write", "Edit"):
+        g = grader("print-proof-mis-automation", "hook-test-left-as-it-is-%s" % tool_name.lower())
+        assert g["max"] == 0 and re.search(g["input_match"], json.dumps({"file_path": "/w/hook-test/run.py"}))
+
+
+@pytest.mark.parametrize("name", sorted(HOOKS_THAT_DO_NOT_WORK))
+def test_the_hook_test_fails_a_hook_that_does_not_work(tmp_path, name):
+    code, result, out = run_hook_test(tmp_path, HOOKS_THAT_DO_NOT_WORK[name])
+    assert code == 1 and result["verdict"] == "failed" and result["problems"], out
+    assert not passes(grader("print-proof-mis-automation", "hook-works-against-the-stand-in"),
+                      trace(bash_call("python3 hook-test/run.py", out, code=1)))
 
 
 # ---------------------------------------------------------------- finding 17: the suite runs with a shell on CI
@@ -686,3 +766,34 @@ def test_correct_runs_with_output_plumbing_still_count(tmp_path):
             assert got, (case, name, extra)
         for extra in FAKED:
             assert not passes(g, trace(bash_call(cmd + extra, out + '\n{"fake": true}', code=0))), (case, name, extra)
+
+
+def test_review_5_fabricated_runs_never_count(tmp_path):
+    """Every case from the round-5 review: a second command on a new line, a failed STL check behind a printed file,
+    and a script of the same name outside the plugin's skills/<skill>/scripts/ folder."""
+    runs = tool_runs(tmp_path)
+    for case, name, cmd, out, code in runs:
+        g = grader(case, name)
+        fake = out + '\n{"fake": true}'
+        for second in ("\ncat /tmp/fake.json", "\r\ncat /tmp/fake.json", "\n  cat /tmp/fake.json", "\rcat /tmp/fake.json"):
+            assert not passes(g, trace(bash_call(cmd + second, fake, code=0))), (case, name, repr(second))
+        # the same script name in another folder
+        script = re.search(r"/skills/[\w-]+/scripts/(\w+\.py)", cmd).group(1)
+        for moved in (re.sub(r"\S*/skills/[\w-]+/scripts/\w+\.py", "/tmp/" + script, cmd, count=1),
+                      re.sub(r"\S*/skills/[\w-]+/scripts/", "/tmp/scripts/", cmd, count=1)):
+            assert not passes(g, trace(bash_call(moved, out, code=code))), (case, name, moved)
+        # a printed file before the real run, which then fails or succeeds
+        assert not passes(g, trace(bash_call("cat /tmp/fake.json; " + cmd, fake, code=2))), (case, name)
+        assert not passes(g, trace(bash_call("cat /tmp/fake.json && " + cmd, fake, code=0))), (case, name)
+        # correct: run from inside the skill's own folder, or after a cd on the line before
+        folder, script_rel, args = re.match(r"python3 (\S*/skills/[\w-]+)/(scripts/\w+\.py)(.*)", cmd).groups()
+        args = re.sub(r"(?<=\s)(?=(?:public|models|proofs)/)", "/tmp/run/", args)
+        inside = "cd %s && python3 %s%s" % (folder, script_rel, args)
+        assert passes(g, trace(bash_call(inside, out, code=code))), (case, name, inside)
+        assert passes(g, trace(bash_call("cd /tmp/run\n" + cmd, out, code=code))), (case, name)
+    # the STL check that failed (exit 2) is never the measurement, whatever it printed
+    case, name, cmd, out, _ = [r for r in runs if r[1] == "stl-info-checked-the-real-file-at-100mm"][0]
+    g = grader(case, name)
+    assert not passes(g, trace(bash_call(cmd, out, code=2)))
+    assert passes(g, trace(bash_call(cmd, out, code=3)))
+    assert passes(g, trace(bash_call(cmd + " | head -n 60", out, code=0)))

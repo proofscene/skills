@@ -27,12 +27,21 @@ A positive case passes only on observable output, never on "the skill fired":
   statements, not comments, reserve first and send to the reserved `--proof-id`). Logo cases also require the
   `<host>.logo.json` manifest with `"source": "site"` and `"via": "local"`.
 - **Tool runs are bound to their results.** A `trace` grader accepts a Bash call only when the command runs the
-  skill's script with Python (first in the command or after `&&`, `;` or `||`, no `echo` or `printf` anywhere, and
-  after it only output plumbing: `2>&1`, `2>/dev/null`, or a pipe into `cat`, `head` or `tail` without a file of their
-  own, or into `python3 -m json.tool`) on the case's own file with the arguments the task needs (both `--usdz` and the GLB, `--expect-width
-  100`), and the result with the same `tool_use_id` succeeded (or, for the STL, exited 3) and holds what the tool
-  measured. So the logo files are the ones `find_logo.py` saved, the white logo is `svg_recolor.py`'s, the wall is
-  `logo_wall.py`'s sizing of the three saved logos, and the hook passed `bash -n`.
+  plugin's own script, `skills/<skill>/scripts/<name>.py` under any install path (or `scripts/<name>.py` after a `cd`
+  into that skill's folder), with Python; before it only setup commands (`cd`, `export`, `source`, `chmod`, `mkdir`,
+  `set -e`), no `echo` or `printf` anywhere, and after it only output plumbing: `2>&1`, `2>/dev/null`, or a pipe into
+  `cat`, `head` or `tail` without a file of their own, or into `python3 -m json.tool`. A line break is a new command,
+  so a second command on the next line ends the match. The command must name the case's own file with the arguments
+  the task needs (both `--usdz` and the GLB, `--expect-width 100`), and the result with the same `tool_use_id` must have
+  succeeded (the STL check: exit 0 or its own exit 3, never a failure) and hold what the tool measured. So the logo
+  files are the ones `find_logo.py` saved, the white logo is `svg_recolor.py`'s, the wall is `logo_wall.py`'s sizing of
+  the three saved logos.
+- **The order-system hook is run, not read.** The case's fixture copies `hook-test/run.py` and the skill tests' own
+  stand-in for the API (`tests/mock_api.py`) into the workspace; the prompt asks for the hook to pass
+  `python3 hook-test/run.py`, which runs it twice as the order system would (a retry) and passes only when it reserved
+  the link with a POST first, sent the proof to that `prf_` link, made no second link or second send on the retry, sent
+  the key only in the Authorization header, and ended with exit 0. The grader binds to that run's passed verdict, and
+  the agent may not write or edit anything in `hook-test/`.
 - **Real export cases** (web AR, hero video, STL check, proof check): `fixture.sh` puts real files in the workspace
   first (a glTF 2.0 GLB and its USDZ, an H.264 MP4 at 1920 x 1080, a binary STL 80 mm wide, the hosted sample proof
   sheet). The page must reference those files and no other model or video file, and the bound graders require the
