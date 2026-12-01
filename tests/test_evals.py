@@ -192,16 +192,26 @@ def test_explain_mock_answers_for_the_requested_product():
     assert violates(expect, {}) and violates(expect, {"product": "wristbands"}) is None
     out = render(body, {"product": "silicone wristbands"}, MOCKS)
     assert json.loads(out)["product"] == "silicone wristbands" and "for silicone wristbands" in out
-    cases = {"print-proof-key-cards-howto": (["hotel key cards", "Key cards", "RFID key card"], ["folding box", "wristbands"]),
-             "print-proof-packaging": (["folding box", "folding boxes", "packaging", "Box packaging"], ["hotel key cards", "lanyards"])}
+    cases = {
+        "print-proof-key-cards-howto": (
+            ["hotel key cards", "Hotel key cards", "key cards", "hotel key card", "RFID hotel key cards"],
+            ["keyboard", "monkey", "keyboards", "monkey cards", "key", "folding box", "wristbands", "hotel key cards "]),
+        "print-proof-packaging": (
+            ["folding box", "folding boxes", "Folding box", "packaging", "folding carton", "folding box packaging"],
+            ["pox", "bac", "box", "boxing gloves", "backpack", "hotel key cards", "lanyards", "folding box!"]),
+    }
     for case, (good, bad) in cases.items():
         folder = os.path.join(EVALS, case, "mocks", "proofscene")
         expect, body = mock(os.path.join(folder, "explain_3d_proofs.md"))
+        assert isinstance(expect["product"], list), "exact accepted phrases, not a pattern"
         for p in good:
             assert violates(expect, {"product": p}) is None, (case, p)
             assert p in render(body, {"product": p}, folder)
         for p in bad:
             assert violates(expect, {"product": p}), (case, p)
+        # the prompt's own words are among the accepted phrases
+        prompt = front(os.path.join(EVALS, case, "prompt.md"))[1].lower()
+        assert any(p.lower() in prompt for p in expect["product"]), case
 
 
 # ---------------------------------------------------------------- fixtures: real exported files
