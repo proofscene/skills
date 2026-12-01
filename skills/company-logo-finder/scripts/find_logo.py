@@ -1827,6 +1827,10 @@ class _PageParser(html.parser.HTMLParser):
             return False
         if not self._own_host(target.hostname):
             return False
+        # a sub-site's homepage (stories.nos.nl on nos.nl: a sub-brand) is not the company's home link; a language's is
+        host, page = _bare_host(target.hostname), _bare_host(urllib.parse.urlsplit(self.page_url).hostname)
+        if host != page and host.endswith("." + page) and not re.fullmatch(r"[a-z]{2}(?:-[a-z]{2})?", host[:-len(page) - 1]):
+            return False
         return re.fullmatch(r"/?(?:[a-z]{2}(?:[-_][a-z]{2,4})?/?)?", target.path or "/", re.I) is not None
 
     def _is_offsite(self, href):
@@ -2658,7 +2662,7 @@ def page_candidates(parser, page_url, brand):
         out = []
         for cand in sorted(cands, key=lambda c: (-c["score"], c["order"])):
             ident = cand.get("data_url") or (cand["url"] if cand["inline"] is None else
-                                             hashlib.sha256(cand["inline"]).hexdigest())
+                                             _drawing_key(cand["inline"], "svg"))
             if ident in seen:
                 continue
             seen.add(ident)
@@ -2728,6 +2732,62 @@ def _load_sprites(cands, args, budget):
             continue
         out.append(cand)
     return out
+
+
+_WRAPPERS = {"svg", "g", "symbol", "a", "switch"}
+_BOX_ATTRS = {"viewBox", "viewbox", "width", "height", "x", "y", "preserveAspectRatio"}
+
+
+def _drawing_key(data, ext):
+    """What a file draws, without what does not change the drawing (ids, classes, labels, data- and aria- attributes,
+    titles, how its shapes are grouped, the box around them; a PNG's chunks other than its pixels), so the same logo
+    met twice (nos.nl's header and footer, ford.com's oval drawn in place and as a nested <svg>) is saved once."""
+    try:
+        if ext == "svg":
+            root = ET.fromstring(data)
+            names = {}
+            for el in root.iter():
+                if el.get("id"):
+                    names.setdefault(el.get("id"), "i%d" % len(names))
+            styled = any(svg_sanitize._split(el.tag)[1] == "style" for el in root.iter())
+            dropped = {"id", "role", "focusable", "tabindex", "lang", "version"} | (set() if styled else {"class"})
+
+            def norm(value):
+                return re.sub(r"#([\w.:-]+)", lambda m: "#" + names.get(m.group(1), m.group(1)), value)
+
+            def attrs(el):
+                return tuple(sorted((svg_sanitize._split(k)[1], norm(v)) for k, v in el.attrib.items()
+                                    if svg_sanitize._split(k)[1] not in dropped
+                                    and not svg_sanitize._split(k)[1].startswith(("data-", "aria-"))))
+
+            def walk(el, inherited, out):
+                # a shape with what its groups give it (paint, transforms), not the groups themselves
+                tag = svg_sanitize._split(el.tag)[1]
+                if tag in ("title", "desc", "metadata"):
+                    return
+                if tag in _WRAPPERS:
+                    own = tuple(a for a in attrs(el) if a[0] not in _BOX_ATTRS)
+                    for child in el:
+                        walk(child, inherited + own, out)
+                    return
+                text = norm((el.text or "").strip()) if tag in ("text", "tspan", "style", "textPath") else ""
+                out.append((tag, attrs(el), inherited, text, [walk_all(c) for c in el]))
+
+            def walk_all(el):
+                out = []
+                walk(el, (), out)
+                return out
+
+            return "svg:" + hashlib.sha256(repr(walk_all(root)).encode("utf-8")).hexdigest()
+        if ext == "png":
+            info = png_info(data)
+            if info.get("raw") is not None:
+                shape = repr([info.get(k) for k in ("width", "height", "color_type", "bit_depth", "interlace", "trns",
+                                                    "plte")])
+                return "png:" + hashlib.sha256(shape.encode("ascii") + info["raw"]).hexdigest()
+    except Exception:  # what cannot be read is compared byte for byte
+        pass
+    return hashlib.sha256(data).hexdigest()
 
 
 def _dark_first(got, prefer=None):
@@ -2811,6 +2871,15 @@ def from_site(host, args, budget):
         result["candidates"] = listed(best + fallback)
         more, skipped_more = collect(order_candidates(fallback, args.prefer), room, budget)
         got, skipped = more, skipped + skipped_more
+    drawn = set()
+    for entry in list(got):
+        key = _drawing_key(entry[2], entry[1])
+        if key in drawn:
+            got.remove(entry)
+            skipped.append({k: entry[0][k] for k in ("id", "found_in", "url") if entry[0].get(k) and
+                            not str(entry[0][k]).startswith("data:")})
+            skipped[-1]["reason"] = "the same drawing as a file already saved"
+        drawn.add(key)
     got = _dark_first(got, args.prefer)[:args.max]
     result["skipped"] = skipped
     if problems:

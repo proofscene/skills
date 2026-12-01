@@ -1262,3 +1262,58 @@ def test_shapes_at_negative_coordinates_keep_their_place():
            'height="40" fill="#00095b"/><path fill="#fff" d="M-40 10%sz"/></svg>' % zigzag).encode()
     assert fl._shape_box(ET.fromstring(svg)[0], "rect") == (-50.0, -20.0, 50.0, 20.0)
     assert fl._svg_is_light(svg) is False
+
+
+def test_no_key_one_drawing_once_and_no_sub_brand(run, site, tmp_path):
+    """nos.nl, Codex round 4: --max 3 saved the wordmark, the same wordmark again from the footer (other attributes
+    only) and the "NOS Stories" mark, which sits in a link to stories.nos.nl."""
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "3", env_extra=on_page(site, "/sub-brand"))
+    assert r.code == 0, r.out + r.err
+    svgs = [(out / os.path.basename(f["path"])).read_text(encoding="utf-8") for f in r.json["files"]]
+    assert len(svgs) == 2, svgs
+    assert ['fill="#111111"' in s for s in svgs] == [True, False] and 'fill="#ffffff"' in svgs[1]
+    assert [f["light"] for f in r.json["files"]] == [False, True]
+    assert not any("783cdc" in s for s in svgs)
+
+
+def test_no_key_the_same_drawing_is_one_candidate():
+    from mock_site import SUB_BRAND
+    parser = fl._PageParser("https://acme-rockets.com/", "acme-rockets")
+    parser.feed(SUB_BRAND.decode())
+    parser.close()
+    best, _ = fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets")
+    inline = [c["inline"].decode() for c in best if c["found_in"] == "inline-svg"]
+    assert len(inline) == 2 and sum('fill="#111111"' in s for s in inline) == 1
+
+
+def test_no_key_a_file_saved_twice_under_two_names_is_saved_once(run, site, tmp_path):
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "2",
+            env_extra=on_page(site, "/copies"))
+    assert r.code == 0, r.out + r.err
+    assert files_of(r) == ["acme-logo.svg", "acme-mark.svg"]
+    assert any(s.get("reason") == "the same drawing as a file already saved" for s in r.json["skipped"])
+
+
+def test_drawing_key_ignores_what_draws_nothing():
+    from mock_api import png_bytes
+    a = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><defs><linearGradient id="g1"/></defs>'
+         b'<path d="M0 0h9v9H0z" fill="url(#g1)"/></svg>')
+    b = (b'<svg xmlns="http://www.w3.org/2000/svg" width="90" class="x" viewBox="0 0 9 9" aria-label="Acme"><title>A'
+         b'</title><defs><linearGradient id="other"/></defs><path d="M0 0h9v9H0z" fill="url(#other)" data-k="1"/></svg>')
+    c = a.replace(b'h9v9', b'h9v8')
+    assert fl._drawing_key(a, "svg") == fl._drawing_key(b, "svg") != fl._drawing_key(c, "svg")
+    # ford.com: the oval drawn in place in an 80 x 30 box and as a nested <svg> in an 84 x 33 one is one logo
+    oval = b'<path d="M40 0C18 0 0 7 0 15s18 15 40 15 40-7 40-15S62 0 40 0Z" fill="#00095B"/>'
+    in_place = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 30"><g>' + oval + b'</g></svg>'
+    nested = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 84 33"><svg viewBox="0 0 80 30" width="100%" '
+              b'height="100%">' + oval + b'</svg></svg>')
+    turned = in_place.replace(b'<g>', b'<g transform="rotate(90)">')
+    assert fl._drawing_key(in_place, "svg") == fl._drawing_key(nested, "svg") != fl._drawing_key(turned, "svg")
+    png = png_bytes(64, 64, alpha=True)
+    text = b"tEXt" + b"Comment" + bytes(1) + b"made elsewhere"
+    with_text = (png[:33] + struct.pack(">I", len(text) - 4) + text + struct.pack(">I", zlib.crc32(text) & 0xFFFFFFFF) +
+                 png[33:])
+    assert with_text != png and fl._drawing_key(with_text, "png") == fl._drawing_key(png, "png")
+    assert fl._drawing_key(png_bytes(64, 63, alpha=True), "png") != fl._drawing_key(png, "png")
+

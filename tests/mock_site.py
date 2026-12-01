@@ -209,6 +209,23 @@ PROMO = b"""<!doctype html><html><head><title>Apple</title></head><body>
 </section></body></html>"""
 # segment.com opens twilio.com/en-us/segment: a product page on the parent company's site, whose icons, structured
 # data and header logo are the parent's (served at /en-us/acme-rockets on "localhost", another site's name)
+# nos.nl, Codex round 4: the header logo in a dark and a light version, the same drawing again in the footer with
+# other attributes, and a sub-brand's mark ("NOS Stories") in a link to a subdomain's homepage
+_WORD_PATHS = b'<path fill="%s" d="M0 0h30v40H0z"/><path fill="#e61e14" d="M40 0h30v40H40z" data-letter="o"/>'
+SUB_BRAND = (b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/"><svg viewBox="0 0 114 41" class="nav-logo nav--dark" data-variant="dark">""" + _WORD_PATHS % b"#111111"
+             + b"""</svg><svg viewBox="0 0 114 41" class="nav-logo nav--light" data-variant="light">""" +
+             _WORD_PATHS % b"#ffffff" + b"""</svg></a></header>
+<ul class="apps"><li><a href="https://stories.127.0.0.1/"><span class="app_logo"><svg width="60" height="60"
+viewBox="0 0 60 60"><circle cx="30" cy="30" r="30" fill="#783cdc"/><path fill="#fff" d="M15 20h30v20H15z"/></svg></span>
+<span>Acme Rockets Stories</span></a></li></ul>
+<footer><a href="/" aria-label="Logo Acme Rockets, link to the homepage"><svg viewBox="0 0 114 41" class="foot-logo x9"
+aria-label="Logo Acme Rockets, link to the homepage" data-variant="dark">""" + _WORD_PATHS % b"#111111" +
+             b"""</svg></a></footer></body></html>""")
+# the same logo file twice under two names (only an id and a class differ), then the mark
+COPIES = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body><header><a href="/">
+<img class="logo" src="/files/acme-logo.svg" alt="Acme Rockets"><img class="logo" src="/files/acme-logo-copy.svg"
+alt="Acme Rockets"><img class="logo" src="/files/acme-mark.svg" alt="Acme Rockets"></a></header></body></html>"""
 PARENT_PAGE = b"""<!doctype html><html><head><title>Acme Rockets Data Platform | Globex</title>
 <meta property="og:site_name" content="Globex"><meta property="og:logo" content="/files/cust4.svg">
 <link rel="mask-icon" href="/files/cust3.svg"><link rel="icon" type="image/svg+xml" href="/files/icon.svg">
@@ -344,7 +361,7 @@ PAGES = {"/acme": ACME, "/hostile": HOSTILE, "/sprite": SPRITE, "/sprite-offset"
          "/script-logo": SCRIPT_LOGO, "/structured": STRUCTURED, "/anchor-links": ANCHOR_LINKS,
          "/icon-sizes": ICON_SIZES, "/badges": BADGES, "/tagline-word": TAGLINE_WORD, "/site-name": SITE_NAME,
          "/white-unnamed": WHITE_UNNAMED, "/en-us/acme-rockets": PARENT_PAGE,
-         "/en-us/acme-rockets-named": PARENT_PAGE_NAMED}
+         "/en-us/acme-rockets-named": PARENT_PAGE_NAMED, "/sub-brand": SUB_BRAND, "/copies": COPIES}
 FILES = {
     **{"/files/%s.svg" % name: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
                                                  b'<path d="M0 0h120v%dH0z" fill="#%s"/></svg>' % (h, color))
@@ -362,6 +379,9 @@ FILES = {
     "/files/acme-logo-nav-white.png": ("image/png", wordmark_png(240, 60, b"\xff\xff\xff")),
     "/files/acme-logo-nav-black.png": ("image/png", wordmark_png(240, 60, b"\x1d\x1c\x1d")),
     "/files/sprite.svg": ("image/svg+xml", SPRITE_FILE),
+    "/files/acme-logo-copy.svg": ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" id="copy" class="c9" '
+                                                   b'viewBox="0 0 120 40"><title>Acme</title><path d="M0 0h120v36H0z" '
+                                                   b'fill="#e4572e" data-x="1"/></svg>'),
     "/files/acme-nav-a.png": ("image/png", wordmark_png(240, 60, bytes([255, 255, 255]))),
     "/files/acme-nav-b.png": ("image/png", wordmark_png(240, 60, bytes([29, 28, 29]))),
     "/files/VertiStudio_logo1.png": ("image/png", png_bytes(240, 80, alpha=True)),
