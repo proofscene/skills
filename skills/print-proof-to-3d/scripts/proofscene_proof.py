@@ -159,7 +159,8 @@ def load_key():
     if key:
         return key
     for line in read_dotenv().splitlines():
-        m = re.match(r"^\s*(?:export\s+)?PROOFSCENE_API_KEY\s*=\s*(.*?)\s*$", line)
+        # (the value is trimmed in Python: a pattern that trims it backtracks over a long run of spaces)
+        m = re.match(r"\s*(?:export\s+)?PROOFSCENE_API_KEY\s*=(.*)", line)
         if m:
             return m.group(1).strip().strip("'\"").strip()
     return ""
@@ -253,6 +254,23 @@ class SameOriginRedirects(urllib.request.HTTPRedirectHandler):
 
 
 API_OPENER = urllib.request.build_opener(SameOriginRedirects)
+MAX_JSON_DEPTH = 64  # an API answer nests a few levels; one nested deeper is not an answer (and would exhaust the stack)
+
+
+def read_json(raw):
+    """An API answer parsed; ValueError when it is not JSON or nests deeper than MAX_JSON_DEPTH."""
+    try:
+        value = json.loads(raw.decode("utf-8") or "{}")
+    except RecursionError:
+        raise ValueError("nested too deeply")
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (dict, list)):
+            if depth > MAX_JSON_DEPTH:
+                raise ValueError("nested too deeply")
+            stack.extend((x, depth + 1) for x in (item.values() if isinstance(item, dict) else item))
+    return value
 
 
 class Client:
@@ -278,14 +296,14 @@ class Client:
                 raw = res.read(4 * 1024 * 1024)
         except urllib.error.HTTPError as e:
             try:
-                parsed = json.loads(e.read(65536).decode("utf-8") or "{}")
+                parsed = read_json(e.read(65536))
             except (ValueError, UnicodeDecodeError):
                 parsed = {}
             raise ApiError(e.code, parsed)
         try:
-            answer = json.loads(raw.decode("utf-8") or "{}")
-        except ValueError:  # (UnicodeDecodeError is a ValueError too)
-            raise BadAnswer("not JSON")
+            answer = read_json(raw)
+        except ValueError as e:  # (UnicodeDecodeError is a ValueError too)
+            raise BadAnswer("nested too deeply" if str(e) == "nested too deeply" else "not JSON")
         if not isinstance(answer, dict):
             raise BadAnswer("not a JSON object")
         return answer

@@ -333,6 +333,10 @@ HIDDEN = [
     ("svg in UTF-16 BE", lambda: b"\xfe\xff" + svg_with("<title>%s</title>" % ACTIVE, "utf-16-be"), "svg"),
     ("svg with character references", lambda: svg_with("<title>%s</title>" % "".join("&#%d;" % ord(c) for c in ACTIVE)),
      "svg"),
+    ("svg in UTF-16 BE with character references", lambda: b"\xfe\xff" + svg_with(
+        "<title>%s</title>" % "".join("&#%d;" % ord(c) for c in ACTIVE), "utf-16-be"), "svg"),
+    ("svg in UTF-16 LE without a byte-order mark, with CSS escapes", lambda: svg_with(
+        "<style>.a{font-family:'%s'}</style>" % "".join("\\%x " % ord(c) for c in ACTIVE), "utf-16-le"), "svg"),
     ("svg with CSS escapes", lambda: svg_with("<style>.a{font-family:'%s'}</style>" % "".join(
         "\\%x " % ord(c) for c in ACTIVE)), "svg"),
     ("svg with %-escapes", lambda: svg_with('<a href="#%s"><path d="M0 0h1v1H0z"/></a>' % "".join(
