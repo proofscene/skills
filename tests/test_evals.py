@@ -100,8 +100,88 @@ def mock(path):
     return meta.get("expect") or {}, body.strip()
 
 
+def guard_limit(source):
+    """The eval runner's own check of an expect: /regex/ guard, ported line for line from Claude Code 2.1.333
+    (and checked against it in Node): (longest value it checks, None), or (None, why it refuses the guard). Its
+    dialect is literals, ".", escapes, classes and quantifiers on single atoms, ^ first and $ last; no groups,
+    alternation, backreferences or lookaround. A list in expect: is exact literals, compared case-sensitively."""
+    unbounded, choices, atoms, anchored, atom, after_q = 0, 1, 0, False, False, False
+    i = 0
+    while i < len(source):
+        c = source[i]
+        if c in "()|" or (c == "^" and i != 0) or (c == "$" and i != len(source) - 1):
+            return None, "outside the dialect: no groups, alternation or anchors inside"
+        if c in "^$":
+            anchored, atom, after_q = anchored or c == "^", False if c == "^" else atom, False if c == "^" else after_q
+            i += 1
+            continue
+        q = None
+        if c == "*":
+            q = (0, None)
+        elif c == "+":
+            q = (1, None)
+        elif c == "?":
+            if after_q:
+                after_q = False
+                i += 1
+                continue
+            q = (0, 1)
+        elif c == "{":
+            m = re.match(r"\{(\d+)(?:,(\d*))?\}", source[i:])
+            if m:
+                lo = int(m.group(1))
+                hi = lo if m.group(2) is None else (None if m.group(2) == "" else int(m.group(2)))
+                if hi is not None and hi < lo:
+                    return None, "max < min"
+                q = (lo, hi)
+                i += len(m.group(0)) - 1
+        if q is not None:
+            if not atom:
+                return None, "a quantifier must follow a single character, escape, or class"
+            atoms += (q[0] if q[1] is None else q[1]) - 1
+            if q[1] is None:
+                unbounded += 1
+            else:
+                choices *= q[1] - q[0] + 1
+            atom, after_q = False, True
+            i += 1
+            continue
+        after_q = False
+        if c == "\\":
+            if i + 1 >= len(source) or source[i + 1] in "123456789k":
+                return None, "a lone backslash or a backreference"
+            atom = source[i + 1] not in "bB"
+            atoms += atom
+            i += 2
+            continue
+        if c == "[":
+            i += 1
+            while i < len(source) and source[i] != "]":
+                i += 2 if source[i] == "\\" else 1
+            if i >= len(source):
+                return None, "unterminated class"
+        atom = True
+        atoms += 1
+        i += 1
+    budget = 50000000
+    if choices > budget:
+        return None, "too many optional/bounded repeats"
+
+    def cost(n):
+        c = 1.0
+        for w in range(1, unbounded + 1):
+            c = c * (n + w) / w
+        return (1 if anchored else max(1, n)) * c * choices * (n + atoms)
+
+    lo, hi = 0, 8192
+    while lo < hi:
+        mid = -(-(lo + hi) // 2)
+        lo, hi = (mid, hi) if cost(mid) <= budget else (lo, mid - 1)
+    return (lo, None) if lo >= 16 else (None, "no useful length under the matching budget")
+
+
 def violates(expect, call):
-    """The documented expect: semantics: a type name, a /regex/flags, a literal, or a list of allowed literals."""
+    """The runner's expect: semantics: a type name, a /regex/flags guard, a literal, or a list of allowed literals."""
     for key, rule in expect.items():
         if key not in call:
             return "%s missing" % key
@@ -115,12 +195,31 @@ def violates(expect, call):
                 return "%s is not a %s" % (key, rule)
         elif isinstance(rule, str) and rule.startswith("/"):
             body, _, flags = rule[1:].rpartition("/")
-            assert not re.search(r"[|()]", body), "the expect dialect has no groups or alternation: %s" % rule
-            if not re.search(body, str(value), re.I if "i" in flags else 0):
+            longest, problem = guard_limit(body)
+            assert problem is None and set(flags) <= set("is"), "the runner refuses the guard %s: %s" % (rule, problem)
+            if len(str(value)) > longest:
+                return "%s is %d characters, more than %s checks (%d)" % (key, len(str(value)), rule, longest)
+            if not re.search(body, str(value), (re.I if "i" in flags else 0) | (re.S if "s" in flags else 0)):
                 return "%s=%r does not match %s" % (key, value, rule)
         elif value != rule:
             return "%s=%r is not %r" % (key, value, rule)
     return None
+
+
+def test_the_guard_check_is_the_runners():
+    """Limits the runner itself reported (its D() run in Node) for these guards."""
+    assert guard_limit(r"^[a-z -]*\bbox[e]?[s]?\b[a-z -]*$") == (289, None)
+    assert guard_limit(r"^[a-z -]*\bkey[ -]?cards?\b[a-z -]*$") == (288, None)
+    assert guard_limit(r"^[a-z0-9][a-z0-9.-]*[a-z0-9]$") == (7069, None)
+    assert guard_limit(r"^a? ?f?o?l?d?i?n?g? ?[abc]{0,10}$") == (4418, None)
+    assert guard_limit(r"^[adfgilno -]{0,10}\bp?a?c?k?[abc][aog][irx][ent]?[gos]?n?s?\b[ packging-]{0,10}$") == (1583, None)
+    for refused in (r"^(box|carton)$", r"^box|carton$", r"^a(?=b)", r"^\bx\1$", r"^\b+x$", r"x^", r"[ab", "a{3,1}",
+                    r"^a? ?f?o?l?d?i?n?g? ?p?a?c?k?[abc][aog][irx][ent]?[gos]?n?s?\b[ packging-]{0,10}$"):
+        assert guard_limit(refused)[0] is None, refused
+    # a value longer than the guard checks is refused, as the runner refuses it
+    key_cards = {"product": r"/^[a-z -]*\bkey[ -]?cards?\b[a-z -]*$/i"}
+    assert violates(key_cards, {"product": "key cards " + "x" * 278}) is None
+    assert "more than" in violates(key_cards, {"product": "key cards " + "x" * 279})
 
 
 def render(body, call, folder):
@@ -203,10 +302,17 @@ def test_explain_mock_answers_for_the_requested_product():
              "RFID hotel key cards", "hotel key-cards", "key cards for the Harbor Hotel"],
             ["keyboard", "monkey", "keyboards", "monkey cards", "key", "key cardboard", "folding box", "wristbands",
              "hotel key cards!"]),
+        # The runner has no alternation (see guard_limit), so one pattern spells the phrases from letter classes:
+        # words before only from the letters of "a folding", after only from " packaging", and the word from
+        # classes that make box, boxes, carton, cartons and packaging. It cannot refuse every other word made
+        # of those letters ("old box", "cart"), and it refuses box words outside the list ("gift box").
         "print-proof-packaging": (
-            ["folding box", "folding boxes", "Folding Box", "FOLDING BOXES", "a folding box", "box",
-             "folding box packaging", "Box Packaging"],
-            ["pox", "bac", "boxing gloves", "backpack", "inbox", "hotel key cards", "lanyards", "folding box!"]),
+            ["folding box", "folding boxes", "Folding Box", "FOLDING BOXES", "a folding box", "box", "boxes",
+             "carton", "cartons", "packaging", "Packaging", "folding carton", "folding cartons", "Folding Cartons",
+             "a folding carton", "folding-box", "folding box packaging", "Box Packaging", "carton packaging"],
+            ["lunch box", "a lunch box", "lunchbox", "pox", "bac", "inbox", "mailbox", "toolbox", "sandbox", "xbox",
+             "boxing", "boxing gloves", "backpack", "cartoon", "cargo", "gift box", "carton of milk",
+             "hotel key cards", "lanyards", "folding box!"]),
     }
     for case, (good, bad) in cases.items():
         folder = os.path.join(EVALS, case, "mocks", "proofscene")

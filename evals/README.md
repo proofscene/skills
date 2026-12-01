@@ -11,9 +11,14 @@ and with the skill it targets (`tags: [positive, 3d-logo-animation]`), so `--tag
 - `show_logo_in_3d` needs `website` as a bare lowercase host and a `goal`, and returns only the route for that goal
   (`fixtures/<goal>.txt`). The 3D cases have their own mock in `<case>/mocks/proofscene/` that requires the exact site,
   goal and, for the gold reel, the finish: any other call ends the run with score 0 (`aborted` in the result).
-- `explain_3d_proofs` needs a `product` and answers for it; the key-card and packaging cases require that product as
-  whole words in any case ("Hotel Key Cards", "hotel room key card", "a folding box"), never a word that only contains
-  it (keyboard, monkey, pox, bac).
+- `explain_3d_proofs` needs a `product` and answers for it; the key-card case requires key cards as whole words in
+  any case ("Hotel Key Cards", "hotel room key card"), never a word that only contains them (keyboard, monkey). The
+  packaging case takes box, boxes, carton, cartons or packaging, alone or as "folding box", "folding cartons", "box
+  packaging", in any case, and refuses other products (lunch box, gift box, inbox, pox, bac). The runner's `expect:`
+  guards have no groups or alternation (a list is exact literals, case-sensitive), so this one pattern spells the
+  phrases from letter classes: words before it only from the letters of "a folding", words after only from
+  " packaging". It cannot refuse every other string made of those letters ("old box", "cart" pass).
+  `tests/test_evals.py` checks every guard with a port of the runner's own guard check.
 - `find_company_logo` echoes the website.
 
 ## What a pass means
