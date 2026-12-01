@@ -1179,13 +1179,26 @@ _NEAR_WHITE = {"white", "snow", "ivory", "ghostwhite", "whitesmoke", "floralwhit
                "aliceblue", "honeydew", "linen", "oldlace", "lavenderblush", "beige", "cornsilk", "gainsboro"}
 
 
+def _css_rules(text):
+    """(selectors, declarations) of each innermost rule in a style sheet, found from the places of its braces in one
+    pass (a pattern for "selectors, brace, declarations, brace" was matched again from every character of a sheet
+    without braces)."""
+    braces = [(m.start(), m.group()) for m in re.finditer(r"[{}]", text)]
+    rules, last = [], -1
+    for (at, brace), (end, close) in zip(braces, braces[1:] + [(None, None)]):
+        if brace == "{" and close == "}" and text[last + 1:at]:
+            rules.append((text[last + 1:at], text[at + 1:end]))
+        last = at
+    return rules
+
+
 def _style_rules(root):
     """Paint set by a <style> element for a class or an id (.st0{fill:#fff})."""
     rules = {}
     for el in root.iter():
         if svg_sanitize._split(el.tag)[1] != "style" or not el.text:
             continue
-        for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", el.text):
+        for selectors, body in _css_rules(el.text):
             decls = {}
             for decl in body.split(";"):
                 k, _, v = decl.partition(":")
@@ -1198,7 +1211,9 @@ def _style_rules(root):
     return rules
 
 
-_PATH_RE = re.compile(r"([MmLlHhVvCcSsQqTtAaZz])|([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)")
+# a number written one way only (a run of digits splits one way), so no pattern here backtracks on a long one
+_NUMBER_RE = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
+_PATH_RE = re.compile(r"([MmLlHhVvCcSsQqTtAaZz])|(" + _NUMBER_RE.pattern + ")")
 _PATH_ARGS = {"m": 2, "l": 2, "h": 1, "v": 1, "c": 6, "s": 4, "q": 4, "t": 2, "a": 7, "z": 0}
 
 
@@ -1251,7 +1266,8 @@ def _shape_box(el, name):
     def num(k):
         # (a size is never negative; a place can be: a badge at x="-50" stays left of the origin)
         try:
-            value = float(re.sub(r"[a-z%]+$", "", (el.get(k) or "0").strip().lower()) or 0)
+            # (the unit stripped without a pattern: r"[a-z%]+$" was matched again from each letter of a long value)
+            value = float((el.get(k) or "0").strip().lower().rstrip("abcdefghijklmnopqrstuvwxyz%") or 0)
         except ValueError:
             return 0.0
         if not math.isfinite(value):
@@ -1260,7 +1276,7 @@ def _shape_box(el, name):
     if name == "path":
         return _path_box(el.get("d"))
     if name in ("polygon", "polyline"):
-        values = [float(v) for v in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", el.get("points") or "")]
+        values = [float(v) for v in _NUMBER_RE.findall(el.get("points") or "")]
         return _box(values[0::2], values[1::2])
     if name == "rect":
         return (num("x"), num("y"), num("x") + num("width"), num("y") + num("height"))
@@ -1351,8 +1367,8 @@ def _read_paints(root):
             weight = max(_area(box), 1.0)
             # a rectangle, a circle or a path of a few strokes (a tile, a badge, a cube's face), not letters
             simple = name in ("rect", "circle", "ellipse") or (
-                name in ("path", "polygon") and len(re.findall(r"[A-Za-z]", el.get("d") or "") or
-                                                    re.findall(r"[\d.]+[\s,]+[\d.]+", el.get("points") or "")) <= 12)
+                name in ("path", "polygon") and (len(re.findall(r"[A-Za-z]", el.get("d") or "")) or
+                                                 len(re.findall(r"[\d.]+", el.get("points") or "")) // 2) <= 12)
             if fill.lower() not in ("none", "transparent") and d.get("fill-opacity") not in ("0", "0.0"):
                 add(out, [(fill, weight, box, simple)])
             if stroke.lower() not in ("none", "transparent"):
@@ -1768,6 +1784,9 @@ MAX_INLINE_SVGS = 1000
 MAX_SVG_CHARS = 512 * 1024
 MAX_PAGE_CSS = 512 * 1024
 _SVG_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+# a label (aria-label, title, alt) is read to this length: a long one is a sentence, and a container's label is
+# compared once for every picture inside it
+MAX_LABEL = 300
 _ATTR_NAME_RE = re.compile(r"^[a-z_][a-z0-9_.-]*(?::[a-z_][a-z0-9_.-]*)?$")
 # a class or file name that says the picture is drawn for dark backgrounds (logo-white.svg, c-slacklogo--white)
 _LIGHT_HINT_RE = re.compile(r"(?<![a-z])(?:white|light|inverse|inverted|invert|reverse|reversed|negative|knockout|"
@@ -1819,10 +1838,12 @@ _LOGO_WORDS = {"logo", "logos", "logotype", "logotipo", "logotyp", "wordmark"}
 WALL_SIZE = 3
 # a file name a company gives its own logo variants (logo-dark.svg, site-logo_white.png, logo2.png, the bundler's
 # logo.3f2a1b.svg): never a wall
-_OWN_FILE_RE = re.compile(r"^(?:site|main|header|brand|company|nav|footer|mobile|sticky)?[-_]?logo(?:[-_.]?(?:dark|"
-                          r"light|white|black|colou?r|mono|mark|full|small|large|icon|horizontal|vertical|stacked|"
-                          r"primary|secondary|inverse|inverted|reversed|footer|header|mobile|sticky|retina|"
-                          r"[0-9a-f]{6,}|\d+(?:x\d*)?))*\.(?:svg|png|webp|avif|gif|jpe?g)$")
+# (each part after the first starts with its own separator and a hash or a number is one run of hex digits, so a name
+# is read one way only: with optional separators, "logo" and 26 digits took 22 seconds to refuse)
+_OWN_FILE_RE = re.compile(r"^(?:site|main|header|brand|company|nav|footer|mobile|sticky)?[-_]?logo(?:\d+(?:x\d*)?)?"
+                          r"(?:[-_.](?:dark|light|white|black|colou?r|mono|mark|full|small|large|icon|horizontal|"
+                          r"vertical|stacked|primary|secondary|inverse|inverted|reversed|footer|header|mobile|sticky|"
+                          r"retina|[0-9a-f]+(?:x\d+)?))*\.(?:svg|png|webp|avif|gif|jpe?g)$")
 # the class a site gives its own logo in another place (footer-logo, mobile-logo, custom-logo, c-header__logo): never
 # a wall
 _OWN_CLASS_RE = re.compile(r"(?:^|[-_])(?:site|main|header|brand|company|nav|navbar|footer|mobile|sticky|desktop|"
@@ -1919,7 +1940,7 @@ class _PageParser(html.parser.HTMLParser):
         super().__init__(convert_charrefs=True)
         self.page_url = page_url
         self.brand = _squash(brand)
-        self.stack = []
+        self.stack, self._open = [], {}
         self.svgs, self.icons, self.imgs, self.metas, self.jsonld, self.scripts = [], [], [], {}, [], []
         self.base, self.title, self.css = None, "", ""
         self._svg = None
@@ -1972,7 +1993,7 @@ class _PageParser(html.parser.HTMLParser):
         d = dict(attrs)
         hint = " ".join((v or "") for k, v in attrs if k in _HINT_ATTRS).lower()
         cls = " ".join((v or "") for k, v in attrs if k in ("class", "id")).lower()
-        label = " ".join((v or "") for k, v in attrs if k in _LABEL_ATTRS).strip()
+        label = " ".join((v or "") for k, v in attrs if k in _LABEL_ATTRS).strip()[:MAX_LABEL]
         ctx = dict(self._ctx())
         for near in ("logo", "home", "alabel_near"):
             ctx[near] = max(0, ctx[near] - 1)
@@ -2030,16 +2051,18 @@ class _PageParser(html.parser.HTMLParser):
         self._svg_add("<%s%s%s>" % (name, "".join(out), "/" if closed else ""))
         if not closed:
             cap["stack"].append(name)
+            cap["open"][name] = cap["open"].get(name, 0) + 1
             if name == "title":
                 cap["in_title"] = True
 
     def _svg_close(self, tag):
         cap = self._svg
         name = tag if _SVG_NAME_RE.match(tag) else "x-dropped"
-        if name not in cap["stack"]:
+        if not cap["open"].get(name):  # (counted: a stray end tag never walks the whole stack)
             return
         while cap["stack"]:
             top = cap["stack"].pop()
+            cap["open"][top] -= 1
             self._svg_add("</%s>" % top)
             if top == "title":
                 cap["in_title"] = False
@@ -2069,9 +2092,9 @@ class _PageParser(html.parser.HTMLParser):
         ctx, hint, cls, label = self._child_ctx(tag, attrs)
         d = {k: (v or "") for k, v in attrs}
         if tag == "svg":
-            self._svg = {"parts": [], "stack": [], "ctx": ctx, "hint": hint, "cls": cls, "title": "",
+            self._svg = {"parts": [], "stack": [], "open": {}, "ctx": ctx, "hint": hint, "cls": cls, "title": "",
                          "in_title": False, "size": 0, "too_big": False, "order": len(self.svgs),
-                         "label": " ".join(d.get(k, "") for k in _LABEL_ATTRS),
+                         "label": " ".join(d.get(k, "") for k in _LABEL_ATTRS)[:MAX_LABEL],
                          "drawn": (d.get("width"), d.get("height")), "vb": d.get("viewbox")}
             self._svg_open(tag, attrs, closed=False, root=True)
             return
@@ -2082,7 +2105,7 @@ class _PageParser(html.parser.HTMLParser):
                                                         "data-lazy-srcset", "srcset", "src")]
             urls = [s.split()[0].rstrip(",") for s in sources if s]
             real = [u for u in urls if not u.startswith("data:")]
-            label = " ".join(d.get(k, "") for k in _LABEL_ATTRS)
+            label = " ".join(d.get(k, "") for k in _LABEL_ATTRS)[:MAX_LABEL]
             # the <source> files of a <picture> (an SVG beside the PNG fallback) are the same picture
             for src in (self._picture or []) + (real or urls)[:1]:
                 self._add_img(src, ctx, hint, cls, label, (d.get("width"), d.get("height")))
@@ -2113,6 +2136,7 @@ class _PageParser(html.parser.HTMLParser):
             self._raw, self._buf = "style", []
         if tag not in _VOID:
             self.stack.append((tag, ctx))
+            self._open[tag] = self._open.get(tag, 0) + 1
 
     def handle_startendtag(self, tag, attrs):
         if self._svg is not None:
@@ -2143,10 +2167,15 @@ class _PageParser(html.parser.HTMLParser):
             self._raw = None
         if tag == "picture":
             self._picture = None
-        for i in range(len(self.stack) - 1, -1, -1):
-            if self.stack[i][0] == tag:
-                del self.stack[i:]
-                break
+        # (a count of each open tag, so an end tag that closes nothing never walks the whole stack: a page of 100,000
+        # open <div> and 100,000 stray </span> took hours)
+        if self._open.get(tag):
+            for i in range(len(self.stack) - 1, -1, -1):
+                if self.stack[i][0] == tag:
+                    for closed, _ in self.stack[i:]:
+                        self._open[closed] -= 1
+                    del self.stack[i:]
+                    break
 
     def handle_data(self, data):
         if self._svg is not None:
@@ -2164,13 +2193,19 @@ class _PageParser(html.parser.HTMLParser):
                 self._finish_svg()
 
 
+def _title_parts(title, marks="|–—:·•-"):
+    """A page title's parts ("Harvest | Time tracking"), its spaces made single first, so the split is linear (a run
+    of spaces with no mark after it was matched again from each space)."""
+    return re.split(" [%s] " % re.escape(marks), " ".join((title or "").split()))
+
+
 def _page_names(parser, brand):
     """The company's names: the domain's word, og:site_name, the JSON-LD Organization's name, application-name, and
     the page title's parts that name the company ("Harvest | Time tracking" on getharvest.com gives Harvest, never
-    the tagline)."""
-    names = [brand] + [n.strip() for n in (parser.metas.get("og:site_name"), _jsonld_name(parser.jsonld),
-                                           parser.metas.get("application-name")) if n and n.strip()]
-    for part in re.split(r"\s+[|–—:·•-]\s+", parser.title or "")[:3]:
+    the tagline). Each is read to 100 characters (each one is compared with every picture's label)."""
+    names = [brand] + [n.strip()[:100] for n in (parser.metas.get("og:site_name"), _jsonld_name(parser.jsonld),
+                                                 parser.metas.get("application-name")) if n and n.strip()]
+    for part in _title_parts(parser.title)[:3]:
         part = part.strip()
         squashed = _squash(part)
         if not squashed or squashed in _PLAIN_WORDS:
@@ -2269,7 +2304,7 @@ def _aspect(drawn, view_box=None):
 
 def _own_variant(pic):
     """The company's own logo in another place or color (footer-logo, logo-white.svg, logo.3f2a1b.svg)."""
-    if pic.get("file") and _OWN_FILE_RE.match(pic["file"]):
+    if pic.get("file") and len(pic["file"]) <= 200 and _OWN_FILE_RE.match(pic["file"]):
         return True
     words = (pic.get("cls") or "").split() + [pic["ctx"].get("logo_word") or ""]
     return any(_OWN_CLASS_RE.search(w) for w in words if w)
@@ -2289,6 +2324,13 @@ def _kind_of(url, type_attr=""):
         if path.endswith(ext):
             return kind
     return None
+
+
+def _icon_size(sizes):
+    """The largest width in an icon's sizes ("180x180", "16x16 32x32"): at most five digits a side, read from the first
+    200 characters (an unbounded digit pattern was matched again from each digit of a long run, and int() refuses a
+    number of 4,300 digits)."""
+    return max([int(n) for n in re.findall(r"(\d{1,5})x\d{1,5}", (sizes or "")[:200])] or [0])
 
 
 def _jsonld_logos(node, depth=0):
@@ -2359,7 +2401,7 @@ def _script_logos(scripts):
 def _json_or_none(text):
     try:
         return json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # (a page's JSON nested 100,000 deep)
         return None
 
 
@@ -2367,7 +2409,7 @@ def _jsonld_name(blocks):
     for block in blocks:
         try:
             data = json.loads(block)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         nodes = data.get("@graph", [data]) if isinstance(data, dict) else data if isinstance(data, list) else []
         for node in nodes if isinstance(nodes, list) else []:
@@ -2712,7 +2754,7 @@ def page_candidates(parser, page_url, brand):
     for block in parser.jsonld:
         try:
             data = json.loads(block)
-        except ValueError:
+        except (ValueError, RecursionError):  # (JSON nested deeper than Python reads: no logo there)
             continue
         for url, name in list(_jsonld_logos(data))[:5]:
             # the logo of a node with another name (intercom.com's Fin) is not the company's
@@ -2757,7 +2799,7 @@ def page_candidates(parser, page_url, brand):
     groups = {}
     for icon in parser.icons:
         kind = _kind_of(icon["href"], icon["type"])
-        size = max([int(n) for n in re.findall(r"(\d+)x\d+", icon["sizes"])] or [0])
+        size = _icon_size(icon["sizes"])
         group = "mask" if "mask-icon" in icon["rels"] else "apple" if "icon" not in icon["rels"] else kind
         groups.setdefault(group, []).append((size, icon))
     largest = {id(icon) for group in groups.values()
@@ -2766,7 +2808,7 @@ def page_candidates(parser, page_url, brand):
         if id(icon) not in largest:
             continue
         rels, kind = icon["rels"], _kind_of(icon["href"], icon["type"])
-        size = max([int(n) for n in re.findall(r"(\d+)x\d+", icon["sizes"])] or [0])
+        size = _icon_size(icon["sizes"])
         if "mask-icon" in rels:
             add("mask-icon", icon["href"], 80, kind=kind or "svg")
         elif rels & {"apple-touch-icon", "apple-touch-icon-precomposed"}:
@@ -2963,7 +3005,7 @@ def site_name(parser, brand):
     name = (parser.metas.get("og:site_name") or "").strip() or _jsonld_name(parser.jsonld) or \
         (parser.metas.get("application-name") or "").strip()
     if not name and parser.title:
-        parts = [p.strip() for p in re.split(r"\s+[|\u2013\u2014:-]\s+", parser.title) if p.strip()]
+        parts = [p.strip() for p in _title_parts(parser.title, "|\u2013\u2014:-") if p.strip()]
         name = next((p for p in parts if brand and _squash(brand) in _squash(p)), "")
     return (name or brand.replace("-", " ").title())[:80]
 

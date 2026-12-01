@@ -1401,3 +1401,122 @@ def test_no_key_copies_of_one_file_never_fill_the_slots(run, site, tmp_path):
     assert files_of(r) == ["acme-logo.svg", "icon.svg", "acme-mark.svg"]
     assert len([s for s in r.json["skipped"] if s.get("reason") == "the same drawing as a file already saved"]) == 3
 
+
+
+# ---------------------------------------------------------------- round 6: every read of page text in linear time
+
+LONG = 100000   # characters of one kind: the size an attacker's page or logo file can hold many times over
+
+
+def read_page(doc, url="https://acme-rockets.com/"):
+    parser = fl._PageParser(url, "acme-rockets")
+    parser.feed(doc)
+    parser.close()
+    return parser
+
+
+def svg_of(inner):
+    return ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">%s</svg>' % inner)
+
+
+NAMES = ["acme-rockets", "Acme Rockets"]
+ALLOWED = fl._Allowed({"acme", "rockets"}, ["acmerockets"])
+LINEAR_CASES = {
+    # the light check's style sheet, sizes and points (logo files up to 10 MB, inline SVGs up to 512 KB)
+    "style sheet without braces": lambda: fl._style_rules(svg_of("<style>%s</style>" % ("a" * LONG))),
+    "style sheet of open braces": lambda: fl._style_rules(svg_of("<style>%s</style>" % ("a{" * LONG))),
+    "length with a long unit": lambda: fl._shape_box(svg_of('<rect x="%s1"/>' % ("a" * LONG))[0], "rect"),
+    "points without separators": lambda: fl._paints(svg_of('<polygon points="%s" fill="#000"/>' % ("1" * LONG))),
+    "path of digits": lambda: fl._path_box("M" + "1" * LONG + "!"),
+    # names, labels, classes and file names of pictures
+    "own file name of digits": lambda: fl._OWN_FILE_RE.match("logo" + "1" * 40 + "!"),
+    "own file name of parts": lambda: fl._OWN_FILE_RE.match("logo" + "-1" * LONG + "!"),
+    "own class": lambda: (fl._OWN_CLASS_RE.search("-site" * (LONG // 5) + "!"),
+                          fl._OWN_CLASS_RE.search("logo" + "-dark" * (LONG // 5) + "!")),
+    "class and label hints": lambda: [r.search(s) for s in ("a" * LONG, "-" * LONG, "logo" * (LONG // 4))
+                                      for r in (fl._WALL_RE, fl._ICON_RE, fl._HEADER_RE, fl._LOGO_RE, fl._CONTROL_RE,
+                                                fl._CARD_RE, fl._LIGHT_HINT_RE)],
+    "names and words": lambda: (fl._words("a-" * LONG), fl._squash("a!" * LONG), fl._names("a " * LONG, "acme"),
+                                fl._names("Acme " * LONG, "Acme Rockets Inc"), fl._names_other("x logo " * LONG,
+                                                                                                NAMES, ALLOWED),
+                                fl._extra_words("x " * LONG, ALLOWED), fl._logo_hint("logo" * LONG)),
+    "title of spaces": lambda: (fl._title_parts(" " * LONG + "x"), fl._title_parts(" |" * LONG)),
+    # the page's icons, structured data and scripts
+    "icon sizes of digits": lambda: fl.page_candidates(read_page('<link rel="icon" sizes="%s" href="/i.png">'
+                                                                 % ("1" * LONG)), "https://acme-rockets.com/", "acme-rockets"),
+    "icon size of 5,000 digits": lambda: fl.page_candidates(read_page('<link rel="icon" sizes="%sx1" href="/i.png">'
+                                                                      % ("1" * 5000)), "https://acme-rockets.com/",
+                                                            "acme-rockets"),
+    "structured data nested deep": lambda: (fl.page_candidates(read_page(
+        '<script type="application/ld+json">%s</script>' % ("[" * LONG)), "https://acme-rockets.com/", "acme-rockets"),
+        fl.site_name(read_page('<script type="application/ld+json">%s</script>' % ("{\"a\":" * LONG)), "acme-rockets")),
+    "script logo settings": lambda: (fl._script_logos(['"logo": "' + "a" * LONG]),
+                                     fl._script_logos(['"logo": "a\\' * (LONG // 10)]),
+                                     fl._script_logos(['"logo"' + " " * LONG])),
+    "references in a drawing": lambda: (fl._REF_RE.findall("url(" + " " * LONG),
+                                        fl._drawing_key(('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path '
+                                                         'id="%s" d="M0 0h1v1z" fill="url(#%s)"/></svg>'
+                                                         % ("a" * LONG, "a" * LONG)).encode(), "svg")),
+    # the page itself
+    "end tags that close nothing": lambda: read_page("<div>" * (LONG // 5) + "</span>" * (LONG // 7)),
+    "end tags that close nothing in an SVG": lambda: read_page("<svg>" + "<g>" * (LONG // 3) + "</x>" * (LONG // 4)),
+    "many small style blocks": lambda: read_page("<style>a{}</style>" * (LONG // 18)),
+    # (a container's label and the site's name are compared with every picture: 43 s and 64 s before)
+    "a long label over many pictures": lambda: fl.page_candidates(read_page(
+        '<div aria-label="%s">%s</div>' % ("Rocket " * (LONG // 7), "".join('<img src="/a%d.svg">' % i
+                                                                          for i in range(2000)))),
+        "https://acme-rockets.com/", "acme-rockets"),
+    "a long site name over many pictures": lambda: fl.page_candidates(read_page(
+        '<meta property="og:site_name" content="%s">%s' % ("Acme " * (LONG // 5), "".join(
+            '<img alt="x logo" src="/a%d.svg">' % i for i in range(2000)))),
+        "https://acme-rockets.com/", "acme-rockets"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LINEAR_CASES))
+def test_untrusted_page_text_is_read_in_linear_time(case):
+    """Round 6: patterns that matched a long run again from each of its characters (a style sheet without braces, a
+    length with a long unit, points or icon sizes of digits, a file name of digits), end tags that walked the whole
+    open-tag stack, and JSON nested deeper than Python reads, each took seconds to hours or crashed."""
+    start = time.monotonic()
+    LINEAR_CASES[case]()
+    assert time.monotonic() - start < 2.0
+
+
+def stress_page():
+    """A 2 MB homepage built from every slow input above, with a header logo to find."""
+    parts = [
+        '<!doctype html><html><head><title>Acme Rockets%s| Rockets</title>' % (" " * 20000),
+        '<meta property="og:site_name" content="%s">' % ("Acme Rockets " * 20000),
+        '<link rel="icon" sizes="%s" href="/files/icon.svg">' % ("1" * 50000),
+        '<script type="application/ld+json">%s</script>' % ("[" * 100000),
+        '<script>var s = {"logo": "%s</script>' % ("a" * 100000),
+        '<style>%s</style>' % ("a" * 100000), '<style>a{}</style>' * 5000, '</head><body>',
+        '<header><a href="/" aria-label="Acme Rockets home"><svg viewBox="0 0 120 40"><path d="M0 0h120v40H0z" '
+        'fill="#e4572e"/><style>%s</style><polygon points="%s" fill="#111"/><rect x="%s1" width="1" height="1"/>'
+        '</svg></a></header>' % ("b" * 100000, "1" * 100000, "c" * 100000),
+        '<div aria-label="%s">%s</div>' % ("Acme " * 20000, '<img class="logo" src="/files/logo%s!.svg">'
+                                            % ("1" * 40) * 2000),
+        "<div>" * 50000, "</span>" * 50000,
+        "<svg>" + "<g>" * 25000 + "</x>" * 25000 + "</svg>",
+        "</body></html>"]
+    return "".join(parts).encode("utf-8")
+
+
+def test_no_key_a_2_mb_page_built_to_stall_the_reader_is_read_in_time(run, site, tmp_path):
+    """Round 6: a homepage made of every slow input finishes well inside --time-limit (it ran for hours)."""
+    import mock_site
+
+    page = stress_page()
+    assert 1.5e6 < len(page) <= fl.MAX_PAGE_BYTES
+    mock_site.PAGES["/stress"] = page
+    try:
+        start = time.monotonic()
+        r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--time-limit", "30",
+                env_extra=on_page(site, "/stress"), timeout=120)
+        took = time.monotonic() - start
+    finally:
+        del mock_site.PAGES["/stress"]
+    assert r.code == 0, r.out + r.err
+    assert took < 30, took
+    assert "#e4572e" in (tmp_path / "l" / "acme-rockets.com.svg").read_text(encoding="utf-8")
