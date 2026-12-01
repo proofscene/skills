@@ -420,3 +420,19 @@ def test_sparse_positions_are_read(run, tmp_path):
     assert run("embed_snippet", "s.glb").code == 0
     (tmp_path / "short.glb").write_bytes(glb(sparse_doc(index_view_length=2), binary))  # room for one index, not two
     assert run("embed_snippet", "short.glb").code == 2
+
+
+def test_the_email_copy_command_has_a_cmd_exe_form_on_windows():
+    from conftest import load
+    es = load("embed_snippet")
+    argv = ["ffmpeg", "-i", "spin & logo.gif", "-vf", "fps=15,scale=320:-1", "media\\out\\"]
+    windows = es._commands(argv, windows=True, msystem="")
+    ps, cmd = windows.split(" (PowerShell); in cmd.exe: ")
+    assert ps == "& ffmpeg -i 'spin & logo.gif' -vf 'fps=15,scale=320:-1' media\\out\\"
+    # cmd.exe: every argument in double quotes, a trailing backslash doubled so it does not escape the quote
+    assert cmd == '"ffmpeg" "-i" "spin & logo.gif" "-vf" "fps=15,scale=320:-1" "media\\out\\\\"'
+    percent = es._commands(["ffmpeg", "-i", "100% logo.gif"], windows=True, msystem="")
+    assert "in cmd.exe" in percent and "email_copy_args" in percent and '"100%' not in percent
+    posix = es._commands(argv, windows=False, msystem="")
+    assert posix.startswith("ffmpeg -i 'spin & logo.gif'") and "&" not in posix.split()[0]
+    assert es._commands(argv, windows=True, msystem="MINGW64") == posix  # Git Bash on Windows

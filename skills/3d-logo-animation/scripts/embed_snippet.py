@@ -921,12 +921,28 @@ def _ps_quote(arg):
     return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", arg) + "'"
 
 
-def shell_line(argv):
-    """The command as one line for the shell this script ran in: PowerShell on Windows (& runs the program), sh, bash
-    or zsh elsewhere and in Git Bash; every argument quoted so file names are taken as they are."""
-    if os.name == "nt" and not os.environ.get("MSYSTEM"):
-        return "& " + " ".join(_ps_quote(a) for a in argv)
-    return " ".join(shlex.quote(a) for a in argv)
+def _cmd_line(argv):
+    """The command for cmd.exe: every argument in double quotes (where & | < > ^ are plain text), a trailing backslash
+    doubled so it does not escape the closing quote; None when an argument holds % (cmd.exe expands it even inside
+    quotes), a double quote or a line break."""
+    if any(ch in a for a in argv for ch in '%"\r\n'):
+        return None
+    return " ".join('"%s"' % re.sub(r"(\\+)$", r"\1\1", a) for a in argv)
+
+
+def _commands(argv, windows=None, msystem=None):
+    """The command to show, every argument quoted so file names are taken as they are: for sh, bash and zsh (also in
+    Git Bash on Windows), else for PowerShell (& runs the program) and for cmd.exe, since which of the two runs it is
+    not known here."""
+    windows = os.name == "nt" if windows is None else windows
+    msystem = os.environ.get("MSYSTEM", "") if msystem is None else msystem
+    if not windows or msystem:
+        return " ".join(shlex.quote(a) for a in argv)
+    powershell = "& " + " ".join(_ps_quote(a) for a in argv)
+    cmd = _cmd_line(argv)
+    if cmd is None:
+        return powershell + " (PowerShell; in cmd.exe run the email_copy_args list, a file name here holds % or \")"
+    return powershell + " (PowerShell); in cmd.exe: " + cmd
 
 
 def image_snippet(path, args):
@@ -946,7 +962,7 @@ def image_snippet(path, args):
                     "paletteuse" % show_w, os.path.splitext(path)[0] + "-email.gif"]
             extra["email_copy_args"] = copy
             notes.append("%d KB: email signature images are best kept small (under 50 KB where you can). A smaller copy "
-                         "at the shown width: %s" % (nbytes // 1024, shell_line(copy)))
+                         "at the shown width: %s" % (nbytes // 1024, _commands(copy)))
         notes.append("Upload the file to a public address (email cannot embed a local file) and use that address as src.")
     alt = html.escape(args.alt or "Logo", quote=True)
     snippet = '<img src="%s" alt="%s" width="%d" height="%d" loading="lazy" decoding="async">' % (
