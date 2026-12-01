@@ -2618,10 +2618,28 @@ def homepage_urls(host):
     return ["https://%s/" % host] + ([] if host.startswith("www.") else ["https://www.%s/" % host])
 
 
+_TAG_END_BYTES_RE = re.compile(rb"[<>]")
+
+
+def _meta_charset(head):
+    """The charset a <meta> tag in the page's first bytes names. Each tag is read only to its own end (the next < or
+    >), so a run of unclosed '<meta' costs one pass, not one pass per tag."""
+    low, start = head.lower(), 0
+    while True:
+        start = low.find(b"<meta", start)
+        if start < 0:
+            return None
+        stop = _TAG_END_BYTES_RE.search(low, start + 1)
+        end = stop.start() if stop else len(low)
+        m = re.search(rb"charset\s*=\s*[\"']?([a-z0-9_-]+)", low[start:end])
+        if m:
+            return m.group(1).decode("ascii")
+        start = end
+
+
 def _decode_page(data, charset):
     if not charset:
-        m = re.search(rb"<meta[^>]+charset\s*=\s*[\"']?([a-zA-Z0-9_-]+)", data[:4096], re.I)
-        charset = m.group(1).decode("ascii") if m else "utf-8"
+        charset = _meta_charset(data[:4096]) or "utf-8"
     try:
         return data.decode(charset, errors="replace")
     except LookupError:

@@ -33,14 +33,10 @@ SCRIPTS = {
     "embed_snippet": "3d-logo-animation/scripts/embed_snippet.py",
     "stl_info": "3d-logo-animation/scripts/stl_info.py",
     "find_logo": "company-logo-finder/scripts/find_logo.py",
+    "tool_link": "3d-logo-animation/scripts/tool_link.py",
+    "proofscene_proof": "print-proof-to-3d/scripts/proofscene_proof.py",
 }
-# find_logo.py: the file checks and the page-color reading; its address, page and name reading and its lightness
-# and paint reading are other lanes' and are checked with them
-FIND_LOGO_PARTS = {
-    "png_info", "png_transparency", "png_visible", "png_light", "clean_svg", "check_file", "_CSS_ESCAPE_RE",
-    "_EMBEDDED_DATA_RE", "_css_unescape", "_holds_key", "_inflated", "_png_texts", "carries_key", "_CSS_VAR_RE",
-    "_VAR_RE", "_COLOR_VALUE_RE", "_css_vars", "_fix_paint", "_paint_unpainted",
-}
+# every pattern in every shipped script, the whole of find_logo.py included
 CALLS = {"compile": 1, "search": 2, "match": 2, "fullmatch": 2, "findall": 2, "finditer": 2, "split": 3, "sub": 4,
          "subn": 4}
 OPS = {"search": ("search",), "match": ("match",), "fullmatch": ("fullmatch",), "findall": ("findall",),
@@ -65,6 +61,16 @@ def _top_name(node):
     return ""
 
 
+BUILT_IN_FUNCTIONS = []
+_MODULES = {}
+
+
+def _module(name):
+    if name not in _MODULES:
+        _MODULES[name] = load(name)
+    return _MODULES[name]
+
+
 def written_patterns():
     """(where, compiled pattern) for every literal pattern in the scripts above."""
     out = []
@@ -72,14 +78,23 @@ def written_patterns():
         with open(os.path.join(SKILLS, rel), encoding="utf-8") as fh:
             tree = ast.parse(fh.read())
         for top in tree.body:
-            if name == "find_logo" and _top_name(top) not in FIND_LOGO_PARTS:
-                continue
             for node in ast.walk(top):
                 if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                         and isinstance(node.func.value, ast.Name) and node.func.value.id == "re"
                         and node.func.attr in CALLS and node.args):
                     continue
-                pattern = ast.literal_eval(node.args[0])  # a pattern built at run time fails here: write it out
+                try:
+                    pattern = ast.literal_eval(node.args[0])
+                except ValueError:
+                    # a pattern built from module-level parts (another pattern's text, a joined list): build it the
+                    # same way from the loaded script; one built from a function's own variables cannot be read here
+                    try:
+                        pattern = eval(compile(ast.Expression(node.args[0]), rel, "eval"), _module(name).__dict__)
+                    except NameError:
+                        BUILT_IN_FUNCTIONS.append("%s:%s" % (name, _top_name(top)))
+                        continue
+                if isinstance(pattern, re.Pattern):
+                    pattern = pattern.pattern
                 flags = 0
                 if len(node.args) > CALLS[node.func.attr]:
                     flags = _flags(node.args[CALLS[node.func.attr]])
@@ -401,3 +416,14 @@ def test_many_url_references_are_read_once(scripts):
     value = "url(#a)" * (1024 * 1024 // 7)
     assert _within(1.0, sv.safe_value, value) is True
     assert _within(1.0, sv.safe_value, value + "url(x)") is False
+
+
+# patterns built from a function's own values, which the scan above cannot build; each was read by hand:
+# _title_parts splits on one character from a fixed set, between single spaces, after the spaces are collapsed
+REVIEWED_BY_HAND = {"find_logo:_title_parts"}
+
+
+def test_every_pattern_is_scanned_or_reviewed_by_hand():
+    """A new pattern built inside a function fails here until it is written out or read and added above."""
+    assert set(BUILT_IN_FUNCTIONS) <= REVIEWED_BY_HAND, sorted(set(BUILT_IN_FUNCTIONS) - REVIEWED_BY_HAND)
+    assert len(PATTERNS) >= 120  # every script in SCRIPTS is read (120 patterns on 2026-12-01)
