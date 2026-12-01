@@ -1865,6 +1865,7 @@ NEAR = 4
 _HEADER_RE = re.compile(r"(?<![a-z])(?:header|navbar|masthead|topbar|top-bar|site-nav|global-nav|main-nav)")
 # every SVG on the page is read (a logo's <symbol> can sit in a sprite at the end of a long page: spiegel.de)
 MAX_INLINE_SVGS = 1000
+MAX_PICTURES = 1000   # <img> and <picture> files read from one page (a logo is near the top; 2 MB of pictures is not)
 MAX_SVG_CHARS = 512 * 1024
 MAX_PAGE_CSS = 512 * 1024
 _SVG_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -1933,40 +1934,62 @@ _OWN_FILE_WORDS = ("dark", "light", "white", "black", "colour", "color", "mono",
                    "reversed", "footer", "header", "mobile", "sticky", "retina")
 
 
+_OWN_FILE_FIRSTS = {w[0]: tuple(v for v in _OWN_FILE_WORDS if v[0] == w[0]) for w in _OWN_FILE_WORDS}
+MAX_OWN_FILE_NAME = 100   # a variant's file name is short; a longer one is not read
+_OWN_FILE_SEEN = {}       # name -> answer, for this run (a page names the same file many times)
+
+
 def _own_file(name):
-    """The file name is one the company gives its own logo variants (see above): read from left to right, marking
-    each place a part can end, in steps that grow with the length of the name (at most 200 characters) only."""
-    if not name or len(name) > 200:
+    """The file name is one the company gives its own logo variants (see above), read in one pass from left to right:
+    the runs of hex digits and of digits are measured once from the right, and the places where a hash, a number or
+    "2x" can end are marked as ranges (opened and closed in a difference array), so the work is proportional to the
+    name's length, at most MAX_OWN_FILE_NAME characters. Each name is read once per run."""
+    if not name or len(name) > MAX_OWN_FILE_NAME:
         return False
+    if name in _OWN_FILE_SEEN:
+        return _OWN_FILE_SEEN[name]
+    if len(_OWN_FILE_SEEN) > 10000:
+        _OWN_FILE_SEEN.clear()
+    _OWN_FILE_SEEN[name] = answer = _read_own_file(name)
+    return answer
+
+
+def _read_own_file(name):
     start, end = _OWN_FILE_START_RE.match(name), _OWN_FILE_END_RE.search(name)
     if not start or not end or end.start() < start.end():
         return False
-    body, digits, hexes = name[start.end():end.start()], "0123456789", "0123456789abcdef"
-    reach = [True] + [False] * len(body)
-    for i in range(len(body)):
+    body = name[start.end():end.start()]
+    n = len(body)
+    hexes, digits = [0] * (n + 1), [0] * (n + 1)
+    for j in range(n - 1, -1, -1):
+        hexes[j] = hexes[j + 1] + 1 if body[j] in "0123456789abcdef" else 0
+        digits[j] = digits[j + 1] + 1 if body[j] in "0123456789" else 0
+    reach, opened, active = [True] + [False] * n, [0] * (n + 2), 0
+
+    def span(first, last):  # every end from first to last (both after the current place)
+        if first <= last:
+            opened[first] += 1
+            opened[last + 1] -= 1
+
+    for i in range(n):
+        active += opened[i]
+        if active:
+            reach[i] = True
         if not reach[i]:
             continue
         for j in ((i, i + 1) if body[i] in "-_." else (i,)):
-            for word in _OWN_FILE_WORDS:
+            if j >= n:
+                continue
+            for word in _OWN_FILE_FIRSTS.get(body[j], ()):
                 if body.startswith(word, j):
                     reach[j + len(word)] = True
-            run = j
-            while run < len(body) and body[run] in hexes:
-                run += 1
-            for k in range(j + 6, run + 1):  # a hash: six or more hex digits
-                reach[k] = True
-            run = j
-            while run < len(body) and body[run] in digits:
-                run += 1
-            for k in range(j + 1, run + 1):  # a number
-                reach[k] = True
-            if run > j and run < len(body) and body[run] == "x":  # a number with "x" and maybe more digits (2x, 512x512)
-                k = run + 1
-                reach[k] = True
-                while k < len(body) and body[k] in digits:
-                    k += 1
-                    reach[k] = True
-    return reach[len(body)]
+            span(j + 6, j + hexes[j])  # a hash: six or more hex digits
+            if digits[j]:
+                span(j + 1, j + digits[j])  # a number
+                x = j + digits[j]
+                if x < n and body[x] == "x":  # a number with "x" and maybe more digits (2x, 512x512)
+                    span(x + 1, x + 1 + digits[x + 1])
+    return reach[n] or active + opened[n] > 0
 # the class a site gives its own logo in another place (footer-logo, mobile-logo, custom-logo, c-header__logo): never
 # a wall
 _OWN_CLASS_RE = re.compile(r"(?:^|[-_])(?:site|main|header|brand|company|nav|navbar|footer|mobile|sticky|desktop|"
@@ -2202,6 +2225,8 @@ class _PageParser(html.parser.HTMLParser):
             self.svgs.append(cap)
 
     def _add_img(self, src, ctx, hint, cls, label, drawn=None):
+        if len(self.imgs) >= MAX_PICTURES:
+            return
         file = "" if src.startswith("data:") else src.lower().split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1]
         if any(img["src"] == src for img in self.imgs[-4:]):
             return
@@ -2777,7 +2802,23 @@ def _paint_unpainted(root):
     walk(root, False, False)
 
 
-def page_candidates(parser, page_url, brand):
+def _read_page(text, page_url, brand, deadline=None):
+    """(parser, a problem or None): the page read a piece at a time until the deadline (what was read is used)."""
+    parser = _PageParser(page_url, brand)
+    problem = None
+    try:
+        for at in range(0, len(text), 65536):
+            if deadline is not None and time.monotonic() > deadline:
+                problem = "the time limit was reached while reading the page; the part read was used"
+                break
+            parser.feed(text[at:at + 65536])
+        parser.close()
+    except Exception as e:  # a broken page is a page without candidates, never a crash
+        problem = "the page could not be read fully (%s)" % e
+    return parser, problem
+
+
+def page_candidates(parser, page_url, brand, deadline=None):
     """(candidates best first, last-resort candidates) from a parsed homepage."""
     base = parser.base if parser.base and parser.base.startswith(("http://", "https://")) else page_url
     found, spare = [], []
@@ -2817,12 +2858,17 @@ def page_candidates(parser, page_url, brand):
         parser.imgs = [dict(img, ctx=dict(img["ctx"], home=0, home_id=0)) for img in parser.imgs]
     allowed = _allowed_words(parser, names)
     ids, css_vars = None, None
-    svgs = [_assess(dict(cap, file=""), names, allowed) for cap in parser.svgs]
-    imgs = [_assess(img, names, allowed) for img in parser.imgs]
+    # (until the deadline: the pictures weighed by then are the ones chosen from)
+    svgs, imgs = [], []
+    for pics, out, inline in ((parser.svgs, svgs, True), (parser.imgs, imgs, False)):
+        for k, pic in enumerate(pics):
+            if deadline is not None and not k % 50 and time.monotonic() > deadline:
+                break
+            out.append(_assess(dict(pic, file="") if inline else pic, names, allowed))
     if foreign:
         own = [n for n in names if needle in _squash(n)]
         for pics, assessed in ((parser.svgs, svgs), (parser.imgs, imgs)):
-            for k, pic in enumerate(pics):
+            for k, pic in enumerate(pics[:len(assessed)]):
                 if not _assess(dict(pic, file=pic.get("file", "")), own, allowed)["named"]:
                     assessed[k] = dict(assessed[k], tier=0)
         names = own
@@ -2846,11 +2892,12 @@ def page_candidates(parser, page_url, brand):
     # below that floor a picture stays when it is both marked as a logo and named for the company, when it is the
     # company's own logo in another place (footer-logo, mobile-logo), or the other half of the header logo
     def kept(a, own):
-        return a["tier"] and (a["score"] >= floor or ((own or (a["logo"] and a["named"])) and a["score"] >= 40))
+        # (own() is asked only for a picture below the floor that is not both a logo and named)
+        return a["tier"] and (a["score"] >= floor or (a["score"] >= 40 and ((a["logo"] and a["named"]) or own())))
 
     picked = [i for i, (cap, a) in enumerate(zip(parser.svgs, svgs))
-              if kept(a, half(cap) or _own_variant(dict(cap, file="")))]
-    taken = [(img, a) for img, a in zip(parser.imgs, imgs) if kept(a, _own_variant(img))]
+              if kept(a, lambda cap=cap: half(cap) or _own_variant(dict(cap, file="")))]
+    taken = [(img, a) for img, a in zip(parser.imgs, imgs) if kept(a, lambda img=img: _own_variant(img))]
     if strong:
         # (shopify.com's header logo is a picture, and its header holds arrows in a second home link)
         picked = [i for i in picked if svgs[i]["logo"] or svgs[i]["named"] or half(parser.svgs[i])]
@@ -2869,7 +2916,9 @@ def page_candidates(parser, page_url, brand):
         for i in wall_svgs:
             svgs[i] = dict(svgs[i], tier=2)
         taken = [(img, dict(a, tier=2) if img["src"] in wall_imgs else a) for img, a in taken]
-    for i in picked:
+    for n, i in enumerate(picked):
+        if deadline is not None and not n % 10 and time.monotonic() > deadline:
+            break  # (SVGs are drawn while there is time)
         cap, a = parser.svgs[i], svgs[i]
         url = "%s#inline-svg-%d" % (page_url.split("#")[0], i + 1)
         try:
@@ -3175,13 +3224,12 @@ def from_site(host, args, budget):
         result.update({"error": "no_key", "message": MESSAGES["no_key"], "page_problems": problems})
         return result, [], EXIT_NO_KEY
     final_url, _, charset, data = page
-    parser = _PageParser(final_url, brand)
-    try:
-        parser.feed(_decode_page(data, charset))
-        parser.close()
-    except Exception as e:  # a broken page is a page without candidates, never a crash
-        problems.append("the page could not be read fully (%s)" % e)
-    best, fallback = page_candidates(parser, final_url, brand)
+    # reading the page and choosing among its pictures may use at most 60% of the time left, so the files can be fetched
+    reading = time.monotonic() + 0.6 * max(0.0, budget.left())
+    parser, problem = _read_page(_decode_page(data, charset), final_url, brand, reading)
+    if problem:
+        problems.append(problem)
+    best, fallback = page_candidates(parser, final_url, brand, deadline=reading)
     result["name"] = site_name(parser, brand)
     result["page"] = final_url
 
