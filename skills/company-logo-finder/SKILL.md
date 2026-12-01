@@ -145,7 +145,8 @@ Tell the person in plain words, using the script's `message`:
 | 403 `verify_required` | The key owner must verify their email | 5 |
 | 429 `quota` | Today's lookups are used | 6 |
 | 429 `rate_limited` | Over 120 lookups in 10 minutes | 7 |
-| Search found nothing, or no file passed the checks | Not counted against the allowance | 8 |
+| Search found nothing (`not_found`) | Not counted against the allowance | 8 |
+| Logos found, no file passed the checks (`no_usable_file`) | A counted lookup; the `link` opens every version on the Logo Finder | 8 |
 | 502 / 504 | The website did not answer | 9 |
 | Files already in `--out` | Nothing was written; `--force` replaces them | 10 |
 

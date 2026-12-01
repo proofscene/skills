@@ -76,7 +76,8 @@ EPILOG = """exit codes:
   5  403 verify_required: the key's owner must verify their email address
   6  429 quota: today's logo lookups are used
   7  429 rate_limited: more than 120 lookups in 10 minutes
-  8  the search found no logo, or none passed the checks (not counted against the allowance)
+  8  no file to save: the search found no logo (a lookup that finds nothing is given back), or the logos it found,
+     a counted lookup, did not pass the checks here: the JSON's Logo Finder link has every version of them
   9  the website did not answer or took too long
   10  a logo file or the manifest is already in --out: nothing was written (--force replaces them)
 
@@ -372,10 +373,20 @@ class FetchError(Exception):
     """A page or file was not fetched; the message says why in plain words."""
 
 
+# NAT64: on a network whose resolver does DNS64 (IPv6-only mobile and office networks) every IPv4-only site also gets
+# an IPv6 address in one of these prefixes, with its IPv4 address in the last 32 bits (RFC 6052, RFC 8215)
+NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
+
+
 def _is_public_ip(ip):
-    """A globally routable unicast address; an IPv6 address that wraps an IPv4 one is judged by the IPv4 one
-    (NAT64 64:ff9b::/96 sits inside the reserved ::/8 and is refused with it)."""
+    """A globally routable unicast address; an IPv6 address that wraps an IPv4 one is judged by the IPv4 one, a NAT64
+    address (64:ff9b::/96, or the local-use 64:ff9b:1::/48 as a /96) included, as an IPv4-mapped address is."""
     if ip.version == 6:
+        if ip in NAT64_LOCAL_USE and (int(ip) >> 32) & 0xFFFFFFFFFFFF:
+            return False  # a longer local-use prefix: which IPv4 address it carries depends on the network's gateway
+        if ip in NAT64_WELL_KNOWN or ip in NAT64_LOCAL_USE:
+            return _is_public_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
         if ip.ipv4_mapped is not None:
             return _is_public_ip(ip.ipv4_mapped)
         if ip.sixtofour is not None and not _is_public_ip(ip.sixtofour):
