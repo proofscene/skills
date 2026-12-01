@@ -600,7 +600,11 @@ def usdz_ok(path):
                 raise ValueError("%s is a ZIP file but holds no .usd, .usda or .usdc scene" % path)
             if first.file_size > MAX_JSON_CHUNK:
                 raise ValueError("%s: its USD scene is implausibly large" % path)
-            scene = z.read(first)  # the ZIP's checksum of the scene is checked as it is read
+            try:
+                scene = z.read(first)  # the ZIP's checksum of the scene is checked as it is read
+            except (zipfile.BadZipFile, zlib.error, EOFError):
+                raise ValueError("%s: its USD scene %s is damaged (bad checksum); export the USDZ again"
+                                 % (path, first.filename))
     except (zipfile.BadZipFile, OSError, EOFError):
         raise ValueError("%s is not a USDZ package (not a ZIP file)" % path)
     if scene.startswith(b"#usda "):

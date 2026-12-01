@@ -120,7 +120,8 @@ def colors_used(root):
             found.add("picture")
         if name in SHAPES:
             if fill is None:
-                if conditional and not unknown_fill:
+                # black in this pass too: without the @media rules (another scheme) nothing else paints it
+                if not unknown_fill:
                     found.add("#000000")
             else:
                 c = norm_color(fill)
