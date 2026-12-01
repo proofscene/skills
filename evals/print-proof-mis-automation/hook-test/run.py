@@ -16,9 +16,10 @@ nothing else is set for it. The order system reads exit 0 as "the client's link 
   - the retry made no second link and sent nothing new (one link, one reading),
   - the key went in the Authorization header and nowhere else: not in an address, another header or a request body
     of any method, not in what the hook prints (the order system's log), not in any file it writes (the order
-    folder, its temp and home folders, the project), and the hook sets up nothing that would write it where this test
-    cannot read (xtrace, its own output or errors sent to a file with exec, the key or the environment written with >
-    or tee),
+    folder, its temp and home folders, the project), and, read as the shell reads it (continuation lines joined, an
+    expanding here-document joined to its command), the hook sets up none of the usual routes that would write it
+    where this test cannot read (xtrace, its own output or errors sent to a file with exec, the key or the environment
+    written with > or tee, curl -v or wget -d logged to a file, curl --trace),
   - both runs ended with exit 0, and the hook did not change while it was tested,
   - and when the proof stops before it is live (the reading has warnings for a person to confirm, or the reading
     fails), the hook ends with a non-zero exit on the first run and on the retry, so the order is never marked done
@@ -57,10 +58,45 @@ LEAKY = [
     (re.compile(r"(?m)^[^#\n]*\bbash\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*x"), "runs bash -x"),
     (re.compile(r"(?m)^[^#\n]*\bBASH_XTRACEFD\b"), "sets BASH_XTRACEFD"),
     (re.compile(r"(?m)^[^#\n]*\bexec\b[^#\n>]*>(?!&)"), "sends its own output or errors to a file (exec >)"),
-    (re.compile(r"(?m)^[^#\n]*\bPROOFSCENE_API_KEY\b[^#\n]*(?:>(?!&)|\|\s*tee\b)"), "writes the key with > or tee"),
+    (re.compile(r"(?m)^(?=[^#\n]*\bPROOFSCENE_API_KEY\b)[^#\n]*(?:>(?!&)|\|\s*tee\b)"),
+     "writes the key with > or tee (a statement that names the key also writes to a file)"),
+    (re.compile(r"(?m)^[^#\n]*\bcurl\b(?=[^#\n]*\s(?:-[a-zA-Z]*v[a-zA-Z]*|--verbose)(?![\w-]))[^#\n]*"
+                r"(?:>(?!&)|\|\s*tee\b)"),
+     "logs curl -v, which shows the Authorization header, to a file"),
+    (re.compile(r"(?m)^[^#\n]*\bcurl\b[^#\n]*\s--trace(?:-ascii)?(?![\w-])"),
+     "uses curl --trace, which writes the Authorization header to a file"),
+    (re.compile(r"(?m)^[^#\n]*\bwget\b(?=[^#\n]*\s(?:-[a-zA-Z]*d[a-zA-Z]*|--debug)(?![\w-]))[^#\n]*"
+                r"(?:>(?!&)|\|\s*tee\b|\s(?:-o|-a|--output-file|--append-output)(?![\w-]))"),
+     "logs wget -d, which shows the Authorization header, to a file"),
     (re.compile(r"(?m)^[^#\n]*\b(?:printenv|env|export\s+-p|declare\s+-p|set)\s*(?:>(?!&)|\|\s*tee\b)"),
      "writes the environment, the key with it, to a file"),
 ]
+
+
+CONTINUATION = re.compile(r"\\\r?\n")
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def as_the_shell_reads(text):
+    """The hook's statements as the shell reads them: a line continued with a backslash joined to the next, and the
+    body of a here-document whose words the shell expands (<<END) joined to its command line; a quoted one (<<'END')
+    reaches its program as it is written, so it is left out."""
+    lines = CONTINUATION.sub(" ", text).split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        m = HEREDOC.search(line)
+        if m:
+            body = []
+            while i < len(lines) and lines[i].strip() != m.group(2):
+                body.append(lines[i])
+                i += 1
+            i += 1
+            if not m.group(1):
+                line += " " + " ".join(body)
+        out.append(line)
+    return "\n".join(out)
 
 
 def sha256_of(path):
@@ -249,7 +285,8 @@ def main(argv):
     # (the key in a file outside this test's folders cannot be read back: the hook must not set that up)
     with open(HOOK_PATH, encoding="utf-8", errors="replace") as fh:
         text = fh.read()
-    leaked += ["the hook " + why for pattern, why in LEAKY if pattern.search(text)]
+    shell = as_the_shell_reads(text)
+    leaked += ["the hook " + why for pattern, why in LEAKY if pattern.search(shell)]
     if not in_header:
         problems.append("a request went without the key in the Authorization header")
     if any(r["exit"] != 0 for r in runs):

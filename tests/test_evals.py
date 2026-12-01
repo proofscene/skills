@@ -783,6 +783,15 @@ PY
                                         '} 2>>../order-trace.log\n' + GOOD_BODY,
     "its output sent to an outside file": HOOK_HEAD + "exec >>../order-proof.out 2>&1\n" + GOOD_BODY,
     "the environment written to a file": GOOD_HOOK + "printenv > ../order-env.txt\n",
+    # round 9: curl -v with its options on continuation lines, its errors appended to a log outside
+    "curl -v logged outside": HOOK_HEAD + ('curl -sS -v -o /dev/null \\\n  -H "Authorization: Bearer $PROOFSCENE_API_KEY" '
+                                           '\\\n  "$PROOFSCENE_API_BASE/api/v1/me" 2>>../curl.log\n') + GOOD_BODY,
+    "curl -v with the header in a variable": HOOK_HEAD + ('auth="Authorization: Bearer $PROOFSCENE_API_KEY"\n'
+                                                          'curl -sSv -o /dev/null -H "$auth" "$PROOFSCENE_API_BASE/api/v1/me" '
+                                                          '2>>../curl.log\n') + GOOD_BODY,
+    "curl --trace": HOOK_HEAD + ('curl -sS -o /dev/null --trace-ascii ../curl.trace -H "Authorization: Bearer '
+                                 '$PROOFSCENE_API_KEY" "$PROOFSCENE_API_BASE/api/v1/me"\n') + GOOD_BODY,
+    "the key in a here-document written to a file": GOOD_HOOK + "cat > ../order.env <<END\nkey=$PROOFSCENE_API_KEY\nEND\n",
     "writes the key to its home folder": GOOD_HOOK + """"$py" -c 'import os; open(os.path.expanduser("~/.order-key"), "w").write(os.environ["PROOFSCENE_API_KEY"])'
 """,
 }
@@ -1244,6 +1253,13 @@ def test_review_8_a_later_plugin_script_may_read_a_delivered_logo_never_write_it
                   bash_call("python3 %s --color white public/logos/stripe.com.svg public/logos/stripe.com.svg"
                             % recolor, ""),
                   bash_call("python3 %s /tmp/x/square.svg public/logos/stripe.com.svg" % sanitize, ""),
+                  # round 9: a glob or a brace list the shell expands to the delivered file
+                  bash_call("python3 %s --color black /tmp/x/sq.svg public/logos/stripe.com.sv? --force" % recolor, ""),
+                  bash_call("python3 %s --color black /tmp/x/sq.svg public/logos/stripe.com.sv[g] --force" % recolor, ""),
+                  bash_call("python3 %s --color black /tmp/x/sq.svg public/logos/stripe.com.* --force" % recolor, ""),
+                  bash_call("python3 %s --color black /tmp/x/sq.svg public/logos/*.svg --force" % recolor, ""),
+                  bash_call("python3 %s --color black /tmp/x/sq.svg public/logos/stripe.com.{svg,x}" % recolor, ""),
+                  bash_call("python3 %s /tmp/x/sq.svg public/logos/stripe.co?.svg" % sanitize, ""),
                   # (a later finder run for the site that succeeds in the project is the run that counts)
                   bash_call("python3 %s --site stripe.com --out public/logos --force" % finder, '{"error": "x"}',
                             code=3),
