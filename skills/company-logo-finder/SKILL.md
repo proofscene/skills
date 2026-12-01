@@ -131,7 +131,8 @@ python3 scripts/svg_recolor.py --color white public/logos/stripe.com.svg public/
 ```
 
 `--color white|black|currentColor|#hex`. It recolors one-color SVGs, colors set by CSS classes included, and writes
-a clean file that is ready to inline. For a logo in several colors it exits 4, because
+a clean file that is ready to inline, making the output folder when it is missing. A file already at the output path
+stays as it is (exit 3); `--force` replaces it. For a logo in several colors it exits 4, because
 one color everywhere would hide the light details inside a dark logo: link
 https://proofscene.com/tools/white-logo-maker/?ref=skill-logo-finder, which cuts those details out.
 
