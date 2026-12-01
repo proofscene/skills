@@ -4,17 +4,21 @@
 
 First release.
 
-- **company-logo-finder**: finds a company's official logo from its website through the Proofscene API and saves it
-  as SVG or transparent PNG with a manifest; checks that an SVG parses, has a viewBox and draws, and that a PNG
-  decodes whole with a transparent background; makes white, black and `currentColor` versions of one-color SVGs; sizes logos to equal visual weight for
-  logo walls in HTML, CSS, React or JSON.
+- **company-logo-finder**: finds a company's official logo from its website. Without a key it reads the company's
+  own homepage (inline SVG, the header logo, structured data, icons) and saves the logo it finds there; with
+  `PROOFSCENE_API_KEY` it asks the Proofscene API first. It saves SVG or transparent PNG files with a manifest, checks
+  that an SVG parses, has a viewBox and draws, and that a PNG decodes whole with a transparent background, makes
+  white, black and `currentColor` versions of one-color SVGs, and sizes logos to equal visual weight for logo walls
+  in HTML, CSS, React or JSON.
 - **3d-logo-animation**: maps a destination (Reels, TikTok, Shorts, YouTube, website hero, email signature, 3D
   printing, web 3D and AR) to the Proofscene tool and its export settings; builds the tool link from a cleaned
   website; writes embed code from the exported file, checked whole first (video, GIF, PNG, GLB and USDZ with a pinned
   `model-viewer`); checks STL and 3MF files (size in millimeters, triangles, closed mesh, export width).
-- **print-proof-to-3d**: sends a proof PDF or its address to the Proofscene API, follows the reading, shows warnings
-  before publishing, publishes a branded 3D proof link with a title, client name and password, reserves links for
-  order systems so a retry never makes a second link, and lists and reads links.
+- **print-proof-to-3d**: checks a proof PDF on the computer first, with no key (`proof_preflight.py`: page sizes,
+  bleed, the matched format, front and back, fonts embedded, the job number and what to add before sending). With a
+  key it sends the PDF or its address to the Proofscene API, follows the reading, shows warnings before publishing,
+  publishes a branded 3D proof link with a title, client name and password, reserves links for order systems so a
+  retry never makes a second link, and lists and reads links.
 - Claude Code plugin and marketplace, Cursor plugin, Codex marketplace, Gemini CLI extension, the Proofscene MCP
   server (`https://proofscene.com/api/mcp`, no sign-in); `server.json` ships the MCP Registry manifest for
   `com.proofscene/proofscene`.

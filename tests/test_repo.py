@@ -216,6 +216,19 @@ def test_readme_print_answer_matches_what_the_skill_gives():
     assert "for print, width and thickness" in read("skills/3d-logo-animation/SKILL.md")
 
 
+def test_the_changelog_describes_the_release_as_shipped():
+    """Round 7: it said the finder works "through the Proofscene API" and left out the no-key homepage read and the
+    local proof check."""
+    text = " ".join(read("CHANGELOG.md").split())
+    finder = text.split("**company-logo-finder**")[1].split("- **")[0]
+    proof = text.split("**print-proof-to-3d**")[1].split("- **")[0]
+    assert "without a key" in finder.lower() and "homepage" in finder and "PROOFSCENE_API_KEY" in finder
+    assert not re.search(r"from its website through the Proofscene API", finder)
+    assert "proof_preflight.py" in proof and "no key" in proof
+    for word in ("bleed", "fonts", "job number"):
+        assert word in proof, word
+
+
 def test_readme_has_no_numeric_ranges_or_limits():
     """Sizes, ranges and limits live in the skill references, not in the README."""
     prose = re.sub(r"```.*?```", "", read("README.md"), flags=re.S)
