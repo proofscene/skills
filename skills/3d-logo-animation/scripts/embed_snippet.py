@@ -17,8 +17,12 @@ Python 3.9+ standard library only. Reads local files only; ffprobe is optional.
 import argparse
 import base64
 import html
+import itertools
 import json
+import math
+import operator
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -259,7 +263,7 @@ def gif_size(data):
 def png_size(data):
     """A whole PNG: the header chunk first and valid, every chunk's length, name and checksum, a palette where needed,
     the image data in one run that inflates to exactly the rows the header promises, and the end chunk."""
-    pos, ihdr, idat, plte, closed = 8, None, [], False, False
+    pos, ihdr, idat, plte, closed, trns, palette = 8, None, [], False, False, None, None
     while True:
         if pos + 12 > len(data):
             raise ValueError("the PNG is cut short (no end chunk)")
@@ -276,7 +280,10 @@ def png_size(data):
                 raise ValueError("the PNG header chunk is not valid")
             ihdr = body
         elif kind == b"PLTE":
-            plte = True
+            plte, palette = True, body
+        elif kind == b"tRNS":
+            if not idat:  # decoders ignore transparency given after the image data
+                trns = body
         elif kind == b"IDAT":
             if closed:
                 raise ValueError("the PNG image data is split by other chunks")
@@ -321,7 +328,126 @@ def png_size(data):
         raise ValueError("the PNG image data is damaged")
     if got != total or not d.eof or d.unused_data:
         raise ValueError("the PNG image data is damaged (it does not inflate to the size its header gives)")
+    blank = _png_blank(b"".join(idat), width, height, depth, color, interlace, trns, palette)
+    if blank:
+        raise ValueError(blank)
     return width, height
+
+
+VISIBLE_ALPHA = 8            # a pixel shows when its alpha is at least this, of 255 (about 3 % opacity)
+MIN_VISIBLE_SHARE = 0.0005   # of the pixels that must show: the rule the logo finder keeps
+
+
+def _unfilter(ftype, line, prev):
+    """One run of bytes (one channel, each byte filtered against the one before it) with its PNG filter undone."""
+    n = len(line)
+    if ftype == 0:
+        return line
+    if ftype == 2:  # Up: one big-integer addition, byte by byte
+        low, high = int.from_bytes(b"\x7f" * n, "little"), int.from_bytes(b"\x80" * n, "little")
+        x, y = int.from_bytes(line, "little"), int.from_bytes(prev, "little")
+        return (((x & low) + (y & low)) ^ ((x ^ y) & high)).to_bytes(n, "little")
+    if ftype == 1:  # Sub: running sums
+        return bytes(map(operator.and_, itertools.accumulate(line), itertools.repeat(255)))
+    out, a, c = bytearray(), 0, 0
+    for x, b in zip(line, prev):
+        if ftype == 3:
+            a = (x + ((a + b) >> 1)) & 255
+        else:
+            pa = b - c if b > c else c - b
+            pb = a - c if a > c else c - a
+            pc = abs(a + b - c - c)
+            a = (x + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+            c = b
+        out.append(a)
+    return bytes(out)
+
+
+def _repeats(ftype, line, v):
+    """Whether a filtered run of bytes decodes to the value v throughout when the run above it holds v throughout."""
+    n = len(line)
+    if ftype == 0:
+        return line.count(v) == n
+    if ftype in (2, 4):
+        return line.count(0) == n
+    return line[0] == (v if ftype == 1 else (v - (v >> 1)) & 255) and line.count(0, 1) == n - 1
+
+
+def _png_blank(idat, width, height, depth, color, interlace, trns, palette):
+    """None when at least MIN_VISIBLE_SHARE of a decoded PNG's pixels show (an alpha of VISIBLE_ALPHA or more, a
+    palette entry that opaque, a color other than the see-through key), else the reason it is blank. Each byte position
+    filters on its own, so only the channel that decides is read; a blank band is recognised at C speed."""
+    if trns is not None and not (color == 0 and len(trns) == 2 or color == 2 and len(trns) == 6 or
+                                 color == 3 and 0 < len(trns) <= len(palette or b"") // 3):
+        trns = None  # decoders ignore a tRNS chunk of the wrong size
+    bpp = max(1, _PNG_CHANNELS[color] * depth // 8)
+    if color in (4, 6):  # the alpha channel's high byte
+        offsets, hidden = [bpp - depth // 8], bytes(range(VISIBLE_ALPHA))
+
+        def count(pw, rows):
+            return len(rows[0].translate(None, hidden))
+    elif trns is None:
+        return None
+    elif color in (0, 3) and depth <= 8:  # a palette index or gray value, several to a byte below 8 bits
+        values = range(1 << depth)
+        if color == 3:
+            shows = [(trns[i] if i < len(trns) else 255) >= VISIBLE_ALPHA for i in values]
+        else:
+            key = int.from_bytes(trns, "big")
+            shows = [i != key for i in values]
+        per, mask = 8 // depth, (1 << depth) - 1
+        table = bytes(sum(shows[(b >> (8 - depth * (k + 1))) & mask] for k in range(per)) for b in range(256))
+        offsets = [0]
+
+        def count(pw, rows):
+            whole, rest = divmod(pw, per)
+            tail = sum(shows[(rows[0][whole] >> (8 - depth * (k + 1))) & mask] for k in range(rest)) if rest else 0
+            return sum(rows[0][:whole].translate(table)) + tail
+    else:  # 16-bit gray or RGB: a pixel shows unless every byte matches the key's
+        key = bytes(trns[:2]) if color == 0 else bytes(trns[1::2]) if depth == 8 else bytes(trns)
+        offsets = list(range(bpp))
+        tables = [bytes(int(b == key[o]) for b in range(256)) for o in offsets]
+
+        def count(pw, rows):
+            same = -1
+            for row, table in zip(rows, tables):
+                same &= int.from_bytes(row.translate(table), "big")
+            return pw - bin(same).count("1")
+    total = width * height
+    need = max(1, int(math.ceil(total * MIN_VISIBLE_SHARE)))
+    shown, d, pending, buf, at = 0, zlib.decompressobj(), idat, bytearray(), 0
+    for x0, y0, dx, dy in (_ADAM7 if interlace else ((0, 0, 1, 1),)):
+        pw, ph = (width - x0 + dx - 1) // dx, (height - y0 + dy - 1) // dy
+        if not (pw and ph):
+            continue
+        stride = (pw * _PNG_CHANNELS[color] * depth + 7) // 8
+        prev = [bytes(len(range(o, stride, bpp))) for o in offsets]
+        flat = [0] * len(offsets)  # the row above the first is zeros
+        for _ in range(ph):
+            while len(buf) - at < stride + 1:
+                piece = d.decompress(pending, 1 << 20)
+                pending = d.unconsumed_tail
+                if not piece:
+                    return "the PNG image data is damaged (cut short)"
+                del buf[:at]
+                at = 0
+                buf += piece
+            ftype, line = buf[at], bytes(buf[at + 1:at + 1 + stride])
+            at += stride + 1
+            rows = []
+            for i, o in enumerate(offsets):
+                seq = line[o::bpp] if bpp > 1 else line
+                if flat[i] is not None and _repeats(ftype, seq, flat[i]):
+                    row = prev[i]
+                else:
+                    row = _unfilter(ftype, seq, prev[i])
+                    flat[i] = row[0] if row.count(row[0]) == len(row) else None
+                prev[i] = row
+                rows.append(row)
+            shown += count(pw, rows)
+            if shown >= need:
+                return None
+    return "the PNG is blank: %d of its %d pixels show (a logo needs at least %d)" % (shown, total, need)
 
 
 def gif_png_size(path):
@@ -776,7 +902,8 @@ USD_EXTS = (".usd", ".usda", ".usdc")
 def usdz_ok(path):
     """A USDZ package as the format defines it: a ZIP whose files are stored without compression or encryption, each
     one's data starting on a 64-byte boundary, the first file a USD scene (.usd, .usda or .usdc) that reads as one: a
-    text layer that starts with #usda, or a binary crate (PXR-USDC) whose table of contents lies inside it."""
+    text layer that starts with #usda and holds geometry, or a binary crate (PXR-USDC) whose table of contents lies
+    inside it. Returns "usda", "usda-unread" (its geometry is in a layer not read here) or "usdc"."""
     try:
         with zipfile.ZipFile(path) as z:
             infos = z.infolist()
@@ -807,17 +934,10 @@ def usdz_ok(path):
             except (zipfile.BadZipFile, zlib.error, EOFError):
                 raise ValueError("%s: its USD scene %s is damaged (bad checksum); export the USDZ again"
                                  % (path, first.filename))
+            if scene.startswith(b"#usda "):
+                return _usda_geometry(path, z, first.filename, scene)
     except (zipfile.BadZipFile, OSError, EOFError):
         raise ValueError("%s is not a USDZ package (not a ZIP file)" % path)
-    if scene.startswith(b"#usda "):
-        try:
-            text = scene.decode("utf-8")
-        except UnicodeDecodeError:
-            raise ValueError("%s: its USD scene %s is not UTF-8 text" % (path, first.filename))
-        problem = _usda_problem(text)
-        if problem:
-            raise ValueError("%s: its USD scene %s %s" % (path, first.filename, problem))
-        return "usda"
     if scene.startswith(b"PXR-USDC") and len(scene) >= 88:
         toc = struct.unpack("<q", scene[16:24])[0]
         if 88 <= toc < len(scene):
@@ -832,13 +952,16 @@ _USDA_TOKEN_RE = re.compile(
 _USDA_PAIRS = {")": "(", "]": "[", "}": "{"}
 
 
-def _usda_problem(text):
+def _usda_problem(text, facts=None):
     """None when a USDA layer reads as one: a #usda version line, then tokens USD knows (strings, asset and prim paths,
     words, numbers, punctuation) with every (), [] and {} closed by its own kind, and at least one prim declared:
-    def, over or class, an optional type, a quoted name, optional metadata in (), then a { body }. Else the reason."""
+    def, over or class, an optional type, a quoted name, optional metadata in (), then a { body }. Else the reason.
+    Given a dict, facts receives what the layer declares: "types" (of the prims it defines), "points" (whether a points
+    attribute holds values) and "assets" (the paths of the files it names)."""
     if not re.match(r"#usda \d+\.\d+[ \t]*\r?\n", text):
         return "has no #usda version line"
     stack, state, meta_depth, prims, pos = [], 0, 0, 0, 0
+    types, assets, points, spec, seen_points = set(), [], False, None, 0
     while pos < len(text):
         m = _USDA_TOKEN_RE.match(text, pos)
         if not m:
@@ -846,6 +969,13 @@ def _usda_problem(text):
         tok, pos = m.group(0), m.end()
         if tok[0].isspace() or tok[0] == "#":
             continue
+        if tok[0] == "@":
+            assets.append(tok.strip("@"))
+        # points = [ a value ], or points.timeSamples = { ... }
+        if seen_points == 3 and tok != "]" or seen_points == 2 and tok == "{":
+            points = True
+        seen_points = (1 if tok in ("points", "points.timeSamples") else
+                       2 if seen_points == 1 and tok == "=" else 3 if seen_points == 2 and tok == "[" else 0)
         if tok in "([{":
             stack.append(tok)
             if state == 3 and tok == "(":
@@ -867,9 +997,11 @@ def _usda_problem(text):
             continue
         quoted = tok[0] in "\"'"
         if tok in ("def", "over", "class"):
-            state = 1
+            state, spec = 1, tok
         elif state == 1 and not quoted and (tok[0].isalpha() or tok[0] == "_"):
             state = 2
+            if spec == "def":
+                types.add(tok)
         elif state in (1, 2) and quoted:
             state = 3
         else:
@@ -878,7 +1010,64 @@ def _usda_problem(text):
         return "is not USD text (a %s is never closed)" % stack[-1]
     if not prims:
         return "declares no prim (nothing to show)"
+    if facts is not None:
+        facts.update(types=types, points=points, assets=assets)
     return None
+
+
+# prims that draw: shapes with a size of their own, and prims drawn from their points
+USD_SHAPES = {"Cube", "Sphere", "Cylinder", "Cylinder_1", "Cone", "Capsule", "Capsule_1", "Plane"}
+USD_POINT_PRIMS = {"Mesh", "Points", "BasisCurves", "NurbsCurves", "HermiteCurves", "NurbsPatch", "TetMesh",
+                   "PointInstancer"}
+MAX_USD_LAYERS = 64
+
+
+def _usda_geometry(path, z, first, scene):
+    """"usda" when the USDA scene, or a USDA layer of the package it pulls in (a reference, payload or sublayer), defines
+    geometry: a shape (Cube, Sphere and the like) or a Mesh, Points or curves prim whose points hold values;
+    "usda-unread" when it does not but pulls in a layer not read here (a binary layer, one outside the package);
+    ValueError when it holds no geometry at all, or a layer is damaged."""
+    names = set(z.namelist())
+    todo, seen, unread = [(first, scene)], {first}, False
+    while todo:
+        name, data = todo.pop()
+        kind = "scene" if name == first else "layer"
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("%s: its USD %s %s is not UTF-8 text" % (path, kind, name))
+        facts = {}
+        problem = _usda_problem(text, facts)
+        if problem:
+            raise ValueError("%s: its USD %s %s %s" % (path, kind, name, problem))
+        if facts["types"] & USD_SHAPES or (facts["types"] & USD_POINT_PRIMS and facts["points"]):
+            return "usda"
+        for asset in facts["assets"]:
+            if not asset.lower().endswith(USD_EXTS):
+                continue  # a texture or another file that is not a layer
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), asset))
+            if target in seen:
+                continue
+            seen.add(target)
+            if asset.startswith("/") or ":" in asset or target not in names or len(seen) > MAX_USD_LAYERS:
+                unread = True
+                continue
+            info = z.getinfo(target)
+            if info.file_size > MAX_JSON_CHUNK:
+                unread = True
+                continue
+            try:
+                data = z.read(info)
+            except (zipfile.BadZipFile, zlib.error, EOFError):
+                raise ValueError("%s: its USD layer %s is damaged (bad checksum); export the USDZ again" % (path, target))
+            if data.startswith(b"#usda "):
+                todo.append((target, data))
+            else:
+                unread = True  # a binary layer
+    if unread:
+        return "usda-unread"
+    raise ValueError("%s: its USD scene %s holds no geometry (no Mesh with points, curves or shape prim), so AR Quick Look "
+                     "would show nothing; export the USDZ again with the logo in it" % (path, first))
 
 
 def video_snippet(path, args):
@@ -999,11 +1188,15 @@ def model_snippet(path, args):
         notes.append("Add --usdz with the USDZ export so iPhone and iPad open it in AR Quick Look.")
     info = {"glb": bool(glb), "usdz": bool(usdz)}
     if usdz:
-        info["usdz_scene"] = ("a USDA scene that declares a prim" if scene == "usda" else
-                              "a binary USD scene (its header and table of contents checked; its contents are not read)")
+        info["usdz_scene"] = {
+            "usda": "a USDA scene with geometry (a Mesh with points or another shape prim)",
+            "usda-unread": "a USDA scene whose geometry is in a layer not read here (a binary layer or one outside the "
+                           "package; its contents are not read)",
+            "usdc": "a binary USD scene (its header and table of contents checked; its contents are not read)"}[scene]
         if scene != "usda":
-            notes.append("The USDZ package is checked (stored, aligned, a USD scene first); its binary scene is not read "
-                         "here, so open the file on an iPhone or iPad once to see it in AR Quick Look.")
+            notes.append("The USDZ package is checked (stored, aligned, a USD scene first); its %s is not read here, so "
+                         "open the file on an iPhone or iPad once to see it in AR Quick Look."
+                         % ("binary scene" if scene == "usdc" else "layer that holds the geometry"))
     return snippet, info, notes
 
 

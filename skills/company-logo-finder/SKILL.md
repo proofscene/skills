@@ -85,8 +85,8 @@ in one step, so a project never holds half a logo.
 
 - Look at the file (open the PNG, or read the SVG) and confirm it is the company's mark, not a menu icon, a sister
   brand's mark, a photo or a social share picture.
-- The script saves only files that pass: an SVG that parses, draws and has a usable `viewBox`
-  (`checks.has_viewbox`), and a complete PNG with a transparent background (`checks.png_alpha`). Each SVG is rebuilt
+- The script saves only files that pass: an SVG that parses, has a usable `viewBox` (`checks.has_viewbox`) and draws
+  inside it, and a complete PNG whose logo shows on a transparent background (`checks.png_alpha`). Each SVG is rebuilt
   from an allowlist, so it is safe to inline: no scripts, event handlers, links to other files or CSS imports.
 - `checks.current_color: true` means the SVG paints with `currentColor` and takes the text color around it.
 - To inline any other SVG, clean it first: `python3 scripts/svg_sanitize.py in.svg out.svg`.

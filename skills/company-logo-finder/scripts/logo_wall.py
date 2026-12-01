@@ -11,8 +11,10 @@ Python 3.9+ standard library only. Reads local files only; makes no network requ
 import argparse
 import glob
 import html
+import itertools
 import json
 import math
+import operator
 import os
 import re
 import struct
@@ -75,7 +77,7 @@ def svg_size(data):
 def png_size(data):
     """Walk every chunk (the header first and valid, each chunk's length, name and checksum, a palette where needed,
     the image data in one run, the end chunk) and inflate the image data to exactly the rows the header promises."""
-    pos, ihdr, idat, plte, closed = 8, None, [], False, False
+    pos, ihdr, idat, plte, closed, trns, palette = 8, None, [], False, False, None, None
     while True:
         if pos + 12 > len(data):
             raise SizeError("the PNG is cut short (no end chunk)")
@@ -92,7 +94,10 @@ def png_size(data):
                 raise SizeError("the PNG header chunk is not valid")
             ihdr = body
         elif kind == b"PLTE":
-            plte = True
+            plte, palette = True, body
+        elif kind == b"tRNS":
+            if not idat:  # decoders ignore transparency given after the image data
+                trns = body
         elif kind == b"IDAT":
             if closed:
                 raise SizeError("the PNG image data is split by other chunks")
@@ -138,7 +143,126 @@ def png_size(data):
         raise SizeError("the PNG image data is damaged")
     if got != total or not d.eof or d.unused_data:
         raise SizeError("the PNG image data is damaged (it does not inflate to the size its header gives)")
+    blank = _png_blank(b"".join(idat), width, height, depth, color, interlace, trns, palette)
+    if blank:
+        raise SizeError(blank)
     return float(width), float(height)
+
+
+VISIBLE_ALPHA = 8            # a pixel shows when its alpha is at least this, of 255 (about 3 % opacity)
+MIN_VISIBLE_SHARE = 0.0005   # of the pixels that must show: the rule the logo finder keeps
+
+
+def _unfilter(ftype, line, prev):
+    """One run of bytes (one channel, each byte filtered against the one before it) with its PNG filter undone."""
+    n = len(line)
+    if ftype == 0:
+        return line
+    if ftype == 2:  # Up: one big-integer addition, byte by byte
+        low, high = int.from_bytes(b"\x7f" * n, "little"), int.from_bytes(b"\x80" * n, "little")
+        x, y = int.from_bytes(line, "little"), int.from_bytes(prev, "little")
+        return (((x & low) + (y & low)) ^ ((x ^ y) & high)).to_bytes(n, "little")
+    if ftype == 1:  # Sub: running sums
+        return bytes(map(operator.and_, itertools.accumulate(line), itertools.repeat(255)))
+    out, a, c = bytearray(), 0, 0
+    for x, b in zip(line, prev):
+        if ftype == 3:
+            a = (x + ((a + b) >> 1)) & 255
+        else:
+            pa = b - c if b > c else c - b
+            pb = a - c if a > c else c - a
+            pc = abs(a + b - c - c)
+            a = (x + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+            c = b
+        out.append(a)
+    return bytes(out)
+
+
+def _repeats(ftype, line, v):
+    """Whether a filtered run of bytes decodes to the value v throughout when the run above it holds v throughout."""
+    n = len(line)
+    if ftype == 0:
+        return line.count(v) == n
+    if ftype in (2, 4):
+        return line.count(0) == n
+    return line[0] == (v if ftype == 1 else (v - (v >> 1)) & 255) and line.count(0, 1) == n - 1
+
+
+def _png_blank(idat, width, height, depth, color, interlace, trns, palette):
+    """None when at least MIN_VISIBLE_SHARE of a decoded PNG's pixels show (an alpha of VISIBLE_ALPHA or more, a
+    palette entry that opaque, a color other than the see-through key), else the reason it is blank. Each byte position
+    filters on its own, so only the channel that decides is read; a blank band is recognised at C speed."""
+    if trns is not None and not (color == 0 and len(trns) == 2 or color == 2 and len(trns) == 6 or
+                                 color == 3 and 0 < len(trns) <= len(palette or b"") // 3):
+        trns = None  # decoders ignore a tRNS chunk of the wrong size
+    bpp = max(1, _PNG_CHANNELS[color] * depth // 8)
+    if color in (4, 6):  # the alpha channel's high byte
+        offsets, hidden = [bpp - depth // 8], bytes(range(VISIBLE_ALPHA))
+
+        def count(pw, rows):
+            return len(rows[0].translate(None, hidden))
+    elif trns is None:
+        return None
+    elif color in (0, 3) and depth <= 8:  # a palette index or gray value, several to a byte below 8 bits
+        values = range(1 << depth)
+        if color == 3:
+            shows = [(trns[i] if i < len(trns) else 255) >= VISIBLE_ALPHA for i in values]
+        else:
+            key = int.from_bytes(trns, "big")
+            shows = [i != key for i in values]
+        per, mask = 8 // depth, (1 << depth) - 1
+        table = bytes(sum(shows[(b >> (8 - depth * (k + 1))) & mask] for k in range(per)) for b in range(256))
+        offsets = [0]
+
+        def count(pw, rows):
+            whole, rest = divmod(pw, per)
+            tail = sum(shows[(rows[0][whole] >> (8 - depth * (k + 1))) & mask] for k in range(rest)) if rest else 0
+            return sum(rows[0][:whole].translate(table)) + tail
+    else:  # 16-bit gray or RGB: a pixel shows unless every byte matches the key's
+        key = bytes(trns[:2]) if color == 0 else bytes(trns[1::2]) if depth == 8 else bytes(trns)
+        offsets = list(range(bpp))
+        tables = [bytes(int(b == key[o]) for b in range(256)) for o in offsets]
+
+        def count(pw, rows):
+            same = -1
+            for row, table in zip(rows, tables):
+                same &= int.from_bytes(row.translate(table), "big")
+            return pw - bin(same).count("1")
+    total = width * height
+    need = max(1, int(math.ceil(total * MIN_VISIBLE_SHARE)))
+    shown, d, pending, buf, at = 0, zlib.decompressobj(), idat, bytearray(), 0
+    for x0, y0, dx, dy in (_ADAM7 if interlace else ((0, 0, 1, 1),)):
+        pw, ph = (width - x0 + dx - 1) // dx, (height - y0 + dy - 1) // dy
+        if not (pw and ph):
+            continue
+        stride = (pw * _PNG_CHANNELS[color] * depth + 7) // 8
+        prev = [bytes(len(range(o, stride, bpp))) for o in offsets]
+        flat = [0] * len(offsets)  # the row above the first is zeros
+        for _ in range(ph):
+            while len(buf) - at < stride + 1:
+                piece = d.decompress(pending, 1 << 20)
+                pending = d.unconsumed_tail
+                if not piece:
+                    return "the PNG image data is damaged (cut short)"
+                del buf[:at]
+                at = 0
+                buf += piece
+            ftype, line = buf[at], bytes(buf[at + 1:at + 1 + stride])
+            at += stride + 1
+            rows = []
+            for i, o in enumerate(offsets):
+                seq = line[o::bpp] if bpp > 1 else line
+                if flat[i] is not None and _repeats(ftype, seq, flat[i]):
+                    row = prev[i]
+                else:
+                    row = _unfilter(ftype, seq, prev[i])
+                    flat[i] = row[0] if row.count(row[0]) == len(row) else None
+                prev[i] = row
+                rows.append(row)
+            shown += count(pw, rows)
+            if shown >= need:
+                return None
+    return "the PNG is blank: %d of its %d pixels show (a logo needs at least %d)" % (shown, total, need)
 
 
 def jpeg_size(data):

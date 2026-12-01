@@ -15,6 +15,7 @@ Python 3.9+ standard library only. Reads and writes local files only.
 """
 import argparse
 import base64
+import collections
 import html
 import math
 import re
@@ -669,17 +670,48 @@ class _Extent:
             self.area = True
 
 
-def _path_extent(d):
+def _arc_bounds(x1, y1, args, end):
+    """Two corners of the box of the whole ellipse an arc lies on (its radii scaled up as SVG scales radii too small to
+    join the two ends), which holds the arc; the end alone for an arc drawn as a straight line."""
+    x2, y2 = end
+    rx, ry = abs(args[0]), abs(args[1])
+    if not rx or not ry or (x1, y1) == (x2, y2):
+        return [end]
+    try:
+        phi = math.radians(args[2] % 360.0)
+        cos, sin = math.cos(phi), math.sin(phi)
+        dx, dy = (x1 - x2) / 2.0, (y1 - y2) / 2.0
+        xp, yp = cos * dx + sin * dy, -sin * dx + cos * dy
+        lam = (xp / rx) * (xp / rx) + (yp / ry) * (yp / ry)
+        if lam > 1:
+            rx, ry = rx * math.sqrt(lam), ry * math.sqrt(lam)
+        num = (rx * ry) * (rx * ry) - (rx * yp) * (rx * yp) - (ry * xp) * (ry * xp)
+        den = (rx * yp) * (rx * yp) + (ry * xp) * (ry * xp)
+        coef = math.sqrt(max(0.0, num / den)) if den else 0.0
+        if args[3] == args[4]:
+            coef = -coef
+        cxp, cyp = coef * rx * yp / ry, -coef * ry * xp / rx
+        mx, my = cos * cxp - sin * cyp + (x1 + x2) / 2.0, sin * cxp + cos * cyp + (y1 + y2) / 2.0
+        hw, hh = math.hypot(rx * cos, ry * sin), math.hypot(rx * sin, ry * cos)
+        return [(mx - hw, my - hh), (mx + hw, my + hh)]
+    except (ArithmeticError, ValueError):
+        return [(math.inf, math.inf)]
+
+
+def _path_extent(d, bounds=None):
     """(has length, has area) of a path's data, read as SVG reads it: a moveto first, each command with its full set of
     numbers (an arc's two flags may be written as single digits run together, as SVGO writes them), repeated sets
-    continuing the command, and the drawing stopping at the first error."""
+    continuing the command, and the drawing stopping at the first error. Given a list, bounds receives the box of what
+    is drawn (x0, y0, x1, y1: every point reached, the control points of each curve and the whole ellipse of each arc,
+    which hold the curve), or [None] when a number is too large to place; the path is then read to its end."""
     text = str(d or "").strip()
     m = re.fullmatch(r"path\(\s*(['\"])(.*)\1\s*\)", text, re.S)  # the CSS form d: path("...")
     if m:
         text = m.group(2)
     ext, n, pos = _Extent(), len(text), 0
     cx = cy = sx = sy = 0.0
-    cmd = None
+    cmd = last = None
+    ctrl = (0.0, 0.0)  # the last control point of the curve before, which S and T reflect
 
     def skip(at):
         while at < n and text[at] in " \t\r\n\f,":
@@ -703,7 +735,16 @@ def _path_extent(d):
             at = m.end()
         return out, at
 
-    while not ext.area:
+    def reach(points):
+        for x, y in points:
+            if not (math.isfinite(x) and math.isfinite(y)):
+                bounds[:] = [None]
+            elif not bounds:
+                bounds.extend((x, y, x, y))
+            elif bounds[0] is not None:
+                bounds[:] = [min(bounds[0], x), min(bounds[1], y), max(bounds[2], x), max(bounds[3], y)]
+
+    while bounds is not None or not ext.area:
         pos = skip(pos)
         if pos >= n:
             break
@@ -715,6 +756,7 @@ def _path_extent(d):
             if cmd in "Zz":
                 ext.add((sx, sy), (cx, cy))
                 cx, cy = sx, sy
+                last = "z"
                 continue
         elif cmd is None or cmd in "Zz":
             break
@@ -733,13 +775,30 @@ def _path_extent(d):
         if c == "m":
             cx, cy = sx, sy = pts[0]
             ext.start(pts[0])
+            if bounds is not None:
+                reach(pts)
             cmd = "l" if rel else "L"  # more pairs after a move are lines
+            last = "m"
             continue
+        if c in "st":  # the first control point mirrors the curve before, or is the current point
+            mirrored = (2 * cx - ctrl[0], 2 * cy - ctrl[1]) if last in (("c", "s") if c == "s" else ("q", "t")) \
+                else (cx, cy)
+        if bounds is not None:
+            reach(pts)
+            if c in "st":
+                reach([mirrored])
+            elif c == "a":
+                reach(_arc_bounds(cx, cy, args, pts[-1]))
+        if c in "csq":
+            ctrl = pts[-2]
+        elif c == "t":
+            ctrl = mirrored
         for p in pts:
             ext.add(p, (cx, cy))
         if c == "a" and args[0] and args[1] and pts[-1] != (cx, cy):
             ext.area = True  # an arc of some radius between two points bulges
         cx, cy = pts[-1]
+        last = c
     return ext.length, ext.area
 
 
@@ -770,39 +829,402 @@ def _raster_bytes(value):
 
 
 MAX_DRAW_STEPS = 200000  # elements the drawing check visits, <use> included; a logo needs a tiny fraction of this
+VISIBLE_OPACITY = 8 / 255.0  # paint fainter than this, every opacity on the way multiplied, shows nothing
+_ABS_UNITS = {"": 1.0, "px": 1.0, "pt": 4.0 / 3.0, "pc": 16.0, "mm": 96.0 / 25.4, "cm": 96.0 / 2.54, "in": 96.0}
+_ANGLE_UNITS = {"": 1.0, "deg": 1.0, "rad": 180.0 / math.pi, "grad": 0.9, "turn": 360.0}
+_IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+_ORIGIN_ZERO = ("", "0 0", "0px 0px", "0 0 0", "0px 0px 0px", "0% 0%", "left top", "top left")
+_TRANSFORM_FN_RE = re.compile(r"[\s,]*([A-Za-z][A-Za-z0-9]*)\s*\(([^()]*)\)[\s,]*")
+_HEX_RE = re.compile(r"#([0-9a-f]+)")
+_EMPTY = "empty"  # a clip that lets nothing through
+# properties a style rule with a selector too complex to match here could set to move, flatten, fade or cut shapes:
+# when one does, where the shapes fall is not judged, only whether they are painted
+_PLACING = {"opacity", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-miterlimit", "transform",
+            "transform-origin", "transform-box", "translate", "rotate", "scale", "offset-path", "clip-path", "mask",
+            "filter", "x", "y", "cx", "cy", "r", "rx", "ry", "width", "height", "d", "points", "x1", "y1", "x2",
+            "y2", "overflow", "vector-effect", "marker", "marker-start", "marker-mid", "marker-end", "animation",
+            "animation-name", "mask-type", "clip-rule"}
+_State = collections.namedtuple("_State", "visibility fill stroke fill_opacity stroke_opacity stroke_width miter alpha "
+                                          "ctm window filtered flat lum")
+
+
+def _opacity(value):
+    """An opacity from 0 to 1 (a number or a percentage), 1 when none is given or it cannot be read."""
+    m = _measure(value)
+    if m is None or m[1] not in ("", "%"):
+        return 1.0
+    return min(1.0, max(0.0, m[0] / 100.0 if m[1] == "%" else m[0]))
+
+
+def _color_alpha(value):
+    """The alpha a paint puts down, from 0 to 1: that of #rgba, #rrggbbaa and the color functions, 0 for transparent,
+    1 for any other paint (a named color, a gradient, currentColor)."""
+    v = _keyword(value)
+    if v == "transparent":
+        return 0.0
+    m = _HEX_RE.fullmatch(v)
+    if m and len(m.group(1)) in (4, 8):
+        digits = m.group(1)[-1] * 2 if len(m.group(1)) == 4 else m.group(1)[-2:]
+        return int(digits, 16) / 255.0
+    m = re.fullmatch(r"(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\((.*)\)", v)
+    if m:
+        args = m.group(1)
+        alpha = args.split("/", 1)[1] if "/" in args else (args.split(",")[3] if args.count(",") == 3 else None)
+        if alpha is not None:
+            return _opacity(alpha)
+    return 1.0
+
+
+def _is_black(value):
+    """Whether a paint is black, which gives no light in a luminance mask: black, #000, rgb(0 0 0), hsl(h s 0%)."""
+    v = _keyword(value)
+    if v == "black":
+        return True
+    m = _HEX_RE.fullmatch(v)
+    if m:
+        digits = m.group(1)
+        return len(digits) in (3, 4, 6, 8) and set(digits[:6 if len(digits) > 4 else 3]) == {"0"}
+    m = re.fullmatch(r"(rgba?|hsla?)\((.*)\)", v)
+    if not m:
+        return False
+    parts = [p for p in re.split(r"[\s,/]+", m.group(2).strip()) if p]
+    zero = [_measure(p) is not None and _measure(p)[0] == 0 for p in parts[:3]]
+    return len(zero) == 3 and (all(zero) if m.group(1).startswith("rgb") else zero[2])
+
+
+def _multiply(m, n):
+    """The matrix m then n (n applied first to a point), each (a, b, c, d, e, f)."""
+    a, b, c, d, e, f = m
+    return (a * n[0] + c * n[1], b * n[0] + d * n[1], a * n[2] + c * n[3], b * n[2] + d * n[3],
+            a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f)
+
+
+def _transform(text):
+    """The matrix of an SVG transform list or a CSS transform (none: no change), or None when it cannot be read here (a
+    length relative to a box or a font, a 3D function, anything unknown)."""
+    text = str(text or "").strip()
+    if _keyword(text) in ("", "none"):
+        return _IDENTITY
+    out, pos = _IDENTITY, 0
+    while pos < len(text):
+        fn = _TRANSFORM_FN_RE.match(text, pos)
+        if not fn:
+            return None
+        pos = fn.end()
+        name = fn.group(1).lower()
+        args = [_measure(t) for t in re.split(r"[\s,]+", fn.group(2).strip()) if t]
+        if any(a is None for a in args):
+            return None
+        plain = [a[0] if a[1] == "" else None for a in args]
+        sizes = [a[0] * _ABS_UNITS[a[1]] if a[1] in _ABS_UNITS else None for a in args]
+        turns = [math.radians(a[0] * _ANGLE_UNITS[a[1]]) if a[1] in _ANGLE_UNITS else None for a in args]
+        scales = [a[0] / 100.0 if a[1] == "%" else p for a, p in zip(args, plain)]
+        n = len(args)
+        if name == "matrix" and n == 6 and None not in plain:
+            step = tuple(plain)
+        elif name == "translate" and n in (1, 2) and None not in sizes:
+            step = (1.0, 0.0, 0.0, 1.0, sizes[0], sizes[1] if n == 2 else 0.0)
+        elif name in ("translatex", "translatey") and n == 1 and sizes[0] is not None:
+            step = (1.0, 0.0, 0.0, 1.0) + ((sizes[0], 0.0) if name == "translatex" else (0.0, sizes[0]))
+        elif name == "scale" and n in (1, 2) and None not in scales:
+            step = (scales[0], 0.0, 0.0, scales[-1], 0.0, 0.0)
+        elif name in ("scalex", "scaley") and n == 1 and scales[0] is not None:
+            step = (scales[0], 0.0, 0.0, 1.0, 0.0, 0.0) if name == "scalex" else (1.0, 0.0, 0.0, scales[0], 0.0, 0.0)
+        elif name == "rotate" and n in (1, 3) and turns[0] is not None and None not in sizes[1:]:
+            cos, sin = math.cos(turns[0]), math.sin(turns[0])
+            step = (cos, sin, -sin, cos, 0.0, 0.0)
+            if n == 3:  # about a point: there, turned, and back
+                px, py = sizes[1], sizes[2]
+                step = _multiply(_multiply((1.0, 0.0, 0.0, 1.0, px, py), step), (1.0, 0.0, 0.0, 1.0, -px, -py))
+        elif name in ("skewx", "skewy", "skew") and 1 <= n <= (2 if name == "skew" else 1) and None not in turns:
+            tx = math.tan(turns[0]) if name != "skewy" else 0.0
+            ty = math.tan(turns[-1]) if name == "skewy" else (math.tan(turns[1]) if n == 2 else 0.0)
+            step = (1.0, ty, tx, 1.0, 0.0, 0.0)
+        else:
+            return None
+        out = _multiply(out, step)
+    return out if all(math.isfinite(v) for v in out) else None
+
+
+def _own_transform(decl):
+    """(the element's own transform, None when its placement is not known here; whether it flattens all it holds to a
+    line or a point). Moved about another origin or box, it is not placed, but a flattening still counts."""
+    m = _transform(decl.get("transform"))
+    if m is None:
+        return None, False
+    flat = m[0] * m[3] - m[1] * m[2] == 0
+    if any(_keyword(decl.get(k)) not in ("", "none") for k in ("translate", "rotate", "scale", "offset-path")):
+        return None, flat
+    if m != _IDENTITY and (_keyword(decl.get("transform-origin")) not in _ORIGIN_ZERO
+                           or _keyword(decl.get("transform-box")) not in ("", "view-box")):
+        return None, flat
+    return m, flat
+
+
+def _length(value, default=0.0):
+    """A coordinate in user units (a number or an absolute unit), default when none is given; None for a percentage, em
+    and other lengths relative to something this check does not know."""
+    if _keyword(value) == "":
+        return default
+    m = _measure(value)
+    if m is None or m[1] not in _ABS_UNITS:
+        return None
+    return m[0] * _ABS_UNITS[m[1]]
+
+
+def _map_box(m, box):
+    """The box (x0, y0, x1, y1) around box after the matrix m; None when a number in it is not finite."""
+    xs, ys = [], []
+    for x, y in ((box[0], box[1]), (box[2], box[1]), (box[0], box[3]), (box[2], box[3])):
+        xs.append(m[0] * x + m[2] * y + m[4])
+        ys.append(m[1] * x + m[3] * y + m[5])
+    out = (min(xs), min(ys), max(xs), max(ys))
+    return out if all(math.isfinite(v) for v in out) else None
+
+
+def _overlaps(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _shape_box(name, decl):
+    """The box of one basic shape, path or picture in its own units, before any stroke; None when it is not known."""
+    if name == "path":
+        bounds = []
+        _path_extent(decl.get("d"), bounds)
+        return tuple(bounds) if len(bounds) == 4 else None
+    if name in ("rect", "image"):
+        x, y, w, h = (_length(decl.get(k), None if k in ("width", "height") else 0.0)
+                      for k in ("x", "y", "width", "height"))
+        return None if None in (x, y, w, h) else (x, y, x + w, y + h)
+    if name == "circle":
+        x, y, r = (_length(decl.get(k)) for k in ("cx", "cy", "r"))
+        return None if None in (x, y, r) else (x - r, y - r, x + r, y + r)
+    if name == "ellipse":
+        rx, ry = decl.get("rx"), decl.get("ry")
+        rx = ry if _keyword(rx) in ("", "auto") else rx
+        ry = rx if _keyword(ry) in ("", "auto") else ry
+        x, y, rx, ry = _length(decl.get("cx")), _length(decl.get("cy")), _length(rx), _length(ry)
+        return None if None in (x, y, rx, ry) else (x - rx, y - ry, x + rx, y + ry)
+    if name == "line":
+        x1, y1, x2, y2 = (_length(decl.get(k)) for k in ("x1", "y1", "x2", "y2"))
+        return None if None in (x1, y1, x2, y2) else (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+    if name in ("polyline", "polygon"):
+        nums = [float(v) for v in _NUMBERS_RE.findall(decl.get("points") or "")]
+        xs, ys = nums[0:len(nums) - len(nums) % 2:2], nums[1::2]
+        if not xs or not all(math.isfinite(v) for v in xs + ys):
+            return None
+        return (min(xs), min(ys), max(xs), max(ys))
+    return None
+
+
+def _fragment(value):
+    """The id a url(#id) value names, else None."""
+    m = re.fullmatch(r"url\(\s*(['\"]?)#([^'\"()\s]+)\1\s*\)", str(value or "").strip())
+    return m.group(2) if m else None
 
 
 class _Drawing:
     """Finds one painted, visible shape with real geometry, following <use> to what it shows. Each element is looked
-    at once per inherited state (a memo), so <use> chains that fan out cost no more than the elements they name."""
+    at once per inherited state (a memo), so <use> chains that fan out cost no more than the elements they name.
 
-    def __init__(self, styles, conditional):
-        self.styles, self.conditional = styles, conditional
-        self.memo, self.steps = {}, 0
+    Placed (place=True), it also follows where each shape lands and how much of it shows: transforms, clips, masks,
+    every opacity on the way and the SVG's own box, and a shape counts only when it reaches into that box with paint
+    left to see. Anything it cannot place (a percentage, a filter, an animation, a nested viewport) counts as shown."""
+
+    def __init__(self, styles, conditional, root=None, place=False):
+        self.styles, self.conditional, self.root, self.place = styles, conditional, root, place
+        self.memo, self.steps, self.shapes, self.boxes, self.clips = {}, 0, {}, {}, {}
         # a rule whose selector is too complex to match here may paint any shape
         self.maybe_paint = any(_paints(d.get("fill")) or _paints(d.get("stroke")) for d in styles.unmatched)
+        window, self.markers, self.non_scaling = None, False, False
+        if place:
+            window = self._window(root)
+            for el in root.iter():
+                self.markers = self.markers or local_name(el) == "marker"
+                text = " ".join(list(el.attrib.values()) + ([el.text or ""] if local_name(el) == "style" else []))
+                self.non_scaling = self.non_scaling or "non-scaling-stroke" in text.lower()
+        self.start = _State("visible", "black", "none", 1.0, 1.0, 1.0, 4.0, 1.0,
+                            _IDENTITY if place else None, window, not place, False, False)
+
+    @staticmethod
+    def can_place(styles):
+        return not any(_PLACING & set(d) for d in styles.unmatched)
+
+    def _window(self, root):
+        """The area the SVG shows, in its own units: the viewBox, widened to the width and height it is drawn at when
+        those keep another shape; None (no limit) without a viewBox or when it lets its drawing overflow."""
+        box = parse_viewbox(root.get("viewBox"))
+        decl = self._declared(root)
+        if box is None or _keyword(decl.get("overflow")) in ("visible", "auto"):
+            return None
+        x, y, w, h = box
+        vw, vh = parse_length(decl.get("width")), parse_length(decl.get("height"))
+        fit = _keyword(root.get("preserveAspectRatio"))
+        if vw and vh and not fit.startswith("none") and "slice" not in fit:
+            scale = min(vw / w, vh / h)
+            ex, ey = vw / scale - w, vh / scale - h  # room beside the viewBox, on either side as it is aligned
+            x, y, w, h = x - ex, y - ey, w + 2 * ex, h + 2 * ey
+        return (x, y, x + w, y + h)
 
     def _declared(self, el):
         return self.styles.declared(el, self.conditional)
 
     def _animated(self, el, decl):
         names = {_keyword(child.get("attributeName")) for child in el if local_name(child) in ANIMATIONS}
+        if any(local_name(child) == "animateMotion" for child in el):
+            names.add("transform")
         running = _keyword(decl.get("animation-name") or decl.get("animation"))
         if running and running.split()[0] not in ("none", "initial", "unset", "inherit"):
-            names |= {"display", "opacity", "visibility"}
+            names |= {"display", "opacity", "visibility", "*"}  # a CSS animation may change anything
         return names
 
-    def drawn(self, el, inherited=("visible", "black", "none"), via_use=False, seen=frozenset(), depth=0):
-        key = (el, inherited, via_use)
+    def drawn(self, el, st=None, via_use=False, seen=frozenset(), depth=0):
+        st = st or self.start
+        key = (el, st, via_use)
         if key in self.memo:
             return self.memo[key]
         self.steps += 1
         if self.steps > MAX_DRAW_STEPS:
             raise SvgError("is too complex to check")
-        result = self.memo[key] = self._drawn(el, inherited, via_use, seen, depth)
+        result = self.memo[key] = self._drawn(el, st, via_use, seen, depth)
         return result
 
-    def _drawn(self, el, inherited, via_use, seen, depth):
+    def _inherit(self, decl, animated, st):
+        """The state the element passes on: visibility, fill and stroke; placed, also the opacities (a group's opacity
+        multiplies what it holds), the stroke's width and miter limit."""
+        vis, fill, stroke = (st[i] if _keyword(decl.get(k)) in ("", "inherit") else _keyword(decl.get(k))
+                             for i, k in enumerate(("visibility", "fill", "stroke")))
+        if "visibility" in animated:
+            vis = "visible"
+        if not self.place or st.filtered:
+            return st._replace(visibility=vis, fill=fill, stroke=stroke)
+
+        def given(k):
+            return _keyword(decl.get(k)) not in ("", "inherit")
+
+        def moving(k):
+            return k in animated or "*" in animated
+
+        fo = 1.0 if moving("fill-opacity") else _opacity(decl["fill-opacity"]) if given("fill-opacity") else st.fill_opacity
+        so = 1.0 if moving("stroke-opacity") else (_opacity(decl["stroke-opacity"]) if given("stroke-opacity")
+                                                   else st.stroke_opacity)
+        width, miter = st.stroke_width, st.miter
+        if moving("stroke-width"):
+            width = None
+        elif given("stroke-width"):
+            m = _measure(decl["stroke-width"])
+            width = None if m is None or m[1] not in _ABS_UNITS else width if m[0] < 0 else m[0] * _ABS_UNITS[m[1]]
+        if given("stroke-miterlimit"):
+            m = _measure(decl["stroke-miterlimit"])
+            miter = m[0] if m is not None and m[1] == "" and m[0] >= 1 else miter
+        alpha = st.alpha if moving("opacity") else st.alpha * _opacity(decl.get("opacity"))
+        return st._replace(visibility=vis, fill=fill, stroke=stroke, fill_opacity=fo, stroke_opacity=so,
+                           stroke_width=width, miter=miter, alpha=alpha)
+
+    def _place_in(self, el, name, decl, animated, st, via_use, seen, depth):
+        """The state for what the element holds, or None when nothing in it can show: faded below VISIBLE_OPACITY,
+        flattened by a transform, clipped to nothing or outside the box, masked to nothing."""
+        if st.alpha < VISIBLE_OPACITY:
+            return None
+        ctm, flat, window = st.ctm, st.flat, st.window
+        if el is not self.root:  # the outer <svg>'s own transform moves its box, not its drawing within it
+            own, flattens = (None, False) if "transform" in animated or "*" in animated else _own_transform(decl)
+            flat = flat or flattens
+            ctm = _multiply(ctm, own) if ctm is not None and own is not None else None
+        if flat and not self.non_scaling:
+            return None
+        clip = _fragment(decl.get("clip-path"))
+        target = self.styles.ids.get(clip) if clip and not {"clip-path", "*"} & animated else None
+        if target is not None and local_name(target) == "clipPath":
+            region = self._clip_region(target, ctm)
+            if region == _EMPTY:
+                return None
+            if region is not None:
+                window = region if window is None else (max(window[0], region[0]), max(window[1], region[1]),
+                                                        min(window[2], region[2]), min(window[3], region[3]))
+                if window[0] >= window[2] or window[1] >= window[3]:
+                    return None
+        mask = _fragment(decl.get("mask"))
+        target = self.styles.ids.get(mask) if mask and not {"mask", "*"} & animated else None
+        if target is not None and local_name(target) == "mask" and self._mask_blank(target, ctm, window, seen, depth):
+            return None
+        if name == "use" and ctm is not None:  # x and y move what it shows, not the <use> itself
+            x, y = _length(decl.get("x")), _length(decl.get("y"))
+            ctm = None if x is None or y is None else _multiply(ctm, (1.0, 0.0, 0.0, 1.0, x, y))
+        if (name == "svg" and el is not self.root) or (name == "symbol" and any(
+                el.get(k) is not None for k in ("viewBox", "x", "y", "width", "height"))):
+            ctm = None  # a viewport of its own: what it holds is not placed here
+        filtered = _keyword(decl.get("filter")) not in ("", "none")
+        return st._replace(ctm=ctm, window=window, flat=flat, filtered=filtered)
+
+    def _clip_region(self, clip, ctm):
+        """_EMPTY when the clip lets nothing through (no child with an inside), else the box it lets through in the
+        SVG's units, or None when that box is not known here."""
+        key = (clip, ctm)
+        if key not in self.clips:
+            self.clips[key] = self._clip_box(clip, ctm)
+        return self.clips[key]
+
+    def _clip_box(self, clip, ctm):
+        base = None
+        if ctm is not None and _keyword(clip.get("clipPathUnits")) != "objectboundingbox":
+            own = _own_transform(self._declared(clip))[0]
+            base = _multiply(ctm, own) if own is not None else None
+        box, unknown, inside = None, False, False
+        for child in clip:
+            name = local_name(child)
+            if name in ANIMATIONS or name in ("title", "desc", "metadata"):
+                continue
+            decl = self._declared(child)
+            if _keyword(decl.get("display")) == "none" or _keyword(decl.get("visibility")) in _HIDDEN_VISIBILITY:
+                continue
+            if name not in SHAPES or name in ("text", "image") or self._animated(child, decl):
+                unknown = True  # text, <use>, a group: browsers differ, so it lets something through
+                continue
+            own, flattens = _own_transform(decl)
+            if flattens or not _shape_extent(name, decl)[1]:
+                continue
+            inside = True
+            shape = _shape_box(name, decl)
+            placed = _map_box(_multiply(base, own), shape) if None not in (base, own, shape) else None
+            if placed is None:
+                unknown = True
+            else:
+                box = placed if box is None else (min(box[0], placed[0]), min(box[1], placed[1]),
+                                                  max(box[2], placed[2]), max(box[3], placed[3]))
+        if not inside and not unknown:
+            return _EMPTY
+        return None if unknown else box
+
+    def _mask_blank(self, mask, ctm, window, seen, depth):
+        """True when the mask lets nothing through: nothing in it is painted and shown, or (as a luminance mask, the
+        default) only black is."""
+        ident = mask.get("id")
+        if ident in seen:
+            return False
+        chain, node = [], mask
+        while node is not None:
+            chain.append(node)
+            node = self.styles.parents.get(node)
+        st = self.start._replace(window=window, lum=_keyword(self._declared(mask).get("mask-type")) != "alpha",
+                                 ctm=None if _keyword(mask.get("maskContentUnits")) == "objectboundingbox" else ctm)
+        for node in reversed(chain):  # mask content inherits from the mask and its ancestors
+            decl = self._declared(node)
+            st = self._inherit(decl, self._animated(node, decl), st)
+        st = st._replace(alpha=1.0)
+        return not any(self.drawn(child, st, False, seen | {ident}, depth + 1) for child in mask)
+
+    def _painting(self, st):
+        """(whether the fill shows, whether the stroke shows) in this state."""
+        if not self.place or st.filtered:
+            return _paints(st.fill) or self.maybe_paint, _paints(st.stroke) or self.maybe_paint
+        fills = (_paints(st.fill) and st.fill_opacity * _color_alpha(st.fill) * st.alpha >= VISIBLE_OPACITY
+                 and not (st.lum and _is_black(st.fill)))
+        strokes = (_paints(st.stroke) and st.stroke_width != 0 and not (st.lum and _is_black(st.stroke))
+                   and st.stroke_opacity * _color_alpha(st.stroke) * st.alpha >= VISIBLE_OPACITY)
+        return fills or self.maybe_paint, strokes or self.maybe_paint
+
+    def _drawn(self, el, st, via_use, seen, depth):
         name = local_name(el)
         if depth > 200 or (name in NOT_DRAWN and not (via_use and name == "symbol")):
             return False
@@ -815,46 +1237,74 @@ class _Drawing:
         if name == "svg" and any(_measure(decl.get(k)) is not None and _measure(decl.get(k))[0] <= 0
                                  for k in ("width", "height")):
             return False
-        state = tuple(inherited[i] if _keyword(decl.get(k)) in ("", "inherit") else _keyword(decl.get(k))
-                      for i, k in enumerate(("visibility", "fill", "stroke")))
-        if "visibility" in animated:
-            state = ("visible",) + state[1:]
+        st = self._inherit(decl, animated, st)
+        if self.place and not st.filtered:
+            st = self._place_in(el, name, decl, animated, st, via_use, seen, depth)
+            if st is None:
+                return False
         if name == "text":
-            return self._text_drawn(el, state, depth)
+            return self._text_drawn(el, st, depth)
         if name in SHAPES:
-            if state[0] in _HIDDEN_VISIBILITY:
+            if st.visibility in _HIDDEN_VISIBILITY:
                 return False
             if name == "image":
-                return self._picture(el, decl)
+                return self._picture(el, decl) and self._reaches(el, name, decl, st, False)
             # a fill shows only over some area, a stroke along some length (a line has no inside to fill)
-            fills = (_paints(state[1]) or self.maybe_paint) and name != "line"
-            strokes = _paints(state[2]) or self.maybe_paint
+            fills, strokes = self._painting(st)
+            fills = fills and name != "line"
             if not (fills or strokes):
                 return False
-            length, area = _shape_extent(name, decl)
-            return bool(strokes and length or fills and area)
+            length, area = self._extent(el, name, decl)
+            if not (strokes and length or fills and area):
+                return False
+            if self.place and st.flat and not (strokes and _keyword(decl.get("vector-effect")) == "non-scaling-stroke"):
+                return False
+            return self._reaches(el, name, decl, st, strokes)
         if name == "use":
             ref = (el.get("href") or el.get("{%s}href" % XLINK_NS) or "").strip()[1:]
             target = self.styles.ids.get(ref)
             if target is None or ref in seen:
                 return False
-            return self.drawn(target, state, True, seen | {ref}, depth + 1)
-        return any(self.drawn(child, state, False, seen, depth + 1) for child in el)
+            return self.drawn(target, st, True, seen | {ref}, depth + 1)
+        return any(self.drawn(child, st, False, seen, depth + 1) for child in el)
 
-    def _text_drawn(self, el, state, depth):
+    def _extent(self, el, name, decl):
+        if el not in self.shapes:
+            self.shapes[el] = _shape_extent(name, decl)
+        return self.shapes[el]
+
+    def _reaches(self, el, name, decl, st, strokes):
+        """Whether the shape, its stroke included, reaches into the area the SVG shows (True when that is not known)."""
+        if not self.place or st.filtered or st.window is None or st.ctm is None or self._animated(el, decl):
+            return True
+        if self.markers and name in ("path", "line", "polyline", "polygon"):
+            return True  # markers on it may draw anywhere
+        if el not in self.boxes:
+            self.boxes[el] = _shape_box(name, decl)
+        box = self.boxes[el]
+        if box is None:
+            return True
+        margin = 0.0
+        if strokes:
+            if st.stroke_width is None or _keyword(decl.get("vector-effect")) == "non-scaling-stroke":
+                return True
+            margin = st.stroke_width / 2.0 * max(st.miter, 1.5)  # miter joins reach this far, square caps less
+        placed = _map_box(st.ctm, (box[0] - margin, box[1] - margin, box[2] + margin, box[3] + margin))
+        return placed is None or _overlaps(placed, st.window)
+
+    def _text_drawn(self, el, st, depth):
         self.steps += 1
         if self.steps > MAX_DRAW_STEPS:
             raise SvgError("is too complex to check")
-        shows = state[0] not in _HIDDEN_VISIBILITY and (_paints(state[1]) or _paints(state[2]) or self.maybe_paint)
+        fills, strokes = self._painting(st)
+        shows = st.visibility not in _HIDDEN_VISIBILITY and (fills or strokes)
         if shows and (el.text or "").strip():
             return True
         for child in el:
             if local_name(child) in ("tspan", "textPath", "a") and depth < 200:
                 decl = self._declared(child)
                 if _keyword(decl.get("display")) != "none" and not _zero_opacity(decl.get("opacity")):
-                    inner = tuple(state[i] if _keyword(decl.get(k)) in ("", "inherit") else _keyword(decl.get(k))
-                                  for i, k in enumerate(("visibility", "fill", "stroke")))
-                    if self._text_drawn(child, inner, depth + 1):
+                    if self._text_drawn(child, self._inherit(decl, self._animated(child, decl), st), depth + 1):
                         return True
             if shows and (child.tail or "").strip():
                 return True
@@ -894,10 +1344,27 @@ def _draws(root):
     a rectangle, circle or ellipse of positive size, a line of some length, a polyline or polygon of two points or
     more, text with characters, an embedded picture), not hidden by display, visibility or zero opacity on itself or
     an ancestor, with a fill or stroke; followed through <use>. It is enough that it draws on screens with or without
-    the rules that apply only to some (a color scheme, a width); rules for print only never count."""
+    the rules that apply only to some (a color scheme, a width); rules for print only never count.
+
+    The shape must also show in the SVG's box: some of it inside the viewBox (as transforms, clips and nested boxes
+    place it), not flattened by a transform, not clipped or masked to nothing, and with paint at VISIBLE_OPACITY or more
+    once every opacity on the way is multiplied. A drawing too intricate to place shape by shape (more placements than
+    MAX_DRAW_STEPS) is judged by its paint alone."""
     try:
         styles = Styles(root)
-        return _Drawing(styles, False).drawn(root) or _Drawing(styles, True).drawn(root)
+    except (SvgError, RecursionError):
+        return False
+
+    def check(place):
+        return _Drawing(styles, False, root, place).drawn(root) or _Drawing(styles, True, root, place).drawn(root)
+
+    if _Drawing.can_place(styles):
+        try:
+            return check(True)
+        except (SvgError, RecursionError):
+            pass
+    try:
+        return check(False)
     except (SvgError, RecursionError):
         return False
 

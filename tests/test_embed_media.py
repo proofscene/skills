@@ -238,9 +238,9 @@ def test_the_output_says_how_far_the_usd_scene_was_read(run, tmp_path):
     (tmp_path / "text.usdz").write_bytes(usdz([("logo.usda", USDA_PRIM)]))
     r = run("embed_snippet", "text.usdz")
     assert r.code == 0, r.err
-    assert r.json["info"]["usdz_scene"] == "a USDA scene that declares a prim"
+    assert r.json["info"]["usdz_scene"] == GEOMETRY
     (tmp_path / "three.usdz").write_bytes(media.USDZ)
-    assert run("embed_snippet", "three.usdz").json["info"]["usdz_scene"] == "a USDA scene that declares a prim"
+    assert run("embed_snippet", "three.usdz").json["info"]["usdz_scene"] == GEOMETRY
     # a binary crate (laid out as OpenUSD's crateFile.cpp writes its header) is checked as a package only, and says so
     crate = b"PXR-USDC" + bytes([0, 8, 0, 0, 0, 0, 0, 0]) + struct.pack("<q", 88) + b"\0" * 64 + b"\0" * 32
     (tmp_path / "crate.usdz").write_bytes(usdz([("logo.usdc", crate), ("tex.png", png_bytes(4, 4))]))
@@ -436,3 +436,148 @@ def test_the_email_copy_command_has_a_cmd_exe_form_on_windows():
     posix = es._commands(argv, windows=False, msystem="")
     assert posix.startswith("ffmpeg -i 'spin & logo.gif'") and "&" not in posix.split()[0]
     assert es._commands(argv, windows=True, msystem="MINGW64") == posix  # Git Bash on Windows
+
+
+# ---------------------------------------------------------------- round 5 review: a blank picture is not a logo
+
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def blank_png(width, height, pixel=b"\x00\x00\x00\x00", color=6, extra=b"", depth=8, interlace=0):
+    """One pixel repeated over the whole picture (filter 0; one pass when interlaced is not asked)."""
+    c = zlib.compressobj(9)
+    if interlace:
+        rows = []
+        for x0, y0, dx, dy in ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2),
+                               (0, 1, 1, 2)):
+            pw, ph = len(range(x0, width, dx)), len(range(y0, height, dy))
+            rows += [b"\x00" + pixel * pw] * (ph if pw else 0)
+        body = c.compress(b"".join(rows)) + c.flush()
+    else:
+        row = b"\x00" + pixel * width
+        body = b"".join(c.compress(row) for _ in range(height)) + c.flush()
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, interlace))
+            + extra + png_chunk(b"IDAT", body) + png_chunk(b"IEND", b""))
+
+
+BLANK = [
+    ("fully transparent", lambda: blank_png(512, 512)),
+    ("red at alpha 0", lambda: blank_png(512, 512, b"\xff\x00\x00\x00")),
+    ("alpha 1 everywhere", lambda: blank_png(512, 512, b"\x0a\x14\x1e\x01")),
+    ("interlaced and transparent", lambda: blank_png(99, 77, interlace=1)),
+    ("every pixel the see-through palette entry", lambda: blank_png(
+        512, 512, b"\x00", 3, png_chunk(b"PLTE", b"\x00\x00\x00\x10\x20\x30") + png_chunk(b"tRNS", b"\x00"))),
+    ("every pixel the 16-bit gray key", lambda: blank_png(300, 300, b"\x12\x34", 0, png_chunk(b"tRNS", b"\x12\x34"),
+                                                          depth=16)),
+    ("8000 x 7990 transparent", lambda: blank_png(8000, 7990)),
+]
+
+
+@pytest.mark.parametrize("label,make", BLANK, ids=[c[0] for c in BLANK])
+def test_a_blank_png_exits_2(run, tmp_path, label, make):
+    (tmp_path / "logo.png").write_bytes(make())
+    r = run("embed_snippet", "logo.png")
+    assert r.code == 2 and r.out == "", (label, r.out)
+    assert "logo.png" in r.err and "blank" in r.err and "Traceback" not in r.err, (label, r.err)
+
+
+def late_pass_png():
+    """64 x 64 interlaced, transparent but for the last 3 pixels of the last row, read in the seventh pass: the end of
+    the image stream, past where a reading that ignored the passes would stop."""
+    rows = []
+    for x0, y0, dx, dy in ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)):
+        for y in range(y0, 64, dy):
+            rows.append(b"\x00" + b"".join(b"\x10\x20\x30\xff" if y == 63 and x >= 61 else bytes(4)
+                                           for x in range(x0, 64, dx)))
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 6, 0, 0, 1))
+            + png_chunk(b"IDAT", zlib.compress(b"".join(rows))) + png_chunk(b"IEND", b""))
+
+
+def test_a_png_that_shows_its_logo_passes(run, tmp_path):
+    pixels = blank_png(99, 77, b"\x10\x20\x30\xff", interlace=1)  # every pass read, every pixel shows
+    for name, data in (("solid.png", pixels), ("rgb.png", png_bytes(64, 64, alpha=False)),
+                       ("key.png", blank_png(64, 64, b"\x05", 0, png_chunk(b"tRNS", b"\x00\x07"))),
+                       ("late.png", late_pass_png())):
+        (tmp_path / name).write_bytes(data)
+        r = run("embed_snippet", name)
+        assert r.code == 0, (name, r.err)
+
+
+# ---------------------------------------------------------------- round 5 review: a USDA scene must hold geometry
+
+def layer(body):
+    return b"#usda 1.0\n" + body.encode()
+
+
+MESH_WITH_POINTS = 'def Mesh "Mark" {\n    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n}\n'
+
+
+@pytest.mark.parametrize("label,entries", [
+    ("an empty Xform", [("logo.usda", layer('def Xform "Root" {}\n'))]),
+    ("a Mesh without points", [("logo.usda", layer('def Xform "Root" {\n    def Mesh "Mark" {}\n}\n'))]),
+    ("a Mesh whose points are empty", [("logo.usda", layer('def Mesh "Mark" {\n    point3f[] points = []\n}\n'))]),
+    ("a mesh only as a class", [("logo.usda", layer(MESH_WITH_POINTS.replace("def Mesh", "class Mesh")))]),
+    ("geometry named only in a string", [("logo.usda", layer('def Xform "Root" {\n    string doc = "def Sphere"\n}\n'))]),
+    ("a referenced layer with no geometry", [
+        ("logo.usda", layer('def Xform "Root" (\n    references = @./parts/a.usda@\n)\n{\n}\n')),
+        ("parts/a.usda", layer('def Xform "A" {}\n'))]),
+    ("layers that refer to each other", [
+        ("logo.usda", layer('def Xform "Root" (\n    references = @b.usda@\n)\n{\n}\n')),
+        ("b.usda", layer('def Xform "B" (\n    references = @logo.usda@\n)\n{\n}\n'))]),
+], ids=["empty-xform", "mesh-without-points", "empty-points", "class-only", "in-a-string", "empty-reference", "cycle"])
+def test_a_usda_scene_without_geometry_exits_2(run, tmp_path, label, entries):
+    (tmp_path / "logo.usdz").write_bytes(usdz(entries))
+    r = run("embed_snippet", "logo.usdz")
+    assert r.code == 2 and r.out == "", (label, r.out)
+    assert "logo.usdz" in r.err and "geometry" in r.err and "Traceback" not in r.err, (label, r.err)
+
+
+def test_a_referenced_layer_that_is_not_usd_text_is_named(run, tmp_path):
+    entries = [("logo.usda", layer('def Xform "Root" (\n    references = @./parts/a.usda@\n)\n{\n}\n')),
+               ("parts/a.usda", layer('def Mesh "A" {\n'))]
+    (tmp_path / "logo.usdz").write_bytes(usdz(entries))
+    r = run("embed_snippet", "logo.usdz")
+    assert r.code == 2 and "parts/a.usda" in r.err and "never closed" in r.err, r.err
+
+
+GEOMETRY = "a USDA scene with geometry (a Mesh with points or another shape prim)"
+
+
+@pytest.mark.parametrize("label,entries", [
+    ("a mesh with points", [("logo.usda", USDA_PRIM)]),
+    ("a sphere", [("logo.usda", layer('def Xform "Root" {\n    def Sphere "Ball" {\n        double radius = 1\n    }\n}\n'))]),
+    ("points written as time samples", [("logo.usda", layer(
+        'def Mesh "M" {\n    point3f[] points.timeSamples = {\n        0: [(0, 0, 0), (1, 0, 0), (0, 1, 0)],\n    }\n}\n'))]),
+    ("a mesh in a referenced layer", [
+        ("logo.usda", layer('def Xform "Root" (\n    prepend references = @./geometries/g.usda@</Geometry>\n)\n{\n}\n')),
+        ("geometries/g.usda", layer('def "Geometry" {\n' + MESH_WITH_POINTS + '}\n'))]),
+    ("a mesh in a payload one folder up", [
+        ("scene/logo.usda", layer('def Xform "Root" (\n    payload = @../g.usda@\n)\n{\n}\n')),
+        ("g.usda", layer(MESH_WITH_POINTS))]),
+], ids=["mesh", "sphere", "time-samples", "reference", "payload"])
+def test_a_usda_scene_with_geometry_passes(run, tmp_path, label, entries):
+    (tmp_path / "logo.usdz").write_bytes(usdz(entries))
+    r = run("embed_snippet", "logo.usdz")
+    assert r.code == 0, (label, r.err)
+    assert r.json["info"]["usdz_scene"] == GEOMETRY, label
+
+
+def test_three_js_usdz_geometry_is_found_in_its_referenced_layer(run, tmp_path):
+    (tmp_path / "three.usdz").write_bytes(media.USDZ)
+    r = run("embed_snippet", "three.usdz")
+    assert r.code == 0 and r.json["info"]["usdz_scene"] == GEOMETRY, r.err
+
+
+@pytest.mark.parametrize("label,entries", [
+    ("geometry in a binary layer", [
+        ("logo.usda", layer('def Xform "Root" (\n    references = @g.usdc@\n)\n{\n}\n')),
+        ("g.usdc", b"PXR-USDC" + bytes([0, 8, 0, 0, 0, 0, 0, 0]) + struct.pack("<q", 88) + b"\0" * 96)]),
+    ("geometry in a layer outside the package", [
+        ("logo.usda", layer('def Xform "Root" (\n    references = @/Users/me/g.usda@\n)\n{\n}\n'))]),
+], ids=["binary-layer", "outside"])
+def test_geometry_in_a_layer_not_read_is_said_so(run, tmp_path, label, entries):
+    (tmp_path / "logo.usdz").write_bytes(usdz(entries))
+    r = run("embed_snippet", "logo.usdz")
+    assert r.code == 0, (label, r.err)
+    assert "not read" in r.json["info"]["usdz_scene"] and any("not read" in n for n in r.json["notes"]), label

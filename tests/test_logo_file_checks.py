@@ -562,14 +562,14 @@ def test_a_color_key_counts_only_when_a_pixel_has_that_color():
     gray = png(ihdr(w, 2, color=0), chunk(b"tRNS", b"\x00\x07"), chunk(b"IDAT", zlib.compress((b"\x00" + b"\x05" * w) * 2)))
     assert fl.check_file(gray, "png")[0] is None
     gray_used = png(ihdr(w, 2, color=0), chunk(b"tRNS", b"\x00\x05"),
-                    chunk(b"IDAT", zlib.compress((b"\x00" + b"\x05" * w) * 2)))
+                    chunk(b"IDAT", zlib.compress(b"\x00" + b"\x05" * w + b"\x00" + b"\x09" * w)))
     assert fl.check_file(gray_used, "png")[0] is not None
     # RGB key 01 02 03: present only across two pixels (09 01 02 | 03 09 09), never as one pixel
     row = b"\x00" + (b"\x09\x01\x02" + b"\x03\x09\x09") * (w // 2)
     assert bytes([1, 2, 3]) in row
     rgb = png(ihdr(w, 1, color=2), chunk(b"tRNS", b"\x00\x01\x00\x02\x00\x03"), chunk(b"IDAT", zlib.compress(row)))
     assert fl.check_file(rgb, "png")[0] is None
-    row = b"\x00" + b"\x01\x02\x03" * w
+    row = b"\x00" + b"\x01\x02\x03" * (w // 2) + b"\x09\x09\x09" * (w // 2)
     rgb = png(ihdr(w, 1, color=2), chunk(b"tRNS", b"\x00\x01\x00\x02\x00\x03"), chunk(b"IDAT", zlib.compress(row)))
     assert fl.check_file(rgb, "png")[0] is not None
 
@@ -595,7 +595,8 @@ def test_a_16_bit_gray_key_counts_only_when_a_pixel_has_it():
     unused = png(ihdr(w, 2, depth=16, color=0), chunk(b"tRNS", b"\x12\x35"), chunk(b"IDAT", zlib.compress(row * 2)))
     clean, checks = fl.check_file(unused, "png")
     assert clean is None and "no pixel" in checks["reason"], checks
-    used = png(ihdr(w, 2, depth=16, color=0), chunk(b"tRNS", b"\x12\x34"), chunk(b"IDAT", zlib.compress(row * 2)))
+    used = png(ihdr(w, 2, depth=16, color=0), chunk(b"tRNS", b"\x12\x34"),
+               chunk(b"IDAT", zlib.compress(row + b"\x00" + b"\x12\x35" * w)))
     assert fl.check_file(used, "png")[0] is not None
     # the key's two bytes across two pixels (34 12) do not count
     row = b"\x00" + b"\x00\x12\x34\x00" * (w // 2)
@@ -645,3 +646,283 @@ def test_the_finder_passes_its_deadline_to_the_file_check(monkeypatch):
     cand = {"id": "x", "kind": "png", "data_url": "data:image/png;base64," + base64.b64encode(png_bytes(64, 64)).decode()}
     fl.collect([cand], Args, budget)
     assert seen == [budget.deadline]
+
+
+# ---------------------------------------------------------------- round 5 review: a blank logo is not a logo
+
+def blank_rows(width, height, pixel, ftype=0):
+    """Rows of one repeated pixel, every row filtered with ftype by the reference encoder."""
+    return png_filter([bytes(pixel) * width] * height, len(pixel), [ftype] * height)
+
+
+@pytest.mark.parametrize("label,pixel", [
+    ("fully transparent", (0, 0, 0, 0)),
+    ("red at alpha 0", (255, 0, 0, 0)),
+    ("alpha 1 everywhere", (10, 20, 30, 1)),
+    ("alpha 7 everywhere", (10, 20, 30, 7)),
+])
+@pytest.mark.parametrize("ftype", range(5))
+def test_a_blank_rgba_png_is_refused(label, pixel, ftype):
+    data = png(ihdr(512, 512), chunk(b"IDAT", zlib.compress(blank_rows(512, 512, pixel, ftype))))
+    clean, checks = fl.check_file(data, "png")
+    assert clean is None and checks["ok"] is False and "blank" in checks["reason"], (label, ftype, checks)
+
+
+def test_a_huge_blank_png_is_refused_in_time():
+    w, h = 8000, 7990  # 256 MB of rows, 250 KB compressed
+    c = zlib.compressobj(9)
+    row = b"\x00" + bytes(4 * w)
+    data = png(ihdr(w, h), chunk(b"IDAT", b"".join(c.compress(row) for _ in range(h)) + c.flush()))
+    t = time.monotonic()
+    clean, checks = fl.check_file(data, "png")
+    assert clean is None and "blank" in checks["reason"], checks
+    assert time.monotonic() - t < 60
+
+
+def test_a_logo_needs_its_share_of_visible_pixels():
+    w, h = 1000, 100  # 100,000 pixels: 50 must show
+    for visible, ok in ((49, False), (50, True)):
+        rows = [bytearray(4 * w) for _ in range(h)]
+        for i in range(visible):
+            rows[i % h][4 * (i * 7 % w) + 3] = fl.VISIBLE_ALPHA
+        rows[h - 1][4 * (w - 1) + 3] = fl.VISIBLE_ALPHA - 1  # nearly invisible: does not count
+        data = png(ihdr(w, h), chunk(b"IDAT", zlib.compress(png_filter([bytes(r) for r in rows], 4, [4] * h))))
+        clean, checks = fl.check_file(data, "png")
+        assert (clean is not None) is ok, (visible, checks)
+
+
+@pytest.mark.parametrize("seed", range(16))
+def test_visible_pixels_are_counted_exactly_through_every_row_filter(seed, monkeypatch):
+    import random
+    rnd = random.Random(seed)
+    monkeypatch.setattr(fl, "MIN_VISIBLE_SHARE", 0.02)
+    depth = 16 if seed % 4 == 0 else 8
+    color = 4 if seed % 3 == 0 else 6
+    bpp = {4: 2, 6: 4}[color] * depth // 8
+    w, h = rnd.randint(64, 90), rnd.randint(2, 9)
+    need = -(-w * h * 2 // 100)
+    visible = need - (seed % 2)
+    spots = set(rnd.sample(range(w * h), visible))
+    pixels = []
+    for i in range(w * h):
+        level = rnd.randint(fl.VISIBLE_ALPHA, 255) if i in spots else rnd.choice([0, 0, 0, rnd.randrange(fl.VISIBLE_ALPHA)])
+        alpha = [level] if depth == 8 else [level, rnd.randrange(256)]
+        pixels.append([rnd.randrange(256) for _ in range(bpp - depth // 8)] + alpha)
+    rows = [bytes(v for px in pixels[y * w:(y + 1) * w] for v in px) for y in range(h)]
+    # constant bands, so the blank-band shortcut is crossed by every filter
+    rows[0] = bytes(bpp * w)
+    data = png(ihdr(w, h, depth=depth, color=color),
+               chunk(b"IDAT", zlib.compress(png_filter(rows, bpp, [rnd.randrange(5) for _ in rows]))))
+    shown = sum(1 for i in spots if i >= w)
+    visible_ok, reason = fl.png_visible(fl.png_info(data))
+    assert visible_ok is (shown >= need), (seed, shown, need, reason)
+
+
+def test_a_constant_row_after_a_varied_one_is_read_as_itself():
+    """The blank-band shortcut holds only above a constant row: 4 pixels show in the first row (5 must), then rows of
+    alpha 0 whose value is the first row's first byte."""
+    w, h = 100, 100
+    rows = [bytes(4 * w) for _ in range(h)]
+    first = bytearray(4 * w)
+    for x in range(1, 5):
+        first[4 * x + 3] = 200
+    rows[0] = bytes(first)
+    data = png(ihdr(w, h), chunk(b"IDAT", zlib.compress(png_filter(rows, 4, [0] * h))))
+    clean, checks = fl.check_file(data, "png")
+    assert clean is None and "4 of its 10000 pixels" in checks["reason"], checks
+
+
+def test_blank_palette_and_color_key_pngs_are_refused():
+    w = 64
+    palette = b"\x00\x00\x00\x10\x20\x30"
+    # every pixel the see-through entry; then every pixel an entry of alpha 5
+    for indices, trns in (([0] * w * 2, b"\x00"), ([1] * w * 2, b"\x00\x05")):
+        clean, checks = fl.check_file(palette_png(w, 2, 8, indices, palette, trns), "png")
+        assert clean is None and "blank" in checks["reason"], checks
+    for depth in (1, 2, 4):
+        clean, checks = fl.check_file(palette_png(65, 2, depth, [0] * 130, palette, b"\x00"), "png")
+        assert clean is None and "blank" in checks["reason"], (depth, checks)
+        # the only pixels that show sit in the last, partly filled byte of each row
+        clean, checks = fl.check_file(palette_png(65, 2, depth, ([0] * 64 + [1]) * 2, palette, b"\x00"), "png")
+        assert clean is not None, (depth, checks)
+    gray = png(ihdr(w, 2, color=0), chunk(b"tRNS", b"\x00\x05"), chunk(b"IDAT", zlib.compress((b"\x00" + b"\x05" * w) * 2)))
+    rgb = png(ihdr(w, 1, color=2), chunk(b"tRNS", b"\x00\x01\x00\x02\x00\x03"),
+              chunk(b"IDAT", zlib.compress(b"\x00" + b"\x01\x02\x03" * w)))
+    gray16 = png(ihdr(w, 2, depth=16, color=0), chunk(b"tRNS", b"\x12\x34"),
+                 chunk(b"IDAT", zlib.compress((b"\x00" + b"\x12\x34" * w) * 2)))
+    for label, data in (("gray", gray), ("rgb", rgb), ("gray16", gray16)):
+        clean, checks = fl.check_file(data, "png")
+        assert clean is None and "blank" in checks["reason"], (label, checks)
+
+
+def test_a_blank_interlaced_png_is_refused():
+    w = h = 70
+    clean, checks = fl.check_file(png(ihdr(w, h, interlace=1), chunk(b"IDAT", zlib.compress(
+        adam7_rgba([[(9, 9, 9, 0)] * w for _ in range(h)], w, h)))), "png")
+    assert clean is None and "blank" in checks["reason"], checks
+    pixels = [[(9, 9, 9, 0)] * w for _ in range(h)]
+    for y in range(0, h, 7):
+        for x in range(0, w, 5):
+            pixels[y][x] = (9, 9, 9, 255)
+    clean, checks = fl.check_file(png(ihdr(w, h, interlace=1), chunk(b"IDAT", zlib.compress(adam7_rgba(pixels, w, h)))),
+                                  "png")
+    assert clean is not None, checks
+
+
+def test_the_visible_reading_stops_at_the_run_deadline():
+    w, h = 300, 200
+    data = png(ihdr(w, h), chunk(b"IDAT", zlib.compress(blank_rows(w, h, (0, 0, 0, 3), 4))))
+    clean, checks = fl.check_file(data, "png", deadline=time.monotonic() - 1)
+    assert clean is None and "time limit" in checks["reason"], checks
+
+
+SQUARE = '<rect width="5" height="5"%s/>'
+
+SHOWS_NOTHING_IN_ITS_BOX = [
+    # where it is drawn: wholly outside the viewBox (0 0 10 10)
+    ("rect wholly outside the viewBox", "", '<rect x="20" y="20" width="5" height="5"/>'),
+    ("rect left of the viewBox", "", '<rect x="-10" width="5" height="5"/>'),
+    ("rect touching the viewBox from outside", "", '<rect x="-5" width="5" height="5"/>'),
+    ("circle outside", "", '<circle cx="-20" cy="5" r="4"/>'),
+    ("ellipse outside", "", '<ellipse cx="5" cy="40" rx="4" ry="2"/>'),
+    ("polygon outside", "", '<polygon points="20,20 30,20 25,28"/>'),
+    ("path outside", "", '<path d="M20 20h5v5h-5z"/>'),
+    ("path whose curve stays outside", "", '<path d="M20 20C25 30 30 30 35 20z"/>'),
+    ("arc outside", "", '<path d="M20 20a2 2 0 1 0 4 0z"/>'),
+    ("stroke too thin to reach in", "", '<rect x="-4" width="2" height="5" fill="none" stroke="red" stroke-width="0.1"/>'),
+    ("moved out by its transform", "", SQUARE % ' transform="translate(50 0)"'),
+    ("moved out by its group", "", '<g transform="translate(-100)">%s</g>' % (SQUARE % "")),
+    ("moved out by a CSS transform", "", SQUARE % ' style="transform: translate(30px, 0)"'),
+    ("use placed outside", "", '<defs><rect id="r" width="5" height="5"/></defs><use href="#r" x="50"/>'),
+    ("picture outside", "", '<image href="%s" x="20" y="20" width="5" height="5"/>' % PNG_DATA),
+    # how much shows: no paint left
+    ("fill-opacity 0", "", SQUARE % ' fill-opacity="0"'),
+    ("fill-opacity 0 from its group", "", '<g fill-opacity="0">%s</g>' % (SQUARE % "")),
+    ("fill-opacity 0 by a class", "", '<style>.f{fill-opacity:0}</style>' + SQUARE % ' class="f"'),
+    ("stroke-opacity 0 and no fill", "", '<path d="M0 0L5 5" fill="none" stroke="red" stroke-opacity="0"/>'),
+    ("stroke of width 0 and no fill", "", '<path d="M0 0L5 5" fill="none" stroke="red" stroke-width="0"/>'),
+    ("opacity 0.001", "", SQUARE % ' opacity="0.001"'),
+    ("opacities that multiply to 0.001", "", '<g opacity="0.1"><g opacity="0.1">%s</g></g>' % (SQUARE % ' opacity="0.1"')),
+    ("a fill color of zero alpha", "", SQUARE % ' fill="#ff000000"'),
+    ("a short fill color of zero alpha", "", SQUARE % ' fill="#f000"'),
+    ("an rgba fill near zero", "", SQUARE % ' fill="rgba(255, 0, 0, 0.001)"'),
+    ("text at opacity 0.001", "", '<text x="1" y="8" opacity="0.001">ACME</text>'),
+    # transforms that flatten
+    ("scale(0)", "", SQUARE % ' transform="scale(0)"'),
+    ("group scale(0)", "", '<g transform="scale(0)">%s</g>' % (SQUARE % "")),
+    ("scale(1, 0) flattens to a line", "", SQUARE % ' transform="scale(1,0)"'),
+    ("a zero matrix", "", SQUARE % ' transform="matrix(0 0 0 0 5 5)"'),
+    ("CSS scale(0)", "", SQUARE % ' style="transform: scale(0)"'),
+    ("turned out about a point", "", SQUARE % ' transform="rotate(180 -5 -5)"'),
+    ("a picture at opacity 0.001", "", '<image href="%s" width="5" height="5" opacity="0.001"/>' % PNG_DATA),
+    ("text scaled to nothing", "", '<text x="1" y="8" transform="scale(0)">ACME</text>'),
+    # clips and masks that leave nothing
+    ("clip-path to an empty rect", "", '<clipPath id="c"><rect width="0" height="0"/></clipPath>'
+                                       + SQUARE % ' clip-path="url(#c)"'),
+    ("clip-path to an empty clipPath", "", '<clipPath id="c"/>' + SQUARE % ' clip-path="url(#c)"'),
+    ("clip-path outside the viewBox", "", '<clipPath id="c"><rect x="20" y="20" width="5" height="5"/></clipPath>'
+                                          '<rect width="10" height="10" clip-path="url(#c)"/>'),
+    ("clip-path beside the shape", "", '<clipPath id="c"><rect x="6" width="4" height="4"/></clipPath>'
+                                       + SQUARE % ' clip-path="url(#c)"'),
+    ("a black mask", "", '<mask id="m"><rect width="10" height="10" fill="black"/></mask>' + SQUARE % ' mask="url(#m)"'),
+    ("a mask of default black", "", '<mask id="m"><rect width="10" height="10"/></mask>' + SQUARE % ' mask="url(#m)"'),
+    ("an empty mask", "", '<mask id="m"/>' + SQUARE % ' mask="url(#m)"'),
+    ("a white mask outside the viewBox", "", '<mask id="m"><rect x="20" width="5" height="5" fill="#fff"/></mask>'
+                                             + SQUARE % ' mask="url(#m)"'),
+]
+
+SHOWS_IN_ITS_BOX = [
+    ("partly inside", "", '<rect x="-5" y="-5" width="6" height="6"/>'),
+    ("a stroke that reaches in", "", '<rect x="-3" width="2" height="5" fill="none" stroke="black" stroke-width="4"/>'),
+    ("moved in by its group", "", '<g transform="translate(-20)"><rect x="22" width="5" height="5"/></g>'),
+    ("rotated about its middle", "", SQUARE % ' transform="rotate(45 5 5)"'),
+    ("moved in by a CSS transform", "", '<rect x="22" width="5" height="5" style="transform: translate(-20px)"/>'),
+    ("a CSS transform about its center", "", '<rect x="22" width="5" height="5" '
+                                             'style="transform: scale(2); transform-origin: center; transform-box: fill-box"/>'),
+    ("placed in percent", "", '<rect x="150%" width="5" height="5"/>'),
+    ("a nested svg moves it in", "", '<svg x="-20" width="40" height="10"><rect x="25" width="5" height="5"/></svg>'),
+    ("an arc that bulges in", "", '<path d="M-1 5A5 5 0 0 0 -1 -5z"/>'),
+    ("a curve whose control point reaches in", "", '<path d="M-2 0C5 5 5 5 -2 9z"/>'),
+    ("animated in from scale(0)", "", '<rect width="5" height="5" transform="scale(0)"><animateTransform '
+                                      'attributeName="transform" type="scale" from="0" to="1" dur="1s" fill="freeze"/>'
+                                      '</rect>'),
+    ("animated by CSS from outside", "", '<style>@keyframes in{to{transform:none}}.a{animation:in 1s forwards}</style>'
+                                         '<rect class="a" x="20" width="5" height="5"/>'),
+    ("fill-opacity fades in", "", '<rect width="5" height="5" fill-opacity="0"><animate attributeName="fill-opacity" '
+                                  'from="0" to="1" dur="1s" fill="freeze"/></rect>'),
+    ("fill-opacity 0 with a visible stroke", "", SQUARE % ' fill-opacity="0" stroke="black"'),
+    ("opacity 0.5 twice", "", '<g opacity="0.5">%s</g>' % (SQUARE % ' opacity="0.5"')),
+    ("a filter may lift a hidden fill", "", '<filter id="f"><feComponentTransfer><feFuncA type="linear" slope="0" '
+                                            'intercept="1"/></feComponentTransfer></filter>'
+                                            '<g filter="url(#f)">%s</g>' % (SQUARE % ' fill-opacity="0"')),
+    ("clip-path around the shape", "", '<clipPath id="c"><rect width="3" height="3"/></clipPath>'
+                                       + SQUARE % ' clip-path="url(#c)"'),
+    ("clip-path in box units", "", '<clipPath id="c" clipPathUnits="objectBoundingBox"><circle cx=".5" cy=".5" r=".5"/>'
+                                   '</clipPath>' + SQUARE % ' clip-path="url(#c)"'),
+    ("clip-path of text", "", '<clipPath id="c"><text x="1" y="8">A</text></clipPath>' + SQUARE % ' clip-path="url(#c)"'),
+    ("clip-path to nothing that exists", "", SQUARE % ' clip-path="url(#nowhere)"'),
+    ("a white mask", "", '<mask id="m"><rect width="10" height="10" fill="white"/></mask>' + SQUARE % ' mask="url(#m)"'),
+    ("a mask painted by a gradient", "", '<linearGradient id="g"><stop offset="0" stop-color="#fff"/></linearGradient>'
+                                         '<mask id="m"><rect width="10" height="10" fill="url(#g)"/></mask>'
+                                         + SQUARE % ' mask="url(#m)"'),
+    ("an alpha mask of black", "", '<mask id="m" mask-type="alpha"><rect width="10" height="10" fill="black"/></mask>'
+                                   + SQUARE % ' mask="url(#m)"'),
+    ("a mask that inherits white", "", '<defs fill="white"><mask id="m"><rect width="10" height="10"/></mask></defs>'
+                                       + SQUARE % ' mask="url(#m)"'),
+    ("a mask white by a class", "", '<style>.w{fill:#fff}</style><mask id="m"><rect class="w" width="10" height="10"/>'
+                                    '</mask>' + SQUARE % ' mask="url(#m)"'),
+    ("a semi-transparent fill color", "", SQUARE % ' fill="rgba(0, 0, 0, 0.2)"'),
+    ("turned half about its corner", "", SQUARE % ' transform="rotate(180 5 5)"'),
+    ("a mirrored control point reaches in", "", '<path d="M-2 0C-2 0 -10 2 -2 4S-2 8 -2 8z"/>'),
+    ("a mirrored quadratic control point reaches in", "", '<path d="M-2 0Q-10 2 -2 4T-2 8z"/>'),
+    ("slides in by an animation of x", "", '<rect x="20" width="5" height="5"><animate attributeName="x" from="20" '
+                                           'to="0" dur="1s" fill="freeze"/></rect>'),
+    ("moved by a rule too complex to match", "", '<style>rect:first-child{transform:translate(-20px)}</style>'
+                                                 '<rect x="22" width="5" height="5"/>'),
+    ("a mark on a marker", "", '<marker id="k" markerWidth="40" markerHeight="40" refX="0" refY="0">'
+                               '<rect width="40" height="40"/></marker><path d="M-30 -30L-20 -20" stroke="black" '
+                               'marker-end="url(#k)"/>'),
+]
+
+
+@pytest.mark.parametrize("label,root,body", SHOWS_NOTHING_IN_ITS_BOX, ids=[c[0] for c in SHOWS_NOTHING_IN_ITS_BOX])
+def test_svg_that_shows_nothing_in_its_box_is_refused(label, root, body):
+    data = (HEAD % root + body + "</svg>").encode("utf-8")
+    clean, checks = fl.check_file(data, "svg")
+    assert clean is None and checks["ok"] is False and "draws nothing" in checks["reason"], (label, checks)
+
+
+@pytest.mark.parametrize("label,root,body", SHOWS_IN_ITS_BOX, ids=[c[0] for c in SHOWS_IN_ITS_BOX])
+def test_svg_that_shows_in_its_box_is_kept(label, root, body):
+    data = (HEAD % root + body + "</svg>").encode("utf-8")
+    clean, checks = fl.check_file(data, "svg")
+    assert clean is not None and checks["ok"], (label, checks)
+
+
+@pytest.mark.parametrize("label,svg,ok", [
+    ("an offset viewBox holds it", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -50 100 100">'
+                                   '<rect x="-40" y="-40" width="5" height="5"/></svg>', True),
+    ("an offset viewBox misses it", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -50 100 100">'
+                                    '<rect x="60" y="60" width="5" height="5"/></svg>', False),
+    ("a wider viewport shows beside the viewBox", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" '
+                                                  'width="40" height="10"><rect x="-8" width="5" height="5"/></svg>', True),
+    ("the box from width and height", '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
+                                      '<rect x="20" width="5" height="5"/></svg>', False),
+    ("overflow visible shows outside", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" overflow="visible">'
+                                       '<rect x="20" width="5" height="5"/></svg>', True),
+])
+def test_the_box_is_the_svg_viewport(label, svg, ok):
+    clean, checks = fl.check_file(svg.encode("utf-8"), "svg")
+    assert (clean is not None) is ok, (label, checks)
+
+
+def test_a_drawing_too_intricate_to_place_counts_what_it_paints(tmp_path):
+    # 8 levels of 6 translated uses, all outside the box: 1.7 million placements, too many to follow, so the paint
+    # alone decides, as it did before shapes were placed
+    levels = ['<rect id="l0" x="20" width="1" height="1"/>']
+    for i in range(1, 9):
+        uses = "".join('<use href="#l%d" x="%d"/>' % (i - 1, k * 6 ** (i - 1)) for k in range(6))  # each place apart
+        levels.append('<g id="l%d">%s</g>' % (i, uses))
+    svg = HEAD % "" + "<defs>" + "".join(levels) + '</defs><use href="#l8"/></svg>'
+    draws, took = draws_in_time(tmp_path, svg)
+    assert draws is True and took < 10

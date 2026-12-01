@@ -110,6 +110,62 @@ def test_damaged_images_exit_2_before_their_size_is_used(run, tmp_path, label, d
     assert reason.get(label, "") in r.err, (label, r.err)
 
 
+def blank_png(width, height, pixel=b"\x00\x00\x00\x00", color=6, extra=b"", depth=8):
+    """One pixel repeated over the whole picture (filter 0), compressed a row at a time."""
+    row = b"\x00" + pixel * width
+    c = zlib.compressobj(9)
+    body = b"".join(c.compress(row) for _ in range(height)) + c.flush()
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, 0)) + extra
+            + chunk(b"IDAT", body) + chunk(b"IEND", b""))
+
+
+BLANK = [
+    ("fully transparent", lambda: blank_png(512, 512)),
+    ("red at alpha 0", lambda: blank_png(512, 512, b"\xff\x00\x00\x00")),
+    ("alpha 1 everywhere", lambda: blank_png(512, 512, b"\x0a\x14\x1e\x01")),
+    ("16-bit alpha under 3 %", lambda: blank_png(300, 200, b"\x00\x00\x07\xff", color=4, depth=16)),
+    ("every pixel the see-through palette entry", lambda: blank_png(
+        512, 512, b"\x00", 3, chunk(b"PLTE", b"\x00\x00\x00\x10\x20\x30") + chunk(b"tRNS", b"\x00"))),
+    ("every pixel the gray key", lambda: blank_png(512, 512, b"\x05", 0, chunk(b"tRNS", b"\x00\x05"))),
+    ("every pixel the RGB key", lambda: blank_png(256, 256, b"\x01\x02\x03", 2, chunk(b"tRNS", b"\x00\x01\x00\x02\x00\x03"))),
+    ("8000 x 7990 transparent", lambda: blank_png(8000, 7990)),
+]
+
+
+@pytest.mark.parametrize("label,make", BLANK, ids=[c[0] for c in BLANK])
+def test_a_blank_png_exits_2(run, tmp_path, label, make):
+    write(tmp_path / "logo.png", make())
+    r = run("logo_wall", "logo.png", "--format", "json")
+    assert r.code == 2 and r.out == "", (label, r.out, r.err)
+    assert "logo.png" in r.err and "blank" in r.err and "Traceback" not in r.err, (label, r.err)
+
+
+def test_pngs_that_show_a_logo_still_size(run, tmp_path):
+    write(tmp_path / "a.png", png_bytes(80, 40))                    # alpha 200 everywhere
+    write(tmp_path / "b.png", png_bytes(80, 40, alpha=False))       # no transparency: every pixel shows
+    write(tmp_path / "c.png", blank_png(80, 40, b"\x01", 3, chunk(b"PLTE", b"\x00\x00\x00\x10\x20\x30")
+                                        + chunk(b"tRNS", b"\x00\x08")))  # entry 1 at alpha 8 shows
+    write(tmp_path / "d.png", blank_png(80, 40, b"\x05", 0, chunk(b"tRNS", b"\x00\x07")))  # the key is not used
+    r = run("logo_wall", "a.png", "b.png", "c.png", "d.png", "--max-width", "0", "--format", "json")
+    assert r.code == 0, r.err
+    # interlaced, the only pixels that show read last, in the seventh pass
+    rows = []
+    for x0, y0, dx, dy in ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)):
+        for y in range(y0, 64, dy):
+            rows.append(b"\x00" + b"".join(b"\x10\x20\x30\xff" if y == 63 and x >= 61 else bytes(4)
+                                           for x in range(x0, 64, dx)))
+    write(tmp_path / "f.png", b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 6, 0, 0, 1))
+          + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+    assert run("logo_wall", "f.png", "--format", "json").code == 0
+    # at least 0.05 % of the pixels must show: 2 of 80 x 40
+    for shown, code in ((1, 2), (2, 0)):
+        rows = [b"\x00" + b"\x00" * 80] * 39 + [b"\x00" + b"\x00" * (80 - shown) + b"\x01" * shown]
+        write(tmp_path / "e.png", b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 80, 40, 8, 3, 0, 0, 0))
+              + chunk(b"PLTE", b"\x00\x00\x00\x10\x20\x30") + chunk(b"tRNS", b"\x00")
+              + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+        assert run("logo_wall", "e.png", "--format", "json").code == code, shown
+
+
 # ---------------------------------------------------------------- tool_link.py
 
 @pytest.mark.parametrize("goal,destination", [

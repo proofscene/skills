@@ -652,6 +652,8 @@ _PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
 _ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
 MAX_PNG_ROW_BYTES = 256 * 1024 * 1024   # the decoded rows a PNG may promise; a logo needs a small fraction of this
 KEEP_PNG_ROW_BYTES = 64 * 1024 * 1024   # rows kept in memory for the transparency and color reading
+VISIBLE_ALPHA = 8            # a pixel shows when its alpha is at least this, of 255 (about 3 % opacity)
+MIN_VISIBLE_SHARE = 0.0005   # of the pixels that must show; the thinnest real line art measured shows 0.3 %
 
 
 def png_info(data):
@@ -990,6 +992,90 @@ def png_transparency(info, deadline=None):
             return True, None
         return False, "the PNG has a transparent color that no pixel uses (no transparent background)"
     return False, "the PNG has no transparency (no alpha channel and no tRNS chunk)"
+
+
+def _repeats(ftype, line, v):
+    """Whether a filtered run of bytes decodes to the value v throughout when the run above it holds v throughout."""
+    n = len(line)
+    if ftype == 0:
+        return line.count(v) == n
+    if ftype in (2, 4):
+        return line.count(0) == n
+    return line[0] == (v if ftype == 1 else (v - (v >> 1)) & 255) and line.count(0, 1) == n - 1
+
+
+def _channel_rows(info, offsets, deadline=None):
+    """(pass, [the unfiltered bytes of each byte position in offsets]) for every row. Each byte position filters on its
+    own, so one channel is read without the others; a run that repeats a constant run above it (a blank band) is
+    recognised from its filtered bytes at C speed. ValueError when the run's deadline passes first."""
+    bpp = max(1, _PNG_CHANNELS[info["color_type"]] * info["bit_depth"] // 8)
+    current = prev = flat = None
+    for n, (p, ftype, line) in enumerate(_png_row_bytes(info)):
+        if deadline is not None and n % DEADLINE_CHECK_ROWS == 0 and time.monotonic() > deadline:
+            raise ValueError("the time limit (--time-limit) was reached while reading the PNG's pixels")
+        if p is not current:
+            current = p
+            prev = [bytes(len(line[o::bpp])) for o in offsets]
+            flat = [0] * len(offsets)  # the row above the first is zeros
+        rows = []
+        for i, o in enumerate(offsets):
+            seq = line[o::bpp] if bpp > 1 else line
+            if flat[i] is not None and _repeats(ftype, seq, flat[i]):
+                row = prev[i]
+            else:
+                row = _unfilter(ftype, seq, prev[i], 1)
+                flat[i] = row[0] if row.count(row[0]) == len(row) else None
+            prev[i] = row
+            rows.append(row)
+        yield p, rows
+
+
+def png_visible(info, deadline=None):
+    """(True, None) when at least MIN_VISIBLE_SHARE of the pixels show, else (False, the reason). A pixel shows with an
+    alpha of VISIBLE_ALPHA or more (of 255), a palette entry at least that opaque, or a color other than the see-through
+    key; every pixel of a PNG without transparency shows."""
+    color, depth, trns = info["color_type"], info["bit_depth"], info["trns"]
+    total = info["width"] * info["height"]
+    need = max(1, int(math.ceil(total * MIN_VISIBLE_SHARE)))
+    bpp = max(1, _PNG_CHANNELS[color] * depth // 8)
+    if color in (4, 6):  # the alpha channel's high byte
+        offsets, hidden = [bpp - depth // 8], bytes(range(VISIBLE_ALPHA))
+
+        def count(p, rows):
+            return len(rows[0].translate(None, hidden))
+    elif trns is None:
+        return True, None
+    elif color in (0, 3) and depth <= 8:  # a palette index or gray value, several to a byte below 8 bits
+        values = range(1 << depth)
+        if color == 3:
+            shows = [(trns[i] if i < len(trns) else 255) >= VISIBLE_ALPHA for i in values]
+        else:
+            key = int.from_bytes(trns, "big")
+            shows = [i != key for i in values]
+        per, mask = 8 // depth, (1 << depth) - 1
+        table = bytes(sum(shows[(b >> (8 - depth * (k + 1))) & mask] for k in range(per)) for b in range(256))
+        offsets = [0]
+
+        def count(p, rows):
+            whole, rest = divmod(p[4], per)
+            tail = sum(shows[(rows[0][whole] >> (8 - depth * (k + 1))) & mask] for k in range(rest)) if rest else 0
+            return sum(rows[0][:whole].translate(table)) + tail
+    else:  # 16-bit gray or RGB: a pixel shows unless every byte matches the key's
+        key = bytes(trns[:2]) if color == 0 else bytes(trns[1::2]) if depth == 8 else bytes(trns)
+        offsets = list(range(bpp))
+        tables = [bytes(int(b == key[o]) for b in range(256)) for o in offsets]
+
+        def count(p, rows):
+            same = -1
+            for row, table in zip(rows, tables):
+                same &= int.from_bytes(row.translate(table), "big")
+            return p[4] - bin(same).count("1")
+    shown = 0
+    for p, rows in _channel_rows(info, offsets, deadline):
+        shown += count(p, rows)
+        if shown >= need:
+            return True, None
+    return False, "the PNG is blank: %d of its %d pixels show (a logo needs at least %d)" % (shown, total, need)
 
 
 def _png_pixels(info, width, height, start):
@@ -1353,6 +1439,12 @@ def check_file(data, ext, deadline=None):
                                                                                               info["height"])}
         if not transparent:
             return None, {"ok": False, "png_alpha": False, "reason": reason}
+        try:
+            visible, reason = png_visible(info, deadline)
+        except ValueError as e:
+            return None, {"ok": False, "reason": str(e)}
+        if not visible:
+            return None, {"ok": False, "png_alpha": True, "reason": reason}
         return data, {"ok": True, "png_alpha": True, "width": info["width"], "height": info["height"],
                       "light": png_light(info)}
     return None, {"ok": False, "reason": _not_saved(ext)}
