@@ -1670,9 +1670,15 @@ class Budget:
     def __init__(self, seconds, downloads=MAX_DOWNLOADS):
         self.deadline = time.monotonic() + seconds
         self.downloads = downloads
+        # the last tenth of the run (at most 2 s) is kept for checking files already in hand (an inline SVG or a
+        # data: address needs no download), so the downloads before them never use it up
+        self.fetch_deadline = self.deadline - min(2.0, 0.1 * max(0.0, seconds))
 
     def left(self):
         return self.deadline - time.monotonic()
+
+    def left_to_fetch(self):
+        return self.fetch_deadline - time.monotonic()
 
     def take_download(self):
         if self.left() <= 0:
@@ -1689,9 +1695,12 @@ def collect(cands, args, budget):
         if len(got) >= args.max:
             break
         note = {k: cand[k] for k in ("id", "found_in", "url") if cand.get(k) and not str(cand[k]).startswith("data:")}
-        if budget.left() <= 0:
+        in_hand = cand.get("inline") is not None or bool(cand.get("data_url"))
+        if budget.left() <= 0 or (not in_hand and budget.left_to_fetch() <= 0):
             skipped.append(dict(note, reason="the time limit (--time-limit) was reached"))
-            break
+            if budget.left() <= 0:
+                break
+            continue  # (the files in hand after it are still checked)
         kind = cand.get("kind")
         if kind in ("ico", "jpg", "jpeg", "webp", "gif", "avif"):
             skipped.append(dict(note, reason=_not_saved(kind)))
@@ -1707,7 +1716,8 @@ def collect(cands, args, budget):
             if data is None:
                 origin = "download"
                 budget.take_download()
-                mime, data = download(cand.get("url"), min(args.timeout, max(0.5, budget.left())), budget.deadline)
+                mime, data = download(cand.get("url"), min(args.timeout, max(0.5, budget.left_to_fetch())),
+                                      budget.fetch_deadline)
             if not data:
                 skipped.append(dict(note, reason="no file"))
                 continue
@@ -2582,32 +2592,52 @@ def _id_map(svgs):
 
 
 _REF_RE = re.compile(r"url\(\s*['\"]?#([^)'\"\s]+)")
+# the elements one SVG may copy from elsewhere on the page or a sprite file (the most any SVG copies on 124 corpus
+# homepages is 38; a sprite of nested groups used fifty times over is not a logo)
+MAX_COPIED_ELEMENTS = 5000
 
 
 def _resolve_refs(root, ids):
     """Copy into <defs> the elements this SVG uses by #id but defines elsewhere on the page, such as a <symbol> in a
-    sprite; then give a sprite-only SVG its symbol's viewBox."""
+    sprite; then give a sprite-only SVG its symbol's viewBox. Each target is copied once: one inside a target already
+    copied is not copied again, and one around a copied target takes that copy's place. An SVG that would copy more
+    than MAX_COPIED_ELEMENTS elements is refused (ValueError): a logo is not drawn from a page's whole sprite."""
     own = {el.get("id") for el in root.iter() if el.get("id")}
-    defs, added = None, 0
-    while added < 50:
+    defs, added, copied, copies = None, 0, 0, {}
+    unread = list(root.iter())  # the elements whose references are still to be read (each element once)
+    while added < 50 and unread:
         refs = set()
-        for el in root.iter():
+        for el in unread:
             for k, v in el.attrib.items():
                 if svg_sanitize._split(k)[1] == "href" and v.strip().startswith("#"):
                     refs.add(v.strip()[1:])
                 refs.update(_REF_RE.findall(v))
             if svg_sanitize._split(el.tag)[1] == "style" and el.text:
                 refs.update(_REF_RE.findall(el.text))
-        missing = [r for r in sorted(refs) if r not in own and r in ids]
-        if not missing:
-            break
-        for ref in missing:
+        unread = []
+        for ref in sorted(refs):
+            if ref in own or ref not in ids:
+                continue  # (defined in this SVG, inside a target already copied, or nowhere on the page)
+            size, inside = 0, set()
+            for e in ids[ref].iter():
+                size += 1
+                if e.get("id"):
+                    inside.add(e.get("id"))
+                if copied + size > MAX_COPIED_ELEMENTS:
+                    raise ValueError("the SVG uses more than %d elements from elsewhere on the page"
+                                     % MAX_COPIED_ELEMENTS)
             if defs is None:
                 defs = ET.Element("{%s}defs" % svg_sanitize.SVG_NS)
                 root.insert(0, defs)
+            for done in [r for r in copies if r in inside]:  # (a target around one copied before: that copy goes)
+                defs.remove(copies[done][0])
+                copied -= copies.pop(done)[1]
             el = copy.deepcopy(ids[ref])
             defs.append(el)
-            own.update(e.get("id") for e in el.iter() if e.get("id"))
+            copies[ref] = (el, size)
+            copied += size
+            own.update(inside)
+            unread.extend(el.iter())
             added += 1
     # (a page's HTML parser writes viewBox as viewbox; both spellings are read here)
     if not svg_sanitize.parse_viewbox(_view_box(root)) and not (svg_sanitize.parse_length(root.get("width")) and
@@ -2916,9 +2946,9 @@ def page_candidates(parser, page_url, brand, deadline=None):
         for i in wall_svgs:
             svgs[i] = dict(svgs[i], tier=2)
         taken = [(img, dict(a, tier=2) if img["src"] in wall_imgs else a) for img, a in taken]
-    for n, i in enumerate(picked):
-        if deadline is not None and not n % 10 and time.monotonic() > deadline:
-            break  # (SVGs are drawn while there is time)
+    for i in picked:
+        if deadline is not None and time.monotonic() > deadline:
+            break  # (SVGs are drawn while there is time, checked before each one)
         cap, a = parser.svgs[i], svgs[i]
         url = "%s#inline-svg-%d" % (page_url.split("#")[0], i + 1)
         try:
@@ -3025,7 +3055,10 @@ def page_candidates(parser, page_url, brand, deadline=None):
     def ranked(cands, first_id):
         out = []
         for cand in sorted(cands, key=lambda c: (-c["score"], c["order"])):
+            # (past the deadline an inline SVG is told apart by its bytes, not by what it draws)
             ident = cand.get("data_url") or (cand["url"] if cand["inline"] is None else
+                                             hashlib.sha256(cand["inline"]).hexdigest()
+                                             if deadline is not None and time.monotonic() > deadline else
                                              _drawing_key(cand["inline"], "svg"))
             if ident in seen:
                 continue
@@ -3060,8 +3093,11 @@ def _load_sprites(cands, args, budget):
             files[address] = None
             if len(files) <= 3:
                 try:
+                    if budget.left_to_fetch() <= 0:
+                        raise FetchError("the time limit (--time-limit) was reached")
                     budget.take_download()
-                    _, data = download(address, min(args.timeout, max(0.5, budget.left())), budget.deadline)
+                    _, data = download(address, min(args.timeout, max(0.5, budget.left_to_fetch())),
+                                       budget.fetch_deadline)
                     clean, _ = clean_svg(data)
                     files[address] = ET.fromstring(clean) if clean else None
                 except (FetchError, ET.ParseError, ValueError):
