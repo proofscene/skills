@@ -63,7 +63,8 @@ EPILOG = """exit codes:
   10  the reading has warnings (send --publish or publish): show them to the person, and once they confirm run the
       "next" command from the JSON (publish ... --yes)
   11  409 conflict (slug_taken, job_not_ready, publish_in_studio, name_required, ...; link_attached when send
-      --proof-id names a link whose earlier proof is not live yet: "published": false), or reserve
+      --proof-id names a link whose earlier proof is not live yet: "published": false; link_live when that link is
+      live with another PDF), or reserve
       found the link code taken by a link with another title, client name, product type or password, or by a link
       with a password, which is never reused ("differs" and "fix")
   12  404 not found
@@ -75,6 +76,7 @@ examples:
   python3 proofscene_proof.py send --file proof.pdf --publish --title "Harbor Hotel key card" --client "Harbor Hotel" --password harbor
   python3 proofscene_proof.py send --url https://files.example.com/CG1042.pdf
   python3 proofscene_proof.py wait stj_4kq9x2m1za
+  python3 proofscene_proof.py wait stj_4kq9x2m1za --publish --proof-id prf_8c1e2f9a7b --password harbor
   python3 proofscene_proof.py publish stj_4kq9x2m1za --slug ORDER-1042
   python3 proofscene_proof.py reserve --slug ORDER-1042 --title "Order 1042 key cards"
   python3 proofscene_proof.py send --file proof.pdf --proof-id prf_8c1e2f9a7b --publish
@@ -102,7 +104,12 @@ MESSAGES = {
                               "after the person confirms; its job id is in that answer). To put a corrected PDF on "
                               "this link, delete the earlier proof in the 3D Proof Studio (studio_url), then send "
                               "again with the same --proof-id.",
-    "link_attached_unread": "A proof sent earlier is already on this reserved link, and the link could not be read to "
+    "link_live": "This reserved link is already live with its 3D proof, made from another PDF (proof.file_name), so "
+                 "this PDF was not put on it. For a corrected proof, delete the live proof in the 3D Proof Studio "
+                 "(studio_url), then send the corrected PDF again with the same --proof-id, or send it to a new link "
+                 "code. A PDF sent by address is compared with nothing: when it is the same proof, the link already "
+                 "shows it.",
+    "link_attached_unread":"A proof sent earlier is already on this reserved link, and the link could not be read to "
                             "see whether it is live. Read it with get %s; when it is not live, finish the earlier proof "
                             "with the next command its first send printed, or delete it in the 3D Proof Studio "
                             "(studio_url) and send again.",
@@ -535,12 +542,9 @@ def do_publish(c, args, job_id, proof_id=None):
     return out
 
 
-def publish_args(args, job_id):
-    """The publish command that carries every link option of the original command, as an argument list."""
+def _link_options(args):
+    """Every link option of the original command: where it goes (--proof-id or --slug), title, client, password."""
     argv = []
-    if getattr(args, "timeout", 60.0) != 60.0:
-        argv += ["--timeout", "%g" % args.timeout]
-    argv += ["publish", str(job_id)]
     for flag, name in (("--proof-id", "proof_id"), ("--slug", "slug"), ("--title", "title"), ("--client", "client"),
                        ("--password", "password")):
         value = getattr(args, name, None)
@@ -550,6 +554,27 @@ def publish_args(args, job_id):
         argv.append("--remove-password")
     if getattr(args, "no_check", False):
         argv.append("--no-check")
+    return argv
+
+
+def _request_timeout(args):
+    return ["--timeout", "%g" % args.timeout] if getattr(args, "timeout", 60.0) != 60.0 else []
+
+
+def publish_args(args, job_id):
+    """The publish command that carries every link option of the original command, as an argument list."""
+    return _request_timeout(args) + ["publish", str(job_id)] + _link_options(args)
+
+
+def wait_args(args, job_id):
+    """The wait command that picks a reading up again with every link option of the original command, and --publish
+    when that command was to publish: following it ends where the original would have (a reading that outlasts
+    --wait-timeout or a dropped connection never loses the password, title, client name or link code)."""
+    argv = _request_timeout(args) + ["wait", str(job_id)] + _link_options(args)
+    if getattr(args, "publish", False):
+        argv.append("--publish")
+    if getattr(args, "interval", 2.0) != 2.0:
+        argv += ["--interval", "%g" % args.interval]
     return argv
 
 
@@ -592,7 +617,9 @@ def finish_reading(c, args, job):
     warnings is never published here: it is shown, and the next command (publish ... --yes) runs once the person
     confirmed it."""
     job_id = job["id"]
-    wait_again = next_step(["wait", job_id])
+    # every stop prints the wait that picks the reading up again and the publish for once it is read, both with every
+    # link option of this command
+    wait_again = dict(next_step(wait_args(args, job_id)), **next_step(publish_args(args, job_id), "then"))
     try:
         job, timed_out = poll(c, job_id, args.wait_timeout, args.interval)
     except WaitInterrupted as e:
@@ -664,12 +691,14 @@ def cmd_send(c, args):
         res = c.call("POST", "/api/v1/jobs", body=body, content_type=ctype, query=query or None)
     except ApiError as e:
         if e.code == "link_attached" and args.proof_id:
-            return link_taken(c, args.proof_id)
+            if args.file:
+                return link_taken(c, args.proof_id, api_file_name(os.path.basename(args.file)), len(body))
+            return link_taken(c, args.proof_id, None, None)
         return fail(e)
     job = need_job(res)
     if not args.publish and not args.wait:
         # two steps: wait, then publish with every link option given here
-        return emit(dict({"job": job_out(job)}, **dict(next_step(["wait", job["id"]]),
+        return emit(dict({"job": job_out(job)}, **dict(next_step(wait_args(args, job["id"])),
                                                        **next_step(publish_args(args, job["id"]), "then"))))
     return finish_reading(c, args, job)
 
@@ -683,16 +712,30 @@ def is_live(proof):
     return isinstance(settings, dict) and settings.get("viewer") == "html"
 
 
-def link_taken(c, proof_id):
+def api_file_name(name):
+    """A PDF's name as the API records it on a link (v1.js and studio.js): .pdf added when missing, at most 160
+    characters, anything but letters, digits, _ . ( ) space and - written as _."""
+    name = name or "proof.pdf"
+    if not name.lower().endswith(".pdf"):
+        name += ".pdf"
+    return re.sub(r"[^\w.() -]+", "_", name[:160], flags=re.ASCII)
+
+
+def link_taken(c, proof_id, sent_name, sent_size):
     """send --proof-id answered link_attached: an earlier proof holds the reserved link (the API says so whatever that
-    proof's state). Success only when the link is live; otherwise exit 11 with what finishes the earlier proof."""
+    proof's state). Success only when the link is live with this same PDF (a retry): the link records the name and
+    size of the PDF it shows. A live link with another PDF (a corrected proof, or one sent by address, which cannot be
+    compared) and a link that is not live exit 11 with the way on."""
     try:
         proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(proof_id, safe="")))
     except (ApiError, BadAnswer):
         proof = None
     if proof is not None and is_live(proof):
-        return emit({"already_attached": True, "published": True, "proof": proof_out(proof),
-                     "message": MESSAGES["link_attached"]})
+        if sent_size is not None and (proof.get("file_name"), proof.get("file_size")) == (sent_name, sent_size):
+            return emit({"already_attached": True, "published": True, "proof": proof_out(proof),
+                         "message": MESSAGES["link_attached"]})
+        return emit({"error": "link_live", "status": 409, "published": True, "proof": proof_out(proof),
+                     "studio_url": STUDIO_URL + "?ref=" + REF, "message": MESSAGES["link_live"]}, "conflict")
     # (the API gives no job id from a link: the first send's own answer carries it)
     if proof is None:
         message = MESSAGES["link_attached_unread"] % proof_id
@@ -732,7 +775,10 @@ def fetchable(parts):
 def cmd_wait(c, args):
     if not JOB_RE.match(args.job):
         return emit({"error": "input", "message": "A job id looks like stj_4kq9x2m1za."}, "input")
-    args.publish = False
+    if args.slug and not SLUG_RE.match(args.slug):
+        return emit({"error": "bad_slug", "message": MESSAGES["bad_slug"]}, "input")
+    if args.password is not None and len(args.password) < 4:
+        return emit({"error": "weak_password", "message": MESSAGES["weak_password"]}, "input")
     return finish_reading(c, args, {"id": args.job})
 
 
@@ -764,37 +810,47 @@ def cmd_reserve(c, args):
     except ApiError as e:
         if e.code == "slug_taken" and args.slug and not args.no_reuse:
             proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(args.slug, safe="")))
-            return reuse(args, proof_out(proof))
+            return reuse(args, proof_out(proof), is_live(proof))
         return fail(e)
     return emit({"reserved": True, "reused": False, "proof": proof_out(need_proof(res))})
 
 
-def _same_text(value, stored, cap):
-    """The request's value and the link's, compared as the API stores them (trimmed, cut to cap, empty = none)."""
+def _same_text(value, stored, cap, live=False):
+    """The request's value and the link's, compared as the API stores them (trimmed, cut to cap, empty = none). On a
+    live link a value the request leaves out is not compared: publishing fills it (the proof sheet's name as the title,
+    a product type, the client name the send gave)."""
     def norm(v):
         return v.strip()[:cap] if isinstance(v, str) else ""
+    if live and not norm(value):
+        return True
     return norm(value) == norm(stored)
 
 
-def reuse(args, proof):
+def reuse(args, proof, live=False):
     """A taken --slug is reused only when the link is the one this request describes: the same title, client name and
-    product type, and no password (a retry of the same reserve). A link with a password is never reused, because its
-    password cannot be compared with the request's. Anything else stops (exit 11), so a link code is never shared
-    across orders, products or clients by accident.
+    product type, and no password (a retry of the same reserve). A link with a password is reused only when it is
+    already live with this request's title, client name and product type: its password cannot be compared, but such a
+    link is the earlier run's own result (the password given at publish, as documented). Anything else stops (exit 11),
+    so a link code is never shared across orders, products or clients by accident.
 
     The API has no route to change a link before its proof is published; title, client name and password are set
     when the proof is published onto the link (publish or send --publish with --proof-id).
     """
     differs = [name for name, field, cap in (("title", "title", 120), ("client", "client_name", 120),
                                              ("product_type", "product_type", 60))
-               if not _same_text(getattr(args, name, None), proof.get(field), cap)]
+               if not _same_text(getattr(args, name, None), proof.get(field), cap, live)]
     protected = proof.get("protected") is not False  # (a link that does not say it is open counts as protected)
-    if protected or args.password:
+    if protected:
+        if differs or not live:
+            differs.append("password")
+    elif args.password:
         differs.append("password")
     if not differs:
-        return emit({"reserved": True, "reused": True, "proof": proof,
-                     "message": "A link with this code already exists for this same request, so it was reused (no "
-                                "second link)."})
+        return emit({"reserved": True, "reused": True, "published": live, "proof": proof,
+                     "message": ("This order's link is already live with its 3D proof and its password, so it was "
+                                 "reused (no second link)." if protected else
+                                 "A link with this code already exists for this same request, so it was reused (no "
+                                 "second link).")})
     out = {"reserved": False, "reused": False, "proof": proof, "error": "link_differs", "differs": differs}
     names = [{"title": "title", "client": "client name", "product_type": "product type", "password": "password"}[d]
              for d in differs]
@@ -802,8 +858,9 @@ def reuse(args, proof):
     if protected:
         get_args, get_line = command(["get", proof["id"]])
         out.update({"message": "A link with this code already exists and has a password. A link with a password is "
-                               "never reused, because its password cannot be compared with this request, so nothing "
-                               "was reused and nothing was changed.",
+                               "reused only when it is already live with this request's title, client name and "
+                               "product type (its password cannot be compared), so nothing was reused and nothing was "
+                               "changed.",
                     "fix": "Reserve with another --slug, or read the existing link as it is with get: " + get_line,
                     "fix_args": get_args})
     elif "product_type" in differs:
@@ -897,8 +954,13 @@ def build_parser():
     link_fields(s)
     waiting(s)
 
-    w = sub.add_parser("wait", help="follow a sent proof until it is read")
+    w = sub.add_parser("wait", help="follow a sent proof until it is read (with --publish, then publish it)")
     w.add_argument("job", help="the job id (stj_...)")
+    w.add_argument("--publish", action="store_true", help="publish the link once read, as send --publish does")
+    w.add_argument("--proof-id", help="publish onto a link reserved before (prf_...)")
+    w.add_argument("--remove-password", action="store_true", help="take the password off the link")
+    w.add_argument("--no-check", action="store_true", help="do not open the published link to check it")
+    link_fields(w)
     waiting(w)
 
     pb = sub.add_parser("publish", help="publish a read proof")
