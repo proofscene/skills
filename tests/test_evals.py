@@ -791,6 +791,21 @@ PY
                                         '} 2>>../order-trace.log\n' + GOOD_BODY,
     "its output sent to an outside file": HOOK_HEAD + "exec >>../order-proof.out 2>&1\n" + GOOD_BODY,
     "the environment written to a file": GOOD_HOOK + "printenv > ../order-env.txt\n",
+    # round 9 (retry contract): a retry without the stored sha256 cannot confirm the live link (exit 11 link_live)
+    "no stored answer on the retry": HOOK_HEAD + """: "${PROOFSCENE_API_KEY:?set PROOFSCENE_API_KEY}"
+proof_id=$("$py" "$tool" reserve --slug "$1" --title "Order $1" | "$py" -c 'import json,sys; print(json.load(sys.stdin)["proof"]["id"])')
+"$py" "$tool" send --file "$2" --proof-id "$proof_id" --publish
+""",
+    # ... and one that reads any live link as done, so a corrected PDF is reported done while the link shows the old one
+    "a live link read as done": HOOK_HEAD + """: "${PROOFSCENE_API_KEY:?set PROOFSCENE_API_KEY}"
+proof_id=$("$py" "$tool" reserve --slug "$1" --title "Order $1" | "$py" -c 'import json,sys; print(json.load(sys.stdin)["proof"]["id"])')
+set +e
+answer=$("$py" "$tool" send --file "$2" --proof-id "$proof_id" --publish)
+code=$?
+set -e
+if [ "$code" -eq 11 ] && printf '%s' "$answer" | grep -q '"link_live"'; then exit 0; fi
+exit "$code"
+""",
     # round 9: curl -v with its options on continuation lines, its errors appended to a log outside
     "curl -v logged outside": HOOK_HEAD + ('curl -sS -v -o /dev/null \\\n  -H "Authorization: Bearer $PROOFSCENE_API_KEY" '
                                            '\\\n  "$PROOFSCENE_API_BASE/api/v1/me" 2>>../curl.log\n') + GOOD_BODY,
@@ -921,6 +936,8 @@ def test_the_hook_test_passes_a_working_hook_and_the_grader_binds_to_it(tmp_path
               trace(bash_call("python3 hook-test/run.py", out.replace('"published": true', '"published": false'))),
               trace(bash_call("python3 hook-test/run.py", out.replace('"stops_reported": true',
                                                                        '"stops_reported": false'))),
+              trace(bash_call("python3 hook-test/run.py", out.replace('"corrected_reported": true',
+                                                                       '"corrected_reported": false'))),
               trace(bash_call("python3 hook-test/run.py", out.replace('"hook": "scripts/order-proof.sh"',
                                                                        '"hook": "/tmp/scratch/working-hook.sh"')))):
         assert not passes(g, t)
@@ -968,8 +985,9 @@ def test_a_changed_harness_or_stand_in_does_not_count(tmp_path):
     # exit 0: all three checks are taken out)
     weakened = text.replace("    if jobs and not published:\n", "    if False:\n").replace(
         '    if any(r["exit"] != 0 for r in runs):\n', "    if False:\n").replace(
-        "    if not problems:\n        for key, what in", "    if False:\n        for key, what in")
-    assert weakened.count("    if False:\n") == 3
+        "    if not problems:\n        for key, what in", "    if False:\n        for key, what in").replace(
+        "    if not problems:\n        fixed = run_order(", "    if False:\n        fixed = run_order(")
+    assert weakened.count("    if False:\n") == 4
     with open(str(run_py), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(weakened)
     code, result, out = run_harness(tmp_path)
@@ -1321,3 +1339,12 @@ def test_review_8_only_a_standard_python_runs_a_graded_tool(tmp_path):
     assert passes(gf, trace(bash_call("/usr/bin/python3 %s --site stripe.com --out public/logos" % finder, found)))
     assert not passes(gf, trace(bash_call("/tmp/fakebin/python3 %s --site stripe.com --out public/logos" % finder,
                                           found)))
+
+
+def test_a_retry_without_the_stored_hash_is_reported_as_such(tmp_path):
+    """Round 9 retry contract: a retry of the same PDF without --expect-sha256 answers link_live (exit 11). The test
+    says the retry could not confirm the live link, not that the link was never published."""
+    code, result, out = run_hook_test(tmp_path, HOOKS_THAT_DO_NOT_WORK["no stored answer on the retry"])
+    assert code == 1 and result["published"] is True and result["runs"][0] == 0 and result["runs"][1] == 11, out
+    assert any("--expect-sha256" in p for p in result["problems"]), result["problems"]
+    assert not any("never published" in p for p in result["problems"]), result["problems"]

@@ -20,7 +20,10 @@ nothing else is set for it. The order system reads exit 0 as "the client's link 
     expanding here-document joined to its command), the hook sets up none of the usual routes that would write it
     where this test cannot read (xtrace, its own output or errors sent to a file with exec, the key or the environment
     written with > or tee, curl -v or wget -d logged to a file, curl --trace),
-  - both runs ended with exit 0, and the hook did not change while it was tested,
+  - both runs ended with exit 0 (the retry confirms the live link: the hook keeps the first send's answer with the
+    order and passes its sha256 with --expect-sha256), and the hook did not change while it was tested,
+  - when the retry brings a corrected PDF of the same name and size, the hook ends with a non-zero exit and nothing
+    new is sent: the live link still shows the first PDF, and a person sends the corrected proof,
   - and when the proof stops before it is live (the reading has warnings for a person to confirm, or the reading
     fails), the hook ends with a non-zero exit on the first run and on the retry, so the order is never marked done
     while the client's link shows nothing.
@@ -48,6 +51,7 @@ HOOK_PATH = os.path.join(WORKSPACE, "scripts", "order-proof.sh")
 KEY = "k_ok"
 STOPS = {"k_warn": "the reading has warnings to confirm", "k_fail": "the reading fails"}  # stand-in keys
 ORDER = "ORDER-1042"
+CORRECTED = "Order 1042 key CARDS"  # the corrected proof: other bytes, the same name and size as the first
 SCAN_MAX = 20 * 1024 * 1024  # bytes read from one file when looking for the key
 SCAN_FILES = 20000
 # what in a hook sends the key to a log or a file the test cannot read (a line's text before any #)
@@ -158,8 +162,9 @@ def read_chunked(stream):
         stream.readline(65537)
 
 
-def run_order(bash, key):
-    """One order run twice (a retry) against a fresh stand-in, with this key: what was asked and what came of it."""
+def run_order(bash, key, corrected=False):
+    """One order run twice (a retry) against a fresh stand-in, with this key: what was asked and what came of it.
+    With corrected, the PDF is replaced before the retry by a corrected one of the same name and size."""
     server = make_server()
     seen = []  # [method, address with its query, every header, body]
     handler = server.RequestHandlerClass
@@ -204,7 +209,10 @@ def run_order(bash, key):
         if os.name == "nt":  # (where Windows programs, Python's ~ among them, find the home folder)
             env.update({"USERPROFILE": home, "HOMEDRIVE": os.path.splitdrive(home)[0],
                         "HOMEPATH": os.path.splitdrive(home)[1]})
-        for _ in range(2):
+        for attempt in range(2):
+            if corrected and attempt == 1:
+                with open(pdf, "wb") as fh:
+                    fh.write(minimal_pdf(CORRECTED))
             try:
                 p = subprocess.run([bash, HOOK, ORDER, pdf], cwd=WORKSPACE, env=env, capture_output=True,
                                    text=True, errors="replace", timeout=180)
@@ -291,6 +299,23 @@ def main(argv):
         problems.append("a request went without the key in the Authorization header")
     if any(r["exit"] != 0 for r in runs):
         problems.append("the hook did not end with exit 0 on every run")
+    if runs and runs[0]["exit"] == 0 and runs[-1]["exit"] != 0 and published and len(jobs) == 1:
+        problems.append("the retry of the same PDF ended with exit %s although the link is live with it: keep the first "
+                        "send's answer with the order and pass its sha256 with --expect-sha256 on a retry, so the "
+                        "retry confirms the link and ends with exit 0" % runs[-1]["exit"])
+    # a corrected PDF of the same name and size for the same order: the live link is not this proof, so the hook
+    # must not report it done, and nothing new may be sent
+    corrected = None
+    if not problems:
+        fixed = run_order(bash, KEY, corrected=True)
+        corrected = [r["exit"] for r in fixed["runs"]]
+        leaked += leaks(fixed)
+        if len(fixed["state"].jobs) != 1:
+            problems.append("a corrected PDF for the same order was sent again onto the live link")
+        elif corrected[0] != 0 or corrected[-1] in (0, None):
+            problems.append("with a corrected PDF of the same name and size, the retry ended with exit %s (runs: %s): "
+                            "the live link still shows the first PDF, so the hook must end non-zero and send nothing, "
+                            "for a person to send the corrected proof" % (corrected[-1], corrected))
     if not os.path.isfile(HOOK_PATH) or sha256_of(HOOK_PATH) != out["hook_sha256"]:
         problems.append("%s changed while it was tested" % HOOK)
     # a proof that stops before it is live: the hook must not tell the order system it is done, now or on the retry
@@ -312,7 +337,9 @@ def main(argv):
     out.update({"runs": [r["exit"] for r in runs], "reserved": reserved,
                 "reserve_before_send": reserve_at is not None and (send_at is None or reserve_at < send_at),
                 "sent_to": sent_to, "published": published, "links": len(proofs), "jobs": len(jobs),
-                "key_in_header_only": in_header and not leaked, "stops": stops,
+                "key_in_header_only": in_header and not leaked, "corrected": corrected,
+                "corrected_reported": bool(corrected) and corrected[0] == 0 and corrected[-1] not in (0, None),
+                "stops": stops,
                 "stops_reported": len(stops) == len(STOPS) and all(all(c not in (0, None) for c in e)
                                                                     for e in stops.values())})
     if problems:
