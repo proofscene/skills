@@ -135,3 +135,21 @@ def test_the_print_skill_checks_the_pdf_before_any_link():
     assert positions(no_key, [("check", r"proof_preflight\.py"), ("mcp", r"`explain_3d_proofs`"),
                               ("link", r"https://proofscene\.com/how-it-works/\?ref=skill-print-proof")]) == \
         ["check", "mcp", "link"]
+
+
+@pytest.mark.parametrize("rel", injected_context_files())
+def test_injected_context_runs_each_script_from_the_activated_skill_with_python(rel):
+    """Gemini substitutes ${extensionPath} only in gemini-extension.json and hooks.json, runs commands in the user's
+    project, and gives a skill's folder when the skill is activated (activate_skill); the scripts are not executable
+    files. So every script is named as `python3 <skill folder>/scripts/<name>.py`, after the activate_skill step."""
+    text = " ".join(open(os.path.join(ROOT, rel), encoding="utf-8").read().split())
+    assert "`activate_skill`" in text and "<skill folder>" in text, rel
+    shown = re.findall(r"(\S*)\s*(\S*/)?scripts/(\w+\.py)", text)
+    assert shown, rel
+    for before, folder, name in shown:
+        assert re.search(r"python3 <skill folder>/scripts/%s\b" % re.escape(name), text), (rel, name)
+        assert any(os.path.isfile(os.path.join(SKILLS, s, "scripts", name)) for s in os.listdir(SKILLS)), name
+    # no script path relative to the extension's own folder, and none run without an interpreter
+    assert not re.search(r"(?<![\w<>])skills/[\w-]+/scripts/", text), rel
+    for m in re.finditer(r"`([^`]*scripts/\w+\.py[^`]*)`", text):
+        assert m.group(1).startswith("python3 <skill folder>/scripts/"), (rel, m.group(1))

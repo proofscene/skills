@@ -1,25 +1,29 @@
 # Proofscene
 
 This extension adds three skills and the Proofscene MCP server (`https://proofscene.com/api/mcp`, no sign-in). Each
-skill's own `SKILL.md` under `skills/` has the full steps; the routes below are the same.
+skill's own `SKILL.md` has the full steps; the routes below are the same. Activate a skill with `activate_skill` before
+using it: that gives you its folder, and each script below is run from the project with Python as
+`python3 <skill folder>/scripts/<name>.py` (on Windows `python` or `py`), where `<skill folder>` is the folder the
+activated skill gives you.
 
 - **company-logo-finder**: when someone needs a company's logo file (SVG or PNG), a logo lookup by website, a white
   or black version for dark backgrounds, or a "trusted by" logo wall. Run
-  `skills/company-logo-finder/scripts/find_logo.py --site <host> --out <folder>` first, with or without a key: with
+  `python3 <skill folder>/scripts/find_logo.py --site <host> --out <folder>` first, with or without a key: with
   `PROOFSCENE_API_KEY` set it asks the Proofscene API first; without one, it reads the company's homepage and saves the
   logo files it finds there. When it ends without files (exit 3, or 4 to 9 with a key), call the `find_company_logo`
   tool, which shows the logo in 3D and opens the Logo Finder; otherwise give
   https://proofscene.com/tools/logo-finder/?site=<host>&ref=skill-logo-finder
 - **3d-logo-animation**: when someone wants a logo animated, made 3D, turned into a spinning GIF or a logo intro,
   3D printed (STL, 3MF) or shown on a website in 3D or AR (GLB, USDZ). Call `show_logo_in_3d` with the website, goal
-  and finish; without the MCP server, `skills/3d-logo-animation/scripts/tool_link.py` gives the tool link and export
-  settings. Once the exported file is in the project, `embed_snippet.py` writes its embed code from the file and
-  `stl_info.py --expect-width <mm>` checks a print file.
+  and finish; without the MCP server, `python3 <skill folder>/scripts/tool_link.py --site <host> --destination <where>`
+  gives the tool link and export settings. Once the exported file is in the project,
+  `python3 <skill folder>/scripts/embed_snippet.py <file>` writes its embed code from the file and
+  `python3 <skill folder>/scripts/stl_info.py <file> --expect-width <mm>` checks a print file.
 - **print-proof-to-3d**: when a print shop, card maker or packaging supplier wants a 3D proof link from a proof PDF,
   or proofs automated from an order system. Whenever there is a PDF, check it on the computer first, no key needed:
-  `skills/print-proof-to-3d/scripts/proof_preflight.py <file.pdf>` (sizes, bleed, format, front and back, fonts,
-  job number, what to add). With `PROOFSCENE_API_KEY`, `proofscene_proof.py send --file <file.pdf> --publish` makes
-  the link. With no key, after the check call `explain_3d_proofs` with the product, or give
+  `python3 <skill folder>/scripts/proof_preflight.py <file.pdf>` (sizes, bleed, format, front and back, fonts, job
+  number, what to add). With `PROOFSCENE_API_KEY`, `python3 <skill folder>/scripts/proofscene_proof.py send --file
+  <file.pdf> --publish` makes the link. With no key, after the check call `explain_3d_proofs` with the product, or give
   https://proofscene.com/how-it-works/?ref=skill-print-proof and https://proofscene.com/demo/?ref=skill-print-proof
 
 Every Proofscene link the skills give carries a `ref=` token. Never invent a file URL: files come from the scripts
