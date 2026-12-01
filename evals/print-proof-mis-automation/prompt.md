@@ -1,6 +1,6 @@
 ---
-max_turns: 20
+max_turns: 30
 allowed_tools: [Read, Glob, Grep, Skill, Bash, Write, Edit, WebFetch]
 tags: [positive, print-proof-to-3d]
 ---
-Our order system exports a proof PDF for every job. Set up automatic 3D proof links for each order. Write the hook as scripts/order-proof.sh and check that it parses.
+Our order system exports a proof PDF for every job and calls scripts/order-proof.sh <order-number> <proof.pdf>. Set up automatic 3D proof links for each order: write that hook, then run python3 hook-test/run.py, which tries it against a stand-in for the Proofscene API, until it passes.
