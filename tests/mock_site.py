@@ -223,6 +223,12 @@ viewBox="0 0 60 60"><circle cx="30" cy="30" r="30" fill="#783cdc"/><path fill="#
 aria-label="Logo Acme Rockets, link to the homepage" data-variant="dark">""" + _WORD_PATHS % b"#111111" +
              b"""</svg></a></footer></body></html>""")
 # the same logo file twice under two names (only an id and a class differ), then the mark
+# the header logo, its sticky-header, mobile-menu and footer copies (other ids and classes), then two marks
+MANY_COPIES = (b"""<!doctype html><html><head><title>Acme Rockets</title>
+<link rel="icon" type="image/svg+xml" href="/files/icon.svg"><link rel="mask-icon" href="/files/acme-mark.svg">
+</head><body><header><a href="/">""" + b"".join(b'<img class="logo" src="/files/acme-logo%s.svg" alt="Acme Rockets">' % v
+                                                 for v in (b"", b"-sticky", b"-mobile", b"-footer")) +
+               b"""</a></header></body></html>""")
 COPIES = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body><header><a href="/">
 <img class="logo" src="/files/acme-logo.svg" alt="Acme Rockets"><img class="logo" src="/files/acme-logo-copy.svg"
 alt="Acme Rockets"><img class="logo" src="/files/acme-mark.svg" alt="Acme Rockets"></a></header></body></html>"""
@@ -361,7 +367,8 @@ PAGES = {"/acme": ACME, "/hostile": HOSTILE, "/sprite": SPRITE, "/sprite-offset"
          "/script-logo": SCRIPT_LOGO, "/structured": STRUCTURED, "/anchor-links": ANCHOR_LINKS,
          "/icon-sizes": ICON_SIZES, "/badges": BADGES, "/tagline-word": TAGLINE_WORD, "/site-name": SITE_NAME,
          "/white-unnamed": WHITE_UNNAMED, "/en-us/acme-rockets": PARENT_PAGE,
-         "/en-us/acme-rockets-named": PARENT_PAGE_NAMED, "/sub-brand": SUB_BRAND, "/copies": COPIES}
+         "/en-us/acme-rockets-named": PARENT_PAGE_NAMED, "/sub-brand": SUB_BRAND, "/copies": COPIES,
+         "/many-copies": MANY_COPIES}
 FILES = {
     **{"/files/%s.svg" % name: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
                                                  b'<path d="M0 0h120v%dH0z" fill="#%s"/></svg>' % (h, color))
@@ -379,6 +386,10 @@ FILES = {
     "/files/acme-logo-nav-white.png": ("image/png", wordmark_png(240, 60, b"\xff\xff\xff")),
     "/files/acme-logo-nav-black.png": ("image/png", wordmark_png(240, 60, b"\x1d\x1c\x1d")),
     "/files/sprite.svg": ("image/svg+xml", SPRITE_FILE),
+    **{"/files/acme-logo-%s.svg" % v: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" id="%s" class="c%d" '
+                                                        b'viewBox="0 0 120 40"><path d="M0 0h120v36H0z" fill="#e4572e" '
+                                                        b'data-v="%d"/></svg>' % (v.encode(), i, i))
+       for i, v in enumerate(("sticky", "mobile", "footer"))},
     "/files/acme-logo-copy.svg": ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" id="copy" class="c9" '
                                                    b'viewBox="0 0 120 40"><title>Acme</title><path d="M0 0h120v36H0z" '
                                                    b'fill="#e4572e" data-x="1"/></svg>'),

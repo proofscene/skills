@@ -1508,7 +1508,12 @@ def collect(cands, args, budget):
         if digest in seen:
             skipped.append(dict(note, reason="the same file as a candidate already saved"))
             continue
-        seen.add(digest)
+        # the same logo with other ids, labels or metadata (a sticky header's or a footer's copy) never takes a place
+        drawing = _drawing_key(clean, ext)
+        if drawing in seen:
+            skipped.append(dict(note, reason="the same drawing as a file already saved"))
+            continue
+        seen.update((digest, drawing))
         got.append((cand, ext, clean, checks, origin))
     return got, skipped
 
@@ -2739,9 +2744,10 @@ _BOX_ATTRS = {"viewBox", "viewbox", "width", "height", "x", "y", "preserveAspect
 
 
 def _drawing_key(data, ext):
-    """What a file draws, without what does not change the drawing (ids, classes, labels, data- and aria- attributes,
-    titles, how its shapes are grouped, the box around them; a PNG's chunks other than its pixels), so the same logo
-    met twice (nos.nl's header and footer, ford.com's oval drawn in place and as a nested <svg>) is saved once."""
+    """What a file shows, without what does not change it (ids, classes, labels, data- and aria- attributes, titles,
+    how its shapes are grouped, the margin around the box they are cut to; a PNG's chunks other than its pixels), so
+    the same logo met twice (nos.nl's header and footer, ford.com's oval drawn in place and as a nested <svg> in a
+    larger box) is saved once. The box each shape is cut to counts: an icon cut from a lockup is another picture."""
     try:
         if ext == "svg":
             root = ET.fromstring(data)
@@ -2760,22 +2766,33 @@ def _drawing_key(data, ext):
                                     if svg_sanitize._split(k)[1] not in dropped
                                     and not svg_sanitize._split(k)[1].startswith(("data-", "aria-"))))
 
-            def walk(el, inherited, out):
-                # a shape with what its groups give it (paint, transforms), not the groups themselves
+            def cut(el, box):
+                # the area an <svg> or <symbol> shows, in the units of what it holds: its viewBox (the root's width and
+                # height without one); a group shows what its parent shows
+                view = svg_sanitize.parse_viewbox(_view_box(el)) if svg_sanitize._split(el.tag)[1] in ("svg", "symbol") \
+                    else None
+                if view is None and el is root:
+                    size = [svg_sanitize.parse_length(el.get(k)) for k in ("width", "height")]
+                    view = (0, 0, size[0], size[1]) if all(size) else None
+                return tuple("%g" % v for v in view) if view else box
+
+            def walk(el, inherited, box, out):
+                # a shape with what its groups give it (paint, transforms) and the box it is cut to, not the groups
                 tag = svg_sanitize._split(el.tag)[1]
                 if tag in ("title", "desc", "metadata"):
                     return
+                box = cut(el, box)
                 if tag in _WRAPPERS:
                     own = tuple(a for a in attrs(el) if a[0] not in _BOX_ATTRS)
                     for child in el:
-                        walk(child, inherited + own, out)
+                        walk(child, inherited + own, box, out)
                     return
                 text = norm((el.text or "").strip()) if tag in ("text", "tspan", "style", "textPath") else ""
-                out.append((tag, attrs(el), inherited, text, [walk_all(c) for c in el]))
+                out.append((tag, attrs(el), inherited, box, text, [walk_all(c, box) for c in el]))
 
-            def walk_all(el):
+            def walk_all(el, box=None):
                 out = []
-                walk(el, (), out)
+                walk(el, (), box, out)
                 return out
 
             return "svg:" + hashlib.sha256(repr(walk_all(root)).encode("utf-8")).hexdigest()
@@ -2871,15 +2888,6 @@ def from_site(host, args, budget):
         result["candidates"] = listed(best + fallback)
         more, skipped_more = collect(order_candidates(fallback, args.prefer), room, budget)
         got, skipped = more, skipped + skipped_more
-    drawn = set()
-    for entry in list(got):
-        key = _drawing_key(entry[2], entry[1])
-        if key in drawn:
-            got.remove(entry)
-            skipped.append({k: entry[0][k] for k in ("id", "found_in", "url") if entry[0].get(k) and
-                            not str(entry[0][k]).startswith("data:")})
-            skipped[-1]["reason"] = "the same drawing as a file already saved"
-        drawn.add(key)
     got = _dark_first(got, args.prefer)[:args.max]
     result["skipped"] = skipped
     if problems:

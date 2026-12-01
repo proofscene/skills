@@ -1310,10 +1310,30 @@ def test_drawing_key_ignores_what_draws_nothing():
               b'height="100%">' + oval + b'</svg></svg>')
     turned = in_place.replace(b'<g>', b'<g transform="rotate(90)">')
     assert fl._drawing_key(in_place, "svg") == fl._drawing_key(nested, "svg") != fl._drawing_key(turned, "svg")
+    # the icon cut from the lockup (the same paths in a 40 x 40 box) is another picture than the lockup
+    lockup = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 40"><path d="M0 0h40v40H0z" fill="#e4572e"/>'
+              b'<path d="M50 5h150v30H50z" fill="#111"/></svg>')
+    icon = lockup.replace(b'viewBox="0 0 200 40"', b'viewBox="0 0 40 40"')
+    # (the same crop drawn as a nested <svg> in the lockup's box: the visible part is the icon)
+    nested_icon = lockup.replace(b'viewBox="0 0 200 40">',
+                                 b'viewBox="0 0 200 40"><svg viewBox="0 0 40 40" width="40" height="40">')
+    nested_icon = nested_icon.replace(b'</svg>', b'</svg></svg>')
+    assert len({fl._drawing_key(x, "svg") for x in (lockup, icon, nested_icon)}) == 2
+    assert fl._drawing_key(icon, "svg") == fl._drawing_key(nested_icon, "svg")
     png = png_bytes(64, 64, alpha=True)
     text = b"tEXt" + b"Comment" + bytes(1) + b"made elsewhere"
     with_text = (png[:33] + struct.pack(">I", len(text) - 4) + text + struct.pack(">I", zlib.crc32(text) & 0xFFFFFFFF) +
                  png[33:])
     assert with_text != png and fl._drawing_key(with_text, "png") == fl._drawing_key(png, "png")
     assert fl._drawing_key(png_bytes(64, 63, alpha=True), "png") != fl._drawing_key(png, "png")
+
+
+def test_no_key_copies_of_one_file_never_fill_the_slots(run, site, tmp_path):
+    """Code review of round 4: the header logo's sticky, mobile and footer copies (other ids) filled the slots, so with
+    --max 3 the marks later in the list were never fetched and only 2 files were saved."""
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "3",
+            env_extra=on_page(site, "/many-copies"))
+    assert r.code == 0, r.out + r.err
+    assert files_of(r) == ["acme-logo.svg", "icon.svg", "acme-mark.svg"]
+    assert len([s for s in r.json["skipped"] if s.get("reason") == "the same drawing as a file already saved"]) == 3
 
