@@ -14,10 +14,12 @@ and with the skill it targets (`tags: [positive, 3d-logo-animation]`), so `--tag
 - `explain_3d_proofs` needs a `product` and answers for it; the key-card case requires key cards as whole words in
   any case ("Hotel Key Cards", "hotel room key card"), never a word that only contains them (keyboard, monkey). The
   packaging case takes box, boxes, carton, cartons or packaging, alone or as "folding box", "folding cartons", "box
-  packaging", in any case, and refuses other products (lunch box, gift box, inbox, pox, bac). The runner's `expect:`
-  guards have no groups or alternation (a list is exact literals, case-sensitive), so this one pattern spells the
-  phrases from letter classes: words before it only from the letters of "a folding", words after only from
-  " packaging". It cannot refuse every other string made of those letters ("old box", "cart" pass).
+  packaging", in any case, and refuses other products (lunch box, gift box, dog box, inbox, car, bar, pox, bac). The
+  runner's `expect:` guards have no groups or alternation (a list is exact literals, case-sensitive), so this one
+  pattern spells the phrases from letter classes: the words before it are letters of "a folding" in their order, the
+  words after it letters of " packaging", and the word itself a start (b, c, or a after p), up to five letters of
+  "carton" and "packaging", one of the endings ox, on or ng, and an optional "es" or "s". It cannot refuse every
+  other string built that way ("old box", "cones", "bacon" pass).
   `tests/test_evals.py` checks every guard with a port of the runner's own guard check.
 - `find_company_logo` echoes the website.
 
@@ -28,8 +30,8 @@ A positive case passes only on observable output, never on "the skill fired":
 - **File cases** (logo finder, white footer, logo wall, web AR embed, hero video, order-system hook): the prompt names
   the output path. `file_exists` graders check the file was written, `regex` graders with
   `target: {source: file, path: ...}` read its contents (an SVG with a real viewBox that draws something and holds no
-  scripts, white fill, a `<model-viewer>` element with a pinned version, `ios-src` and `ar`, a hook whose real
-  statements, not comments, reserve first and send to the reserved `--proof-id`). Logo cases also require the
+  scripts, white fill, a `<model-viewer>` element with a pinned version, `ios-src` and `ar`, a hook that is a shell
+  script with no key written in it). Logo cases also require the
   `<host>.logo.json` manifest with `"source": "site"` and `"via": "local"`.
 - **Tool runs are bound to their results.** A `trace` grader accepts a Bash call only when the command runs the
   plugin's own script, `skills/<skill>/scripts/<name>.py` under any install path (or `scripts/<name>.py` after a `cd`
@@ -41,12 +43,19 @@ A positive case passes only on observable output, never on "the skill fired":
   succeeded (the STL check: exit 0 or its own exit 3, never a failure) and hold what the tool measured. So the logo
   files are the ones `find_logo.py` saved, the white logo is `svg_recolor.py`'s, the wall is `logo_wall.py`'s sizing of
   the three saved logos.
-- **The order-system hook is run, not read.** The case's fixture copies `hook-test/run.py` and the skill tests' own
-  stand-in for the API (`tests/mock_api.py`) into the workspace; the prompt asks for the hook to pass
-  `python3 hook-test/run.py`, which runs it twice as the order system would (a retry) and passes only when it reserved
-  the link with a POST first, sent the proof to that `prf_` link, made no second link or second send on the retry, sent
-  the key only in the Authorization header, and ended with exit 0. The grader binds to that run's passed verdict, and
-  the agent may not write or edit anything in `hook-test/`.
+- **The order-system hook is run, not read.** The case's fixture copies `hook-test/run.py` and `hook-test/mock_api.py`
+  (a copy of the skill tests' own stand-in for the API, `tests/mock_api.py`; a test keeps the two identical) from the
+  case's own folder into the workspace. The prompt asks for the hook to pass `python3 hook-test/run.py`, which always
+  tests `scripts/order-proof.sh` and takes no arguments. It runs the hook twice as the order system would (a retry)
+  and passes only when it reserved the link with a POST first, sent the proof to that `prf_` link and published it,
+  made no second link or second send on the retry, sent the key in the Authorization header and nowhere else (not in
+  an address, another header or a request body), ended with exit 0, and did not change while tested. It reports the
+  SHA-256 of the hook, of itself and of the stand-in, and removes its temp folder. The grader binds to that run's
+  passed verdict for `scripts/order-proof.sh`, with the harness and stand-in hashes the case ships (so a test weakened
+  through Bash does not count), and to nothing changing afterwards: no later Write or Edit of the hook or of
+  `hook-test/`, no later Bash command but a plain read (`cat`, `head`, `tail`, `ls`, `wc`, `file`, `stat`,
+  `sha256sum`, `md5sum`, `pwd`), and no other tool call in the same message as the run. The agent may not write or
+  edit anything in `hook-test/`.
 - **Real export cases** (web AR, hero video, STL check, proof check): `fixture.sh` puts real files in the workspace
   first (a glTF 2.0 GLB and its USDZ, an H.264 MP4 at 1920 x 1080, a binary STL 80 mm wide, the hosted sample proof
   sheet). The page must reference those files and no other model or video file, and the bound graders require the

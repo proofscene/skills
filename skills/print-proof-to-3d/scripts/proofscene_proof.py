@@ -401,22 +401,9 @@ def check_link(url, timeout, base=None):
         return {"opens": False, "reason": str(getattr(e, "reason", e))}
 
 
-_TAG_END_RE = re.compile(r"[<>]")
-
-
 def asks_password(page):
     """True when the page holds a password field (the viewer's form for a link with a password)."""
-    low, start = (page or "").lower(), 0
-    while True:  # each tag read only to its own end (the next < or >): one pass however many '<input' there are
-        start = low.find("<input", start)
-        if start < 0:
-            return False
-        stop = _TAG_END_RE.search(low, start + 1)
-        end = stop.start() if stop else len(low)
-        after = low[start + 6:start + 7]
-        if not (after.isalnum() or after == "_") and re.search(r"\btype\s*=\s*[\"']?password\b", low[start + 6:end]):
-            return True
-        start = end
+    return bool(re.search(r"<input\b[^<>]*\btype\s*=\s*[\"']?password\b", page or "", re.I))
 
 
 # ---------------------------------------------------------------- commands

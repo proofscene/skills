@@ -19,6 +19,7 @@ SCRIPTS = {
     "tool_link": "3d-logo-animation/scripts/tool_link.py",
     "embed_snippet": "3d-logo-animation/scripts/embed_snippet.py",
     "proofscene_proof": "print-proof-to-3d/scripts/proofscene_proof.py",
+    "proof_preflight": "print-proof-to-3d/scripts/proof_preflight.py",
 }
 
 
