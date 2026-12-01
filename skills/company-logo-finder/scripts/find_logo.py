@@ -772,6 +772,7 @@ def _png_decode(info, idat):
         raise ValueError("the PNG image data is damaged (extra bytes after its end)")
     info["passes"] = passes
     info["raw"] = bytes(keep) if keep is not None else None
+    info["idat"] = idat if keep is None else None  # inflated again, a piece at a time, to read a large picture
 
 
 def _unfilter_rows(raw, width, height, bpp, offsets, start=0):
@@ -815,30 +816,157 @@ def _unfilter_rows(raw, width, height, bpp, offsets, start=0):
         yield row
 
 
-def _png_rows(info, offsets):
-    """{offset: row bytes} for every row of every pass of an 8- or 16-bit PNG whose rows were kept."""
+MAX_COLOR_SCAN_BYTES = 16 * 1024 * 1024  # palette and color-key pictures are read byte by byte up to this size
+
+
+def _png_row_bytes(info):
+    """(pass, filter, filtered row) for every row of every pass, from the kept rows or, for a picture too large to
+    keep, inflated again a piece at a time."""
+    raw = info["raw"]
+    if raw is not None:
+        for p in info["passes"]:
+            stride, start = p[6], p[7]
+            for r in range(p[5]):
+                at = start + r * (stride + 1)
+                yield p, raw[at], raw[at + 1:at + 1 + stride]
+        return
+    d, pending, buf, at = zlib.decompressobj(), info["idat"], bytearray(), 0
+    for p in info["passes"]:
+        size = p[6] + 1
+        for _ in range(p[5]):
+            while len(buf) - at < size:
+                piece = d.decompress(pending, 1 << 20)
+                pending = d.unconsumed_tail
+                if not piece:
+                    raise ValueError("the PNG image data is damaged (cut short)")
+                del buf[:at]
+                at = 0
+                buf += piece
+            yield p, buf[at], bytes(buf[at + 1:at + size])
+            at += size
+
+
+def _unfilter(ftype, line, prev, bpp):
+    """One row with its PNG filter undone (bpp: bytes a pixel, at least 1)."""
+    if ftype == 0:
+        return line
+    if ftype == 2:
+        return bytes((x + y) & 255 for x, y in zip(line, prev))
+    out = bytearray(len(line))
+    for i, x in enumerate(line):
+        a = out[i - bpp] if i >= bpp else 0
+        if ftype == 1:
+            pred = a
+        elif ftype == 3:
+            pred = (a + prev[i]) >> 1
+        else:
+            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
+            q = a + b - c
+            pa, pb, pc = abs(q - a), abs(q - b), abs(q - c)
+            pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+        out[i] = (x + pred) & 255
+    return bytes(out)
+
+
+def _alpha_used(info):
+    """True when some pixel of an RGBA or gray-alpha PNG has alpha below the maximum. Every row is read, at C speed:
+    while all rows so far are opaque, a row is opaque exactly when its filtered alpha bytes are those the filter turns
+    into 255 above a 255 row (None: 255; Up and Paeth: 0; Sub: 255 then 0; Average: 128 then 0); the first row of each
+    pass is unfiltered in full."""
     bpp = _PNG_CHANNELS[info["color_type"]] * info["bit_depth"] // 8
-    for _, _, _, _, pw, ph, _, start in info["passes"]:
-        for row in _unfilter_rows(info["raw"], pw, ph, bpp, offsets, start):
-            yield row
+    offsets = list(range(bpp - info["bit_depth"] // 8, bpp))
+    current = None
+    for p, ftype, line in _png_row_bytes(info):
+        if p is not current:
+            current = p
+            row = next(_unfilter_rows(bytes([ftype]) + line, p[4], 1, bpp, offsets))
+            if any(row[o].count(255) != len(row[o]) for o in offsets):
+                return True
+            continue
+        for o in offsets:
+            vals = line[o::bpp]
+            n = len(vals)
+            if ftype == 0:
+                opaque = vals.count(255) == n
+            elif ftype in (2, 4):
+                opaque = vals.count(0) == n
+            else:
+                opaque = vals[0] == (255 if ftype == 1 else 128) and vals.count(0) == n - 1
+            if not opaque:
+                return True
+    return False
+
+
+def _key_used(info):
+    """True when some pixel shows the see-through color the tRNS chunk names: a palette entry below full opacity, or
+    the gray or RGB color key. Every row is unfiltered and every palette index checked against the palette (an index
+    past its end is damage). ValueError when the picture is damaged or too large to read this way."""
+    color, depth, trns = info["color_type"], info["bit_depth"], info["trns"]
+    if sum(p[5] * p[6] for p in info["passes"]) > MAX_COLOR_SCAN_BYTES:
+        raise ValueError("the PNG is too large to read its colors (over %d MB)" % (MAX_COLOR_SCAN_BYTES >> 20))
+    unit = max(1, _PNG_CHANNELS[color] * depth // 8)
+    if color == 3:
+        entries = len(info["plte"]) // 3
+        see = {i for i, a in enumerate(trns) if a < 255}
+        values = range(1 << depth)
+        bad, hit = [i >= entries for i in values], [i in see for i in values]
+    elif color == 0:
+        key = int.from_bytes(trns, "big")
+        values = range(1 << min(depth, 8))
+        bad, hit = [False for _ in values], [i == key for i in values]
+    else:
+        key = bytes(trns[1::2]) if depth == 8 else bytes(trns)
+    per = 8 // depth if depth < 8 else 1
+    if color in (0, 3) and depth <= 8:
+        # a table for each byte value: any pixel in it past the palette, any pixel in it see-through
+        bits, mask = depth, (1 << depth) - 1
+        byte_bad = bytes(any(bad[(b >> (8 - bits * (k + 1))) & mask] for k in range(per)) for b in range(256))
+        byte_hit = bytes(any(hit[(b >> (8 - bits * (k + 1))) & mask] for k in range(per)) for b in range(256))
+    used, current, prev = False, None, b""
+    for p, ftype, line in _png_row_bytes(info):
+        if p is not current:
+            current, prev = p, bytes(len(line))
+        row = _unfilter(ftype, line, prev, unit)
+        prev = row
+        if color in (0, 3) and depth <= 8:
+            whole = p[4] // per  # bytes holding pixels only; the last byte of a row may end in padding bits
+            if 1 in row[:whole].translate(byte_bad) or (color == 3 and _tail(row, whole, p[4] % per, depth, bad)):
+                raise ValueError("the PNG is damaged (a pixel's palette index is past the end of its palette)")
+            used = used or 1 in row[:whole].translate(byte_hit) or _tail(row, whole, p[4] % per, depth, hit)
+        else:
+            step = len(key)
+            at = row.find(key)
+            while at != -1 and not used:
+                if at % step == 0:
+                    used = True
+                at = row.find(key, at + 1)
+        if used and color != 3:
+            return True
+    return used
+
+
+def _tail(row, whole, count, depth, table):
+    """Whether any of the count pixels in the byte after the whole ones maps to True in table."""
+    if not count:
+        return False
+    b, mask = row[whole], (1 << depth) - 1
+    return any(table[(b >> (8 - depth * (k + 1))) & mask] for k in range(count))
 
 
 def png_transparency(info):
-    """(True, None) when the PNG really shows a transparent background, else (False, the reason)."""
-    color, depth = info["color_type"], info["bit_depth"]
+    """(True, None) when the PNG really shows a transparent background, else (False, the reason): an alpha channel
+    with some pixel below full opacity, or a tRNS color that some pixel uses."""
+    color = info["color_type"]
     if color in (4, 6):
-        bpp = _PNG_CHANNELS[color] * depth // 8
-        if info["raw"] is None or info["width"] * info["height"] > 4000000:
-            return True, None  # the alpha channel is trusted for very large pictures (their whole stream is checked)
-        offsets = list(range(bpp - depth // 8, bpp))
-        for row in _png_rows(info, offsets):
-            if any(row[o].count(255) != len(row[o]) for o in offsets):
-                return True, None
+        if _alpha_used(info):
+            return True, None
         return False, "the PNG has an alpha channel but every pixel is opaque (no transparent background)"
     if info["trns"] is not None:
         if color == 3 and info["trns"].count(255) == len(info["trns"]):
             return False, "the PNG's palette transparency is fully opaque"
-        return True, None
+        if _key_used(info):
+            return True, None
+        return False, "the PNG has a transparent color that no pixel uses (no transparent background)"
     return False, "the PNG has no transparency (no alpha channel and no tRNS chunk)"
 
 

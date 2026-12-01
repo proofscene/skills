@@ -110,18 +110,25 @@ def png_size(data):
     if not idat:
         raise SizeError("the PNG has no image data")
     bits = _PNG_CHANNELS[color] * depth
-    total = 0
+    total, starts = 0, []
     for x0, y0, dx, dy in (_ADAM7 if interlace else ((0, 0, 1, 1),)):
         pw, ph = (width - x0 + dx - 1) // dx, (height - y0 + dy - 1) // dy
         if pw and ph:
+            starts.append((total, (pw * bits + 7) // 8, ph))
             total += ph * ((pw * bits + 7) // 8 + 1)
     if total > MAX_PNG_ROW_BYTES:
         raise SizeError("the PNG is too large to check")
+    rows = (start + r * (stride + 1) for start, stride, ph in starts for r in range(ph))
+    next_row = next(rows, None)
     d, got, pending = zlib.decompressobj(), 0, b"".join(idat)
     try:
         while True:
             piece = d.decompress(pending, 1 << 20)
             pending = d.unconsumed_tail
+            while next_row is not None and next_row < got + len(piece):
+                if piece[next_row - got] > 4:
+                    raise SizeError("the PNG image data is damaged (row filter %d)" % piece[next_row - got])
+                next_row = next(rows, None)
             got += len(piece)
             if got > total:
                 break
@@ -173,6 +180,57 @@ def jpeg_size(data):
         i += length
 
 
+def _block_starts(data, p):
+    """Where each data sub-block starts, from p up to the empty block that ends them (already checked to fit)."""
+    while data[p]:
+        yield p
+        p += 1 + data[p]
+
+
+MAX_GIF_DATA_BYTES = 32 * 1024 * 1024  # LZW data the GIF check decodes; an animated logo is a small fraction
+
+
+def _lzw_pixels(data, min_size, err):
+    """How many pixels GIF LZW data decodes to (up to its end code or the end of the data), keeping only the length of
+    each table entry, never the pixels; err (the reason) at a code the table does not hold yet."""
+    clear, end = 1 << min_size, (1 << min_size) + 1
+    size, lengths, prev, pixels = min_size + 1, [1] * clear + [0, 0], None, 0
+    acc = bits = pos = 0
+    n = len(data)
+    while True:
+        while bits < size and pos < n:
+            acc |= data[pos] << bits
+            bits += 8
+            pos += 1
+        if bits < size:
+            return pixels
+        code = acc & ((1 << size) - 1)
+        acc >>= size
+        bits -= size
+        if code == clear:
+            size, prev = min_size + 1, None
+            del lengths[end + 1:]
+            continue
+        if code == end:
+            return pixels
+        if prev is None:
+            if code > clear:
+                raise err
+            pixels, prev = pixels + 1, code
+            continue
+        if code < len(lengths):
+            pixels += lengths[code]
+        elif code == len(lengths):
+            pixels += lengths[prev] + 1
+        else:
+            raise err
+        if len(lengths) < 4096:
+            lengths.append(lengths[prev] + 1)
+            if len(lengths) == 1 << size and size < 12:
+                size += 1
+        prev = code
+
+
 def gif_size(data):
     """Read the GIF's blocks after its screen descriptor and color table: extensions and images (each with its LZW
     data), up to the trailer; at least one image."""
@@ -180,7 +238,7 @@ def gif_size(data):
         raise SizeError("the GIF is cut short")
     w, h, flags = struct.unpack("<HHB", data[6:11])
     pos = 13 + (3 << ((flags & 7) + 1) if flags & 0x80 else 0)
-    images = 0
+    images = decoded = 0
 
     def blocks(p):
         while True:
@@ -211,6 +269,13 @@ def gif_size(data):
             pos = blocks(start)
             if pos - start < 2:
                 raise SizeError("the GIF has an image without data")
+            payload = b"".join(data[at + 1:at + 1 + data[at]] for at in _block_starts(data, start))
+            decoded += len(payload)
+            if decoded > MAX_GIF_DATA_BYTES:
+                raise SizeError("the GIF is too large to check (over %d MB of image data)" % (MAX_GIF_DATA_BYTES >> 20))
+            damaged = SizeError("the GIF's image data is damaged (an LZW code its table does not hold)")
+            if _lzw_pixels(payload, data[start - 1], damaged) < iw * ih:
+                raise SizeError("the GIF's image data ends before its pixels do")
             images += 1
         else:
             raise SizeError("the GIF is damaged (an unknown block)")

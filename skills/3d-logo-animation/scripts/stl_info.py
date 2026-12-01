@@ -39,6 +39,7 @@ MAX_TRIANGLES = 1_000_000               # in the file, and again after a 3MF's p
 MAX_VERTICES = 1_000_000
 MAX_INSTANCES = 10_000                  # placed objects and components in a 3MF
 MAX_COMPONENT_DEPTH = 16
+MAX_COORDINATE_MM = 1e9                 # 1,000 km: a coordinate past it is a broken file, not a print
 EDGE_CHECK_CORNERS = 1_000_000          # distinct corners the edge check holds; past it the check is skipped
 
 UNIT_MM = {"micron": 0.001, "millimeter": 1.0, "centimeter": 10.0, "inch": 25.4, "foot": 304.8, "meter": 1000.0}
@@ -97,9 +98,12 @@ class Mesh:
         return n
 
     def add(self, ax, ay, az, bx, by, bz, cx, cy, cz):
-        if not (isfinite(ax) and isfinite(ay) and isfinite(az) and isfinite(bx) and isfinite(by) and isfinite(bz) and
-                isfinite(cx) and isfinite(cy) and isfinite(cz)):
-            raise MeshError("the file holds a coordinate that is not a finite number")
+        big = MAX_COORDINATE_MM
+        if not (-big <= ax <= big and -big <= ay <= big and -big <= az <= big and -big <= bx <= big and
+                -big <= by <= big and -big <= bz <= big and -big <= cx <= big and -big <= cy <= big and -big <= cz <= big):
+            if not all(isfinite(v) for v in (ax, ay, az, bx, by, bz, cx, cy, cz)):
+                raise MeshError("the file holds a coordinate that is not a finite number")
+            raise MeshError("the file holds a coordinate larger than %g mm (%g km), not a print" % (big, big / 1e6))
         self.count += 1
         lo, hi = self.lo, self.hi
         lo[0], lo[1], lo[2] = min(lo[0], ax, bx, cx), min(lo[1], ay, by, cy), min(lo[2], az, bz, cz)
@@ -107,7 +111,7 @@ class Mesh:
         ux, uy, uz = bx - ax, by - ay, bz - az
         vx, vy, vz = cx - ax, cy - ay, cz - az
         px, py, pz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
-        if px ** 2 + py ** 2 + pz ** 2 < 1e-18:
+        if px * px + py * py + pz * pz < 1e-18:
             self.degenerate += 1
         self.volume6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
         if self.corners is None:
@@ -258,6 +262,13 @@ def _parse_model(stream):
             raise MeshError("a 3MF vertex has a coordinate that is not a finite number")
         return v
 
+    def count(kind):
+        # objects, components and build items each stay within the placement limit while the part is read, so
+        # resources nothing places cannot pile up before the placement limits apply
+        totals[kind] = totals.get(kind, 0) + 1
+        if totals[kind] > MAX_INSTANCES:
+            raise MeshError("the 3MF model has more than %d %s" % (MAX_INSTANCES, kind))
+
     def start(name, attrs):
         state["elements"] += 1
         if state["elements"] > MAX_ELEMENTS:
@@ -269,7 +280,8 @@ def _parse_model(stream):
             return
         local = name[len(core) + 1:]
         if local == "object":
-            state["obj"] = {"id": attrs.get("id"), "name": attrs.get("name"), "components": []}
+            count("objects")
+            state["obj"] = {"id": attrs.get("id"), "components": []}
             state["vs"], state["ts"] = array.array("d"), array.array("i")
         elif local == "vertex" and state["obj"] is not None:
             totals["vertices"] += 1
@@ -288,10 +300,12 @@ def _parse_model(stream):
                 raise MeshError("a 3MF triangle points at a vertex the object does not hold")
             state["ts"].extend(corners)
         elif local == "component" and state["obj"] is not None:
+            count("components")
             state["obj"]["components"].append((attrs.get("objectid"), _matrix(attrs.get("transform"))))
         elif local == "build":
             state["build"] = True
         elif local == "item" and state["build"]:
+            count("build items")
             items.append((attrs.get("objectid"), _matrix(attrs.get("transform"))))
 
     def end(name):

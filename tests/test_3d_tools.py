@@ -208,7 +208,10 @@ def test_triangle_and_vertex_caps(tmp_path, monkeypatch, capsys):
 
 
 def test_instance_cap(tmp_path, monkeypatch, capsys):
-    three_mf(tmp_path / "m.3mf", [(box_triangles(10, 10, 1), None)] * 4)
+    # two objects, three components, one build item: each record within the cap of 3, the placements (1 + 3) past it
+    raw_3mf(tmp_path / "m.3mf", '<model %s><resources><object id="1">%s</object><object id="2"><components>%s'
+            '</components></object></resources><build><item objectid="2"/></build></model>'
+            % (COMP_NS, ONE_TRI_MESH, '<component objectid="1"/>' * 3))
     monkeypatch.setattr(si, "MAX_INSTANCES", 3)
     assert si.main([str(tmp_path / "m.3mf")]) == 2 and "instances" in capsys.readouterr().err
 

@@ -26,11 +26,13 @@ SVG_NS = "http://www.w3.org/2000/svg"
 XLINK_NS = "http://www.w3.org/1999/xlink"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
 MAX_BYTES = 10 * 1024 * 1024
+MAX_DEPTH = 128  # elements inside one another; a logo nests a few dozen at most
 
 EPILOG = """exit codes:
   0  the clean SVG was written
   1  unexpected error
-  2  the input is not a usable SVG (it does not parse, is not an SVG, or has a DTD or entities)
+  2  the input is not a usable SVG (it does not parse, is not an SVG, has a DTD or entities, or nests elements
+     more than 128 deep)
 
 example:
   python3 svg_sanitize.py public/logos/stripe.com.svg public/logos/stripe.com.clean.svg
@@ -600,7 +602,6 @@ SHAPES = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "t
 _HIDDEN_VISIBILITY = ("hidden", "collapse")
 _NUMBER_UNIT_RE = re.compile(r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-z%]*)\s*$", re.I)
 _NUMBERS_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
-_PATH_TOKEN_RE = re.compile(r"[\s,]*(?:([MmZzLlHhVvCcSsQqTtAa])|([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))")
 _RASTER_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
 
 
@@ -640,37 +641,118 @@ def _paints(value):
     return True
 
 
-def _path_draws(d):
-    """A path draws when, after the moveto it must start with, a segment command has coordinates (or the moveto is
-    followed by more points, which are lines). Parsing stops at the first error, as a browser stops drawing there."""
+_PATH_NUMBER_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_PATH_ARITY = {"m": 2, "l": 2, "h": 1, "v": 1, "c": 6, "s": 4, "q": 4, "t": 2, "a": 7}
+
+
+class _Extent:
+    """Whether a run of points has length (two points apart) and area (three points not on one line), per subpath."""
+
+    def __init__(self):
+        self.length = self.area = False
+        self.first = self.second = None
+
+    def start(self, p):
+        self.first, self.second = p, None
+
+    def add(self, p, frm):
+        if p != frm:
+            self.length = True
+        if self.second is None:
+            if p != self.first:
+                self.second = p
+            return
+        (x0, y0), (x1, y1) = self.first, self.second
+        cross = (x1 - x0) * (p[1] - y0) - (y1 - y0) * (p[0] - x0)
+        scale = max(abs(x1 - x0), abs(y1 - y0), abs(p[0] - x0), abs(p[1] - y0))
+        if abs(cross) > 1e-9 * scale * scale:
+            self.area = True
+
+
+def _path_extent(d):
+    """(has length, has area) of a path's data, read as SVG reads it: a moveto first, each command with its full set of
+    numbers (an arc's two flags may be written as single digits run together, as SVGO writes them), repeated sets
+    continuing the command, and the drawing stopping at the first error."""
     text = str(d or "").strip()
     m = re.fullmatch(r"path\(\s*(['\"])(.*)\1\s*\)", text, re.S)  # the CSS form d: path("...")
     if m:
         text = m.group(2)
-    pos, cmd, nums = 0, None, 0
-    while pos < len(text):
-        m = _PATH_TOKEN_RE.match(text, pos)
-        if not m:
+    ext, n, pos = _Extent(), len(text), 0
+    cx = cy = sx = sy = 0.0
+    cmd = None
+
+    def skip(at):
+        while at < n and text[at] in " \t\r\n\f,":
+            at += 1
+        return at
+
+    def numbers(at, count, flags=()):
+        out = []
+        for i in range(count):
+            at = skip(at)
+            if i in flags:
+                if at < n and text[at] in "01":
+                    out.append(float(text[at]))
+                    at += 1
+                    continue
+                return None, at
+            m = _PATH_NUMBER_RE.match(text, at)
+            if not m:
+                return None, at
+            out.append(float(m.group(0)))
+            at = m.end()
+        return out, at
+
+    while not ext.area:
+        pos = skip(pos)
+        if pos >= n:
             break
-        pos = m.end()
-        if m.group(1):
-            if cmd is None and m.group(1) not in "Mm":
-                return False
-            if cmd and _segment_draws(cmd, nums):
-                return True
-            cmd, nums = m.group(1), 0
-        elif cmd is None:
-            return False
+        ch = text[pos]
+        if ch.isalpha():
+            if ch not in "MmZzLlHhVvCcSsQqTtAa" or (cmd is None and ch not in "Mm"):
+                break
+            cmd, pos = ch, pos + 1
+            if cmd in "Zz":
+                ext.add((sx, sy), (cx, cy))
+                cx, cy = sx, sy
+                continue
+        elif cmd is None or cmd in "Zz":
+            break
+        c, rel = cmd.lower(), cmd.islower()
+        args, pos = numbers(pos, _PATH_ARITY[c], (3, 4) if c == "a" else ())
+        if args is None:
+            break
+        if c == "h":
+            pts = [(cx + args[0] if rel else args[0], cy)]
+        elif c == "v":
+            pts = [(cx, cy + args[0] if rel else args[0])]
+        elif c == "a":
+            pts = [(cx + args[5], cy + args[6]) if rel else (args[5], args[6])]
         else:
-            nums += 1
-    return cmd is not None and _segment_draws(cmd, nums)
+            pts = [(cx + args[i], cy + args[i + 1]) if rel else (args[i], args[i + 1]) for i in range(0, len(args), 2)]
+        if c == "m":
+            cx, cy = sx, sy = pts[0]
+            ext.start(pts[0])
+            cmd = "l" if rel else "L"  # more pairs after a move are lines
+            continue
+        for p in pts:
+            ext.add(p, (cx, cy))
+        if c == "a" and args[0] and args[1] and pts[-1] != (cx, cy):
+            ext.area = True  # an arc of some radius between two points bulges
+        cx, cy = pts[-1]
+    return ext.length, ext.area
 
 
-def _segment_draws(cmd, nums):
-    c = cmd.lower()
-    if c == "m":
-        return nums >= 4
-    return c != "z" and nums >= 1
+def _points_extent(points, closed):
+    nums = [float(v) for v in _NUMBERS_RE.findall(points or "")]
+    pts = list(zip(nums[0::2], nums[1::2]))
+    ext = _Extent()
+    if not pts:
+        return False, False
+    ext.start(pts[0])
+    for prev, p in zip(pts, pts[1:] + (pts[:1] if closed else [])):
+        ext.add(p, prev)
+    return ext.length, ext.area
 
 
 def _raster_bytes(value):
@@ -740,11 +822,17 @@ class _Drawing:
         if name == "text":
             return self._text_drawn(el, state, depth)
         if name in SHAPES:
-            # a line has no inside to fill; a polyline or polygon of two points has none either
-            fills = _paints(state[1]) and name != "line" and not (
-                name in ("polyline", "polygon") and len(_NUMBERS_RE.findall(decl.get("points") or "")) < 6)
-            painted = name == "image" or fills or _paints(state[2]) or self.maybe_paint
-            return state[0] not in _HIDDEN_VISIBILITY and painted and self._geometry(el, name, decl)
+            if state[0] in _HIDDEN_VISIBILITY:
+                return False
+            if name == "image":
+                return self._picture(el, decl)
+            # a fill shows only over some area, a stroke along some length (a line has no inside to fill)
+            fills = (_paints(state[1]) or self.maybe_paint) and name != "line"
+            strokes = _paints(state[2]) or self.maybe_paint
+            if not (fills or strokes):
+                return False
+            length, area = _shape_extent(name, decl)
+            return bool(strokes and length or fills and area)
         if name == "use":
             ref = (el.get("href") or el.get("{%s}href" % XLINK_NS) or "").strip()[1:]
             target = self.styles.ids.get(ref)
@@ -772,28 +860,33 @@ class _Drawing:
                 return True
         return False
 
-    def _geometry(self, el, name, decl):
-        if name == "path":
-            return _path_draws(decl.get("d"))
-        if name == "rect":
-            return _positive(decl.get("width")) and _positive(decl.get("height"))
-        if name == "circle":
-            return _positive(decl.get("r"))
-        if name == "ellipse":
-            rx, ry = decl.get("rx"), decl.get("ry")
-            rx = ry if _keyword(rx) in ("", "auto") else rx
-            ry = rx if _keyword(ry) in ("", "auto") else ry
-            return _positive(rx) and _positive(ry)
-        if name == "line":
-            ends = [_measure(decl.get(k)) or (0.0, "") for k in ("x1", "y1", "x2", "y2")]
-            return ends[:2] != ends[2:]
-        if name in ("polyline", "polygon"):
-            return len(_NUMBERS_RE.findall(decl.get("points") or "")) >= 4
-        if name == "image":
-            href = el.get("href") or el.get("{%s}href" % XLINK_NS)
-            sizes = [_measure(decl.get(k)) for k in ("width", "height")]
-            return _raster_bytes(href) is not None and not any(s is not None and s[0] <= 0 for s in sizes)
-        return False
+    def _picture(self, el, decl):
+        href = el.get("href") or el.get("{%s}href" % XLINK_NS)
+        sizes = [_measure(decl.get(k)) for k in ("width", "height")]
+        return _raster_bytes(href) is not None and not any(s is not None and s[0] <= 0 for s in sizes)
+
+
+def _shape_extent(name, decl):
+    """(has length, has area) of one basic shape or path, from its geometry after the cascade."""
+    if name == "path":
+        return _path_extent(decl.get("d"))
+    if name == "rect":
+        ok = _positive(decl.get("width")) and _positive(decl.get("height"))
+    elif name == "circle":
+        ok = _positive(decl.get("r"))
+    elif name == "ellipse":
+        rx, ry = decl.get("rx"), decl.get("ry")
+        rx = ry if _keyword(rx) in ("", "auto") else rx
+        ry = rx if _keyword(ry) in ("", "auto") else ry
+        ok = _positive(rx) and _positive(ry)
+    elif name == "line":
+        ends = [_measure(decl.get(k)) or (0.0, "") for k in ("x1", "y1", "x2", "y2")]
+        return ends[:2] != ends[2:], False
+    elif name in ("polyline", "polygon"):
+        return _points_extent(decl.get("points"), name == "polygon")
+    else:
+        return False, False
+    return ok, ok
 
 
 def _draws(root):
@@ -841,6 +934,12 @@ def parse_svg(data):
     ns, local = _split(root.tag)
     if ns not in ("", SVG_NS) or local.lower() != "svg":
         raise SvgError("the root element is not <svg>")
+    stack = [(root, 1)]  # looked at without recursion, so a hostile depth is refused, not a crash
+    while stack:
+        el, depth = stack.pop()
+        if depth > MAX_DEPTH:
+            raise SvgError("nests elements more than %d deep" % MAX_DEPTH)
+        stack.extend((child, depth + 1) for child in el)
     return root
 
 

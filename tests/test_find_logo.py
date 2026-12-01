@@ -1018,10 +1018,12 @@ def make_png(width, height, color_type, rows, depth=8, extra=b""):
 def test_png_info_detects_trns_transparency():
     flat = png_bytes(4, 4, alpha=False)
     assert fl.png_info(flat)["alpha"] is False
-    # an RGB PNG with a tRNS chunk before IDAT counts as transparent
+    # an RGB PNG with a tRNS chunk before IDAT can be transparent; it is when its pixels use the key color
     with_trns = flat[:33] + chunk(b"tRNS", b"\x00\x00\x00\x00\x00\x00") + flat[33:]
     assert fl.png_info(with_trns)["alpha"] is True
-    assert fl.png_transparency(fl.png_info(with_trns)) == (True, None)
+    assert fl.png_transparency(fl.png_info(with_trns))[0] is False  # no pixel is black
+    used = flat[:33] + chunk(b"tRNS", b"\x00\x63\x00\x5b\x00\xff") + flat[33:]  # png_bytes paints 99, 91, 255
+    assert fl.png_transparency(fl.png_info(used)) == (True, None)
 
 
 @pytest.mark.parametrize("filter_type", [0, 1, 2, 3, 4])

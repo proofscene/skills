@@ -11,6 +11,8 @@ import sys
 import tracemalloc
 import zipfile
 
+import pytest
+
 from conftest import SCRIPTS, SKILLS, load
 
 si = load("stl_info")
@@ -226,3 +228,60 @@ def test_a_3mf_with_bytes_after_its_zip_end_reads_as_before(run, tmp_path):
     path.write_bytes(path.read_bytes() + b"\0" * 16)
     r = run("stl_info", "tail.3mf")
     assert r.code == 0 and r.json["triangles"] == 64, r.err
+
+
+ONE_TRIANGLE = ('<object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/>'
+                '<vertex x="0" y="10" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh>'
+                '</object>')
+
+
+def model(resources, items='<item objectid="1"/>'):
+    return ('<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xmlns="%s"><resources>%s</resources>'
+            '<build>%s</build></model>' % (CORE, resources, items))
+
+
+def test_unused_component_resources_are_capped_while_parsing(run, tmp_path):
+    """Codex round 4: one used mesh and 20,000 component objects nothing places (1.8 MB zipped)."""
+    unused = "".join('<object id="%d" type="model"><components><component objectid="1" transform="1 0 0 0 1 0 0 0 1 %d 0 0"'
+                     '/></components></object>' % (i, i) for i in range(2, 20002))
+    with zipfile.ZipFile(tmp_path / "unused.3mf", "w", zipfile.ZIP_STORED) as z:
+        z.writestr("3D/3dmodel.model", model(ONE_TRIANGLE + unused))
+    r = run("stl_info", "unused.3mf")
+    assert r.code == 2 and "more than 10000 objects" in r.err, r.out + r.err  # the first cap it meets
+
+
+@pytest.mark.parametrize("kind", ["objects", "components", "build items"])
+def test_object_and_build_records_are_capped_while_parsing(run, tmp_path, kind):
+    if kind == "objects":
+        body = model(ONE_TRIANGLE + "".join('<object id="%d" type="model"/>' % i for i in range(2, 10003)))
+    elif kind == "components":  # one object holding 10,001 components, which nothing places
+        body = model(ONE_TRIANGLE + '<object id="2" type="model"><components>%s</components></object>'
+                     % ('<component objectid="1"/>' * 10001))
+    else:
+        body = model(ONE_TRIANGLE, '<item objectid="1"/>' * 10001)
+    with zipfile.ZipFile(tmp_path / "many.3mf", "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("3D/3dmodel.model", body)
+    r = run("stl_info", "many.3mf")
+    assert r.code == 2 and kind in r.err, r.out + r.err
+
+
+def test_records_at_their_caps_parse_in_a_few_megabytes():
+    """Every record kind at its cap at once: 9,999 component objects and 10,000 build items, parsed (before any
+    placement) under tracemalloc."""
+    objs = ONE_TRIANGLE + "".join('<object id="%d" type="model"><components><component objectid="1" transform="1 0 0 0 1 '
+                                  '0 0 0 1 %d 0 0"/></components></object>' % (i, i) for i in range(2, 10001))
+    data = model(objs, "".join('<item objectid="%d"/>' % (2 + i % 9999) for i in range(10000))).encode()
+    tracemalloc.start()
+    unit, objects, items = si._parse_model(iter([data[i:i + (1 << 20)] for i in range(0, len(data), 1 << 20)]))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert len(objects) == 10000 and len(items) == 10000
+    assert peak < 25 * 2 ** 20 + 2 * len(data), "%.1f MB" % (peak / 2 ** 20)
+
+
+@pytest.mark.parametrize("value,words", [("1e300", "larger than"), ("2e9", "larger than"), ("-3e12", "larger than")])
+def test_impossible_coordinates_exit_2_with_a_message(run, tmp_path, value, words):
+    (tmp_path / "big.stl").write_text("solid x\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex %s 0 0\n"
+                                      "vertex 0 1 0\nendloop\nendfacet\nendsolid x\n" % value, encoding="ascii")
+    r = run("stl_info", "big.stl")
+    assert r.code == 2 and words in r.err and "Traceback" not in r.err, r.err

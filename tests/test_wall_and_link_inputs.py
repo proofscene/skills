@@ -81,6 +81,11 @@ DAMAGED = [
     ("JPEG with a segment past the end", media.JPEG[:20] + b"\xff\xe1\xff\xff" + b"\x00" * 10),
     ("GIF without a trailer", media.GIF[:-1]),
     ("GIF without an image", b"GIF89a" + struct.pack("<HH", 120, 40) + b"\x00\x00\x00\x3b"),
+    ("GIF with an LZW code it never defined", media.gif_with_codes(1, 1, [4, 7])),
+    ("GIF with an undefined code after a pixel", media.gif_with_codes(1, 1, [4, 0, 7])),
+    ("GIF whose image data ends before its pixels", media.gif_with_codes(4, 4, [4, 0, 5])),
+    ("PNG with row filter 5", b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", IHDR_120x40) +
+     chunk(b"IDAT", zlib.compress((b"\x05" + b"\x00" * 480) * 40)) + chunk(b"IEND", b"")),
     ("GIF image cut in its data", media.GIF[:60]),
     ("WebP canvas without a picture", b"RIFF" + struct.pack("<I", 22) + b"WEBPVP8X" + struct.pack("<I", 10) +
      b"\x10\x00\x00\x00" + (119).to_bytes(3, "little") + (39).to_bytes(3, "little")),
@@ -100,6 +105,9 @@ def test_damaged_images_exit_2_before_their_size_is_used(run, tmp_path, label, d
     r = run("logo_wall", "logo." + ext, "--format", "json")
     assert r.code == 2 and r.out == "", (label, r.out, r.err)
     assert "Traceback" not in r.err and "logo." + ext in r.err and len(r.err.strip()) > len("logo_wall.py: logo.png: ")
+    reason = {"GIF with an LZW code it never defined": "LZW", "GIF with an undefined code after a pixel": "LZW",
+              "GIF whose image data ends before its pixels": "before its pixels", "PNG with row filter 5": "filter 5"}
+    assert reason.get(label, "") in r.err, (label, r.err)
 
 
 # ---------------------------------------------------------------- tool_link.py

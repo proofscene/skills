@@ -122,6 +122,11 @@ BROKEN = [
     # GIF
     ("GIF without its trailer", "logo.gif", media.GIF[:-1]),
     ("GIF without an image", "logo.gif", b"GIF89a" + struct.pack("<HH", 64, 32) + b"\x00\x00\x00\x3b"),
+    ("GIF with an LZW code it never defined", "logo.gif", media.gif_with_codes(1, 1, [4, 7])),
+    ("GIF with an undefined code after a pixel", "logo.gif", media.gif_with_codes(1, 1, [4, 0, 7])),
+    ("GIF whose image data ends before its pixels", "logo.gif", media.gif_with_codes(4, 4, [4, 0, 5])),
+    ("PNG with row filter 5", "logo.png", png_bytes(64, 64)[:33] + chunk(
+        b"IDAT", zlib.compress((b"\x05" + b"\x00" * 256) * 64)) + png_bytes(64, 64)[-12:]),
     ("GIF cut inside an image", "logo.gif", media.GIF_ANIMATED[:300]),
     # PNG
     ("PNG without its end chunk", "logo.png", png_bytes(64, 64)[:-12]),
@@ -211,12 +216,38 @@ def test_glb_with_its_usdz(run, tmp_path):
     assert r.code == 2 and "bad.usdz" in r.err and r.out == ""
 
 
-def test_usdz_written_to_the_format_rules_passes(run, tmp_path):
+USDA_PRIM = (b'#usda 1.0\n(\n    defaultPrim = "Logo"\n)\n\ndef Xform "Logo" (\n    kind = "component"\n)\n{\n'
+             b'    def Mesh "Mark"\n    {\n        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n    }\n}\n')
+
+
+@pytest.mark.parametrize("label,scene", [
+    ("an empty layer", b"#usda 1.0\n"),
+    ("a layer of metadata only", b'#usda 1.0\n(\n    defaultPrim = "Logo"\n)\n'),
+    ("a header, then text that is not USD", b"#usda 1.0\n%%% this is not a scene %%%\n"),
+    ("a prim whose braces never close", b'#usda 1.0\ndef Xform "Logo"\n{\n    def Mesh "Mark" {\n'),
+    ("a string that never ends", b'#usda 1.0\ndef Xform "Logo" {\n    string label = "never ends\n}\n'),
+    ("a bracket closed by the wrong kind", b'#usda 1.0\ndef Xform "Logo" ( kind = "x" ] {\n}\n'),
+], ids=["empty", "metadata-only", "not-usd", "open-braces", "open-string", "mismatched"])
+def test_a_usda_scene_must_declare_a_prim_and_parse(run, tmp_path, label, scene):
+    (tmp_path / "logo.usdz").write_bytes(usdz([("logo.usda", scene)]))
+    r = run("embed_snippet", "logo.usdz")
+    assert r.code == 2 and r.out == "" and "logo.usdz" in r.err, (label, r.out)
+
+
+def test_the_output_says_how_far_the_usd_scene_was_read(run, tmp_path):
+    (tmp_path / "text.usdz").write_bytes(usdz([("logo.usda", USDA_PRIM)]))
+    r = run("embed_snippet", "text.usdz")
+    assert r.code == 0, r.err
+    assert r.json["info"]["usdz_scene"] == "a USDA scene that declares a prim"
+    (tmp_path / "three.usdz").write_bytes(media.USDZ)
+    assert run("embed_snippet", "three.usdz").json["info"]["usdz_scene"] == "a USDA scene that declares a prim"
+    # a binary crate (laid out as OpenUSD's crateFile.cpp writes its header) is checked as a package only, and says so
     crate = b"PXR-USDC" + bytes([0, 8, 0, 0, 0, 0, 0, 0]) + struct.pack("<q", 88) + b"\0" * 64 + b"\0" * 32
-    for name, data in (("text.usdz", usdz([("logo.usda", b"#usda 1.0\n")])),
-                       ("crate.usdz", usdz([("logo.usdc", crate), ("tex.png", png_bytes(4, 4))]))):
-        (tmp_path / name).write_bytes(data)
-        assert run("embed_snippet", name).code == 0, name
+    (tmp_path / "crate.usdz").write_bytes(usdz([("logo.usdc", crate), ("tex.png", png_bytes(4, 4))]))
+    r = run("embed_snippet", "crate.usdz")
+    assert r.code == 0, r.err
+    assert r.json["info"]["usdz_scene"].startswith("a binary USD scene") and "not read" in r.json["info"]["usdz_scene"]
+    assert any("not read" in n for n in r.json["notes"])
 
 
 FFMPEG = shutil.which("ffmpeg")
@@ -252,3 +283,89 @@ def test_a_usdz_scene_with_a_wrong_checksum_is_named_as_damaged(run, tmp_path):
     r = run("embed_snippet", "logo.usdz")
     assert r.code == 2 and r.out == "", r.out
     assert "damaged" in r.err and "checksum" in r.err and "export" in r.err and "not a ZIP" not in r.err, r.err
+
+
+def test_a_gif_whose_codes_build_on_each_other_passes(run, tmp_path):
+    (tmp_path / "ok.gif").write_bytes(media.gif_with_codes(2, 2, [4, 0, 1, 6, 5]))  # the 6 it defines is used at once
+    assert run("embed_snippet", "ok.gif").code == 0
+
+
+# ---------------------------------------------------------------- round 4: a GLB needs a mesh a scene shows
+
+def triangle_doc(**change):
+    """A complete glTF 2.0 document: one scene, one node, one mesh whose POSITION accessor reads three float vertices
+    (36 bytes) from a buffer view in the binary chunk."""
+    doc = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+           "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+           "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                          "min": [0, 0, 0], "max": [1, 1, 0]}],
+           "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}], "buffers": [{"byteLength": 36}]}
+    for path, value in change.items():
+        node = doc
+        keys = path.split("__")
+        for k in keys[:-1]:
+            node = node[int(k)] if k.isdigit() else node[k]
+        last = keys[-1]
+        if value is DROP:
+            del node[int(last) if last.isdigit() else last]
+        else:
+            node[int(last) if last.isdigit() else last] = value
+    return doc
+
+
+DROP = object()
+TRIANGLE = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
+
+GLB_BROKEN = [
+    ("a primitive of {}", glb({"asset": {"version": "2.0"}, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+                               "meshes": [{"primitives": [{}]}]})),
+    ("no scene", glb(triangle_doc(scenes=DROP, scene=DROP), TRIANGLE)),
+    ("a mesh no scene shows", glb(triangle_doc(scenes=[{"nodes": []}]), TRIANGLE)),
+    ("POSITION past the accessors", glb(triangle_doc(meshes__0__primitives__0__attributes__POSITION=7), TRIANGLE)),
+    ("an accessor of no vertices", glb(triangle_doc(accessors__0__count=0), TRIANGLE)),
+    ("an accessor without a buffer view", glb(triangle_doc(accessors__0__bufferView=DROP), TRIANGLE)),
+    ("an accessor that is not VEC3", glb(triangle_doc(accessors__0__type="SCALAR"), TRIANGLE)),
+    ("a buffer view past its buffer", glb(triangle_doc(bufferViews__0__byteOffset=24), TRIANGLE)),
+    ("an accessor longer than its view", glb(triangle_doc(accessors__0__count=4), TRIANGLE)),
+    ("a buffer view of a buffer that is not there", glb(triangle_doc(bufferViews__0__buffer=3), TRIANGLE)),
+    ("a node cycle with no mesh", glb(triangle_doc(nodes=[{"children": [1]}, {"children": [0]}]), TRIANGLE)),
+]
+
+
+@pytest.mark.parametrize("label,data", GLB_BROKEN, ids=[c[0] for c in GLB_BROKEN])
+def test_a_glb_without_a_shown_mesh_exits_2(run, tmp_path, label, data):
+    (tmp_path / "logo.glb").write_bytes(data)
+    r = run("embed_snippet", "logo.glb")
+    assert r.code == 2 and r.out == "" and "logo.glb" in r.err and "Traceback" not in r.err, (label, r.err)
+
+
+def test_a_complete_triangle_glb_passes(run, tmp_path):
+    (tmp_path / "t.glb").write_bytes(glb(triangle_doc(), TRIANGLE))
+    assert run("embed_snippet", "t.glb").code == 0
+    # the mesh behind a child node, and a quantized (KHR_mesh_quantization) position read with a stride
+    doc = triangle_doc(nodes=[{"children": [1]}, {"mesh": 0}], extensionsUsed=["KHR_mesh_quantization"],
+                       accessors__0__componentType=5122, bufferViews__0__byteStride=8, bufferViews__0__byteLength=24,
+                       buffers__0__byteLength=24)
+    (tmp_path / "q.glb").write_bytes(glb(doc, struct.pack("<12h", 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0)))
+    assert run("embed_snippet", "q.glb").code == 0
+
+
+def test_the_email_copy_command_quotes_file_names_for_the_shell(run, tmp_path):
+    name = "spin $HOME `x` 'q'.gif"  # a valid file name that a double-quoted command would expand or break
+    (tmp_path / name).write_bytes(media.gif_bytes(640, 640))
+    r = run("embed_snippet", name, "--use", "email")
+    assert r.code == 0, r.err
+    argv = r.json["info"]["email_copy_args"]
+    assert argv[:3] == ["ffmpeg", "-i", name] and argv[-1] == "spin $HOME `x` 'q'-email.gif"
+    note = next(n for n in r.json["notes"] if "ffmpeg" in n)
+    assert '"' + name not in note and '"spin' not in note
+    posix = "'spin $HOME `x` '\"'\"'q'\"'\"'.gif'"  # shlex.quote
+    powershell = "'spin $HOME `x` ''q''.gif'"
+    assert posix in note or powershell in note, note
+
+
+def test_powershell_quoting_keeps_dollars_and_backticks_literal():
+    from conftest import load
+    es = load("embed_snippet")
+    assert es._ps_quote("spin $HOME `x` 'q'.gif") == "'spin $HOME `x` ''q''.gif'"
+    assert es._ps_quote("-i") == "-i" and es._ps_quote("public/media/logo.gif") == "public/media/logo.gif"

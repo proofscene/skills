@@ -15,14 +15,17 @@ a mesh, a USDZ an uncompressed, 64-byte-aligned ZIP whose first file is a USD sc
 Python 3.9+ standard library only. Reads local files only; ffprobe is optional.
 """
 import argparse
+import base64
 import html
 import json
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
 import sys
+import urllib.parse
 import zipfile
 import zlib
 
@@ -148,13 +151,64 @@ def _read_image(path):
     return data
 
 
+def _block_starts(data, p):
+    """Where each data sub-block starts, from p up to the empty block that ends them (already checked to fit)."""
+    while data[p]:
+        yield p
+        p += 1 + data[p]
+
+
+MAX_GIF_DATA_BYTES = 32 * 1024 * 1024  # LZW data the GIF check decodes; an animated logo is a small fraction
+
+
+def _lzw_pixels(data, min_size, err):
+    """How many pixels GIF LZW data decodes to (up to its end code or the end of the data), keeping only the length of
+    each table entry, never the pixels; err (the reason) at a code the table does not hold yet."""
+    clear, end = 1 << min_size, (1 << min_size) + 1
+    size, lengths, prev, pixels = min_size + 1, [1] * clear + [0, 0], None, 0
+    acc = bits = pos = 0
+    n = len(data)
+    while True:
+        while bits < size and pos < n:
+            acc |= data[pos] << bits
+            bits += 8
+            pos += 1
+        if bits < size:
+            return pixels
+        code = acc & ((1 << size) - 1)
+        acc >>= size
+        bits -= size
+        if code == clear:
+            size, prev = min_size + 1, None
+            del lengths[end + 1:]
+            continue
+        if code == end:
+            return pixels
+        if prev is None:
+            if code > clear:
+                raise err
+            pixels, prev = pixels + 1, code
+            continue
+        if code < len(lengths):
+            pixels += lengths[code]
+        elif code == len(lengths):
+            pixels += lengths[prev] + 1
+        else:
+            raise err
+        if len(lengths) < 4096:
+            lengths.append(lengths[prev] + 1)
+            if len(lengths) == 1 << size and size < 12:
+                size += 1
+        prev = code
+
+
 def gif_size(data):
     """A whole GIF: header, screen descriptor and color table, then extensions and images (each with its LZW data)
     up to the trailer, with at least one image. Returns (width, height)."""
     if len(data) < 13:
         raise ValueError("the GIF is cut short")
     w, h, flags = struct.unpack("<HHB", data[6:11])
-    pos, images = 13 + (3 << ((flags & 7) + 1) if flags & 0x80 else 0), 0
+    pos, images, decoded = 13 + (3 << ((flags & 7) + 1) if flags & 0x80 else 0), 0, 0
 
     def blocks(p):
         while True:
@@ -185,6 +239,13 @@ def gif_size(data):
             pos = blocks(start)
             if pos - start < 2:
                 raise ValueError("the GIF has an image without data")
+            payload = b"".join(data[at + 1:at + 1 + data[at]] for at in _block_starts(data, start))
+            decoded += len(payload)
+            if decoded > MAX_GIF_DATA_BYTES:
+                raise ValueError("the GIF is too large to check (over %d MB of image data)" % (MAX_GIF_DATA_BYTES >> 20))
+            damaged = ValueError("the GIF's image data is damaged (an LZW code its table does not hold)")
+            if _lzw_pixels(payload, data[start - 1], damaged) < iw * ih:
+                raise ValueError("the GIF's image data ends before its pixels do")
             images += 1
         else:
             raise ValueError("the GIF is damaged (an unknown block)")
@@ -234,18 +295,25 @@ def png_size(data):
         raise ValueError("the PNG header is not valid")
     if not idat:
         raise ValueError("the PNG has no image data")
-    bits, total = _PNG_CHANNELS[color] * depth, 0
+    bits, total, starts = _PNG_CHANNELS[color] * depth, 0, []
     for x0, y0, dx, dy in (_ADAM7 if interlace else ((0, 0, 1, 1),)):
         pw, ph = (width - x0 + dx - 1) // dx, (height - y0 + dy - 1) // dy
         if pw and ph:
+            starts.append((total, (pw * bits + 7) // 8, ph))
             total += ph * ((pw * bits + 7) // 8 + 1)
     if total > MAX_PNG_ROW_BYTES:
         raise ValueError("the PNG is too large to check")
+    rows = (start + r * (stride + 1) for start, stride, ph in starts for r in range(ph))
+    next_row = next(rows, None)
     d, got, pending = zlib.decompressobj(), 0, b"".join(idat)
     try:
         while True:
             piece = d.decompress(pending, 1 << 20)
             pending = d.unconsumed_tail
+            while next_row is not None and next_row < got + len(piece):
+                if piece[next_row - got] > 4:
+                    raise ValueError("the PNG image data is damaged (row filter %d)" % piece[next_row - got])
+                next_row = next(rows, None)
             got += len(piece)
             if got > total or (not piece and (not pending or d.eof)):
                 break
@@ -566,6 +634,90 @@ def glb_ok(path):
         need = first.get("byteLength")
         if not isinstance(need, int) or need < 0 or binary is None or binary < need:
             raise ValueError("the GLB's binary chunk is missing or shorter than its buffer")
+    if not _shows_a_mesh(doc, binary or 0, os.path.dirname(os.path.abspath(path))):
+        raise ValueError("the GLB shows no mesh: no scene reaches a primitive whose POSITION accessor reads vertices "
+                         "from a buffer that holds them")
+
+
+_COMPONENT_BYTES = {5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4}
+MAX_GLB_NODES = 100000
+
+
+def _shows_a_mesh(doc, binary, base):
+    """True when the default scene (scene, else the first) reaches, through its nodes and their children, a mesh with
+    a primitive whose POSITION accessor holds VEC3 vertices that lie inside their buffer view, inside a buffer that
+    has those bytes: the binary chunk, a data: address, a file beside the GLB, or the buffer an EXT_meshopt_compression
+    view names (its fallback buffer has none)."""
+    def items(key):
+        v = doc.get(key)
+        return v if isinstance(v, list) else []
+
+    def entry(key, i):
+        v = items(key)
+        return v[i] if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(v) and \
+            isinstance(v[i], dict) else None
+
+    def whole(v):
+        return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+    def buffer_bytes(i):
+        b = entry("buffers", i)
+        if b is None or not whole(b.get("byteLength")):
+            return -1
+        uri = b.get("uri")
+        if uri is None:
+            meshopt = (b.get("extensions") or {}).get("EXT_meshopt_compression") if isinstance(
+                b.get("extensions"), dict) else None
+            return -1 if meshopt else (binary if i == 0 else -1)
+        if not isinstance(uri, str):
+            return -1
+        if uri.startswith("data:"):
+            try:
+                return len(base64.b64decode(uri.split(",", 1)[1])) if ";base64," in uri[:200] else -1
+            except (ValueError, IndexError):
+                return -1
+        local = os.path.join(base, urllib.parse.unquote(uri))
+        return os.path.getsize(local) if "://" not in uri and os.path.isfile(local) else -1
+
+    def position_ok(prim):
+        attrs = prim.get("attributes") if isinstance(prim, dict) else None
+        acc = entry("accessors", attrs.get("POSITION")) if isinstance(attrs, dict) else None
+        if acc is None or acc.get("type") != "VEC3" or acc.get("componentType") not in _COMPONENT_BYTES:
+            return False
+        count, offset = acc.get("count"), acc.get("byteOffset", 0)
+        view = entry("bufferViews", acc.get("bufferView"))
+        if not whole(count) or not count or not whole(offset) or view is None:
+            return False
+        element = 3 * _COMPONENT_BYTES[acc["componentType"]]
+        stride = view.get("byteStride", element)
+        length, voff = view.get("byteLength"), view.get("byteOffset", 0)
+        if not (whole(stride) and whole(length) and whole(voff)) or stride < element:
+            return False
+        if offset + (count - 1) * stride + element > length:
+            return False
+        meshopt = (view.get("extensions") or {}).get("EXT_meshopt_compression") if isinstance(
+            view.get("extensions"), dict) else None
+        if isinstance(meshopt, dict):  # the bytes come compressed from another buffer
+            src, soff, slen = meshopt.get("buffer"), meshopt.get("byteOffset", 0), meshopt.get("byteLength")
+            return whole(soff) and whole(slen) and slen > 0 and 0 <= soff + slen <= buffer_bytes(src)
+        return voff + length <= buffer_bytes(view.get("buffer"))
+
+    scene = entry("scenes", doc.get("scene", 0))
+    todo = list(scene.get("nodes") or []) if scene is not None and isinstance(scene.get("nodes"), list) else []
+    seen = set()
+    while todo and len(seen) < MAX_GLB_NODES:
+        i = todo.pop()
+        node = entry("nodes", i)
+        if node is None or i in seen:
+            continue
+        seen.add(i)
+        mesh = entry("meshes", node.get("mesh"))
+        if mesh is not None and isinstance(mesh.get("primitives"), list) and any(
+                position_ok(prim) for prim in mesh["primitives"][:1000]):
+            return True
+        if isinstance(node.get("children"), list):
+            todo.extend(node["children"])
+    return False
 
 
 USD_EXTS = (".usd", ".usda", ".usdc")
@@ -608,13 +760,75 @@ def usdz_ok(path):
     except (zipfile.BadZipFile, OSError, EOFError):
         raise ValueError("%s is not a USDZ package (not a ZIP file)" % path)
     if scene.startswith(b"#usda "):
-        return
+        try:
+            text = scene.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("%s: its USD scene %s is not UTF-8 text" % (path, first.filename))
+        problem = _usda_problem(text)
+        if problem:
+            raise ValueError("%s: its USD scene %s %s" % (path, first.filename, problem))
+        return "usda"
     if scene.startswith(b"PXR-USDC") and len(scene) >= 88:
         toc = struct.unpack("<q", scene[16:24])[0]
         if 88 <= toc < len(scene):
-            return
+            return "usdc"
     raise ValueError("%s: its first file %s is not a USD scene (no #usda text layer or PXR-USDC crate)"
                      % (path, first.filename))
+
+
+_USDA_TOKEN_RE = re.compile(
+    r'\s+|#[^\n]*|"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\''
+    r'|@@@[\s\S]*?@@@|@[^@\n]*@|<[^<>\n]*>|[A-Za-z_][\w:.]*|[()\[\]{}]|[^\s"\'@<#()\[\]{}A-Za-z_]+')
+_USDA_PAIRS = {")": "(", "]": "[", "}": "{"}
+
+
+def _usda_problem(text):
+    """None when a USDA layer reads as one: a #usda version line, then tokens USD knows (strings, asset and prim paths,
+    words, numbers, punctuation) with every (), [] and {} closed by its own kind, and at least one prim declared:
+    def, over or class, an optional type, a quoted name, optional metadata in (), then a { body }. Else the reason."""
+    if not re.match(r"#usda \d+\.\d+[ \t]*\r?\n", text):
+        return "has no #usda version line"
+    stack, state, meta_depth, prims, pos = [], 0, 0, 0, 0
+    while pos < len(text):
+        m = _USDA_TOKEN_RE.match(text, pos)
+        if not m:
+            return "is not USD text (an unfinished string, asset path or prim path near character %d)" % pos
+        tok, pos = m.group(0), m.end()
+        if tok[0].isspace() or tok[0] == "#":
+            continue
+        if tok in "([{":
+            stack.append(tok)
+            if state == 3 and tok == "(":
+                state, meta_depth = 4, len(stack)
+            elif state in (3, 5) and tok == "{":
+                prims, state = prims + 1, 0
+            elif state != 4:
+                state = 0
+            continue
+        if tok in ")]}":
+            if not stack or stack.pop() != _USDA_PAIRS[tok]:
+                return "is not USD text (a %s closes nothing it opened)" % tok
+            if state == 4 and len(stack) == meta_depth - 1:
+                state = 5
+            elif state != 4:
+                state = 0
+            continue
+        if state == 4:
+            continue
+        quoted = tok[0] in "\"'"
+        if tok in ("def", "over", "class"):
+            state = 1
+        elif state == 1 and not quoted and (tok[0].isalpha() or tok[0] == "_"):
+            state = 2
+        elif state in (1, 2) and quoted:
+            state = 3
+        else:
+            state = 0
+    if stack:
+        return "is not USD text (a %s is never closed)" % stack[-1]
+    if not prims:
+        return "declares no prim (nothing to show)"
+    return None
 
 
 def video_snippet(path, args):
@@ -646,6 +860,25 @@ def video_snippet(path, args):
     return snippet, {"width": w, "height": h, "duration_s": info.get("duration")}, notes
 
 
+_PS_WORD_RE = re.compile(r"^-{0,2}[A-Za-z_][A-Za-z0-9_./:\\=-]*$")
+
+
+def _ps_quote(arg):
+    """One argument for PowerShell: as it is when plain, else in single quotes, where nothing is expanded ($ and `
+    stay as they are) and a single quote (PowerShell also counts the curly ones) is written twice."""
+    if _PS_WORD_RE.match(arg):
+        return arg
+    return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", arg) + "'"
+
+
+def shell_line(argv):
+    """The command as one line for the shell this script ran in: PowerShell on Windows (& runs the program), sh, bash
+    or zsh elsewhere and in Git Bash; every argument quoted so file names are taken as they are."""
+    if os.name == "nt" and not os.environ.get("MSYSTEM"):
+        return "& " + " ".join(_ps_quote(a) for a in argv)
+    return " ".join(shlex.quote(a) for a in argv)
+
+
 def image_snippet(path, args):
     size = gif_png_size(path)
     if not size:
@@ -653,21 +886,24 @@ def image_snippet(path, args):
     w, h = size
     nbytes = os.path.getsize(path)
     show_w, show_h = w, h
-    notes = []
+    notes, extra = [], {}
     if args.use == "email":
         if w > EMAIL_MAX_WIDTH:
             show_w = EMAIL_MAX_WIDTH
             show_h = int(round(h * EMAIL_MAX_WIDTH / w))
         if nbytes > EMAIL_BUDGET_BYTES:
-            stem = os.path.splitext(path)[0]
+            copy = ["ffmpeg", "-i", path, "-vf", "fps=15,scale=%d:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]"
+                    "paletteuse" % show_w, os.path.splitext(path)[0] + "-email.gif"]
+            extra["email_copy_args"] = copy
             notes.append("%d KB: email signature images are best kept small (under 50 KB where you can). A smaller copy "
-                         "at the shown width: ffmpeg -i \"%s\" -vf \"fps=15,scale=%d:-1:flags=lanczos,split[a][b];[a]palettegen"
-                         "[p];[b][p]paletteuse\" \"%s-email.gif\"" % (nbytes // 1024, path, show_w, stem))
+                         "at the shown width: %s" % (nbytes // 1024, shell_line(copy)))
         notes.append("Upload the file to a public address (email cannot embed a local file) and use that address as src.")
     alt = html.escape(args.alt or "Logo", quote=True)
     snippet = '<img src="%s" alt="%s" width="%d" height="%d" loading="lazy" decoding="async">' % (
         html.escape(web_src(path, args.src_prefix), quote=True), alt, show_w, show_h)
-    return snippet, {"width": w, "height": h, "shown_width": show_w, "shown_height": show_h, "bytes": nbytes}, notes
+    info = {"width": w, "height": h, "shown_width": show_w, "shown_height": show_h, "bytes": nbytes}
+    info.update(extra)
+    return snippet, info, notes
 
 
 def model_snippet(path, args):
@@ -679,7 +915,7 @@ def model_snippet(path, args):
     if usdz:
         if not os.path.isfile(usdz):
             raise ValueError("%s: the --usdz file does not exist" % usdz)
-        usdz_ok(usdz)
+        scene = usdz_ok(usdz)
     alt = html.escape(args.alt or "Logo in 3D", quote=True)
     attrs = []
     if glb:
@@ -695,7 +931,14 @@ def model_snippet(path, args):
                      "iPhone and iPad.")
     if glb and not usdz:
         notes.append("Add --usdz with the USDZ export so iPhone and iPad open it in AR Quick Look.")
-    return snippet, {"glb": bool(glb), "usdz": bool(usdz)}, notes
+    info = {"glb": bool(glb), "usdz": bool(usdz)}
+    if usdz:
+        info["usdz_scene"] = ("a USDA scene that declares a prim" if scene == "usda" else
+                              "a binary USD scene (its header and table of contents checked; its contents are not read)")
+        if scene != "usda":
+            notes.append("The USDZ package is checked (stored, aligned, a USD scene first); its binary scene is not read "
+                         "here, so open the file on an iPhone or iPad once to see it in AR Quick Look.")
+    return snippet, info, notes
 
 
 def main(argv=None):

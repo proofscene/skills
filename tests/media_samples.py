@@ -297,3 +297,19 @@ USDZ = _b(
     "bm9uZSIKCX0KCn0KUEsBAhQAFAAAAAAAE5B+Xbn2nbQABQAAAAUAAAoAGAAAAAAAAAAAAAAAAAAAAG1vZGVsLnVzZGE5MBQAAAAAAAAAAAAAAAAA"
     "AAAAAAAAAABQSwECFAAUAAAAAAATkH5ddp9kw0wKAABMCgAAGgAIAAAAAAAAAAAAAABABQAAZ2VvbWV0cmllcy9HZW9tZXRyeV8yLnVzZGE5MAQA"
     "AAAAAFBLBQYAAAAAAgACAKAAAADMDwAAAAA=")
+
+
+def gif_with_codes(width, height, codes, min_code_size=2):
+    """A GIF whose single image carries exactly these LZW codes (packed least-significant bit first, code size
+    min_code_size + 1, which holds while no more than a few codes are written): for damaged-data cases."""
+    size, bits, out = min_code_size + 1, 0, bytearray()
+    acc = 0
+    for code in codes:
+        acc |= code << bits
+        bits += size
+    nbytes = (bits + 7) // 8
+    out += acc.to_bytes(nbytes, "little")
+    head = b"GIF89a" + struct.pack("<HHBBB", width, height, 0x80, 0, 0) + b"\x00\x00\x00\xff\xff\xff"
+    image = b"\x2c" + struct.pack("<HHHHB", 0, 0, width, height, 0) + bytes([min_code_size])
+    blocks = b"".join(bytes([len(out[i:i + 255])]) + bytes(out[i:i + 255]) for i in range(0, len(out), 255))
+    return head + image + blocks + b"\x00\x3b"

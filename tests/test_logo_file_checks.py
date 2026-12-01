@@ -386,3 +386,188 @@ def test_the_logo_wall_sizes_an_illustrator_svg_and_refuses_entities(tmp_path):
                                     encoding="utf-8")
     with pytest.raises(lw.SizeError, match="DTD"):
         lw.image_size(str(tmp_path / "c.svg"))
+
+
+# ---------------------------------------------------------------- round 4: path arity and real extent, deep nesting
+
+PATHS_THAT_DRAW_NOTHING = [
+    ("a lineto short of a number", '<path d="M0 0 L 10"/>'),
+    ("a line of no length", '<path d="M0 0 L0 0"/>'),
+    ("a curve whose points all coincide", '<path d="M5 5 C5 5 5 5 5 5"/>'),
+    ("relative steps that come back", '<path d="M5 5 l0 0 h0 v0"/>'),
+    ("an arc short of its flags", '<path d="M0 0 A5 5 0 1"/>'),
+    ("a filled straight line", '<path d="M0 0 L10 0 L20 0"/>'),
+    ("two filled lines in two subpaths", '<path d="M0 0 L10 0 M0 5 L10 5"/>'),
+    ("a filled polyline on one line", '<polyline points="0,0 5,5 9,9"/>'),
+    ("a stroked line of no length", '<line x1="1" y1="1" x2="1" y2="1" stroke="black"/>'),
+    ("a stroked path of no length", '<path d="M3 3 L3 3 l0 0" stroke="black" fill="none"/>'),
+    ("a stroked curve whose points coincide", '<path d="M3 3 Q3 3 3 3" stroke="black" fill="none"/>'),
+    ("a triangle whose last command is short", '<path d="M5 5 L10 5 L 7"/>'),
+]
+PATHS_THAT_DRAW = [
+    ("a triangle", '<path d="M0 0 L10 0 L5 8z"/>'),
+    ("a stroked straight line", '<path d="M0 0 L10 0" stroke="black" fill="none"/>'),
+    ("an arc with compact flags (SVGO)", '<path d="M2 5a3 3 0 013-3 3 3 0 013 3"/>'),
+    ("a quadratic bulge", '<path d="M0 0 Q5 9 10 0"/>'),
+    ("an arc whose flags run into its end point", '<path d="M0 0a5 5 0 1110 0"/>'),
+    ("numbers run together", '<path d="M0-1.5.5.5h9v9z"/>'),
+    ("implicit lines after a move", '<path d="M0 0 10 0 10 10"/>'),
+    ("a filled polygon", '<polygon points="0,0 9,0 4,7"/>'),
+]
+
+
+@pytest.mark.parametrize("label,body", PATHS_THAT_DRAW_NOTHING, ids=[c[0] for c in PATHS_THAT_DRAW_NOTHING])
+def test_paths_without_extent_draw_nothing(label, body):
+    clean, checks = fl.check_file((HEAD % "" + body + "</svg>").encode(), "svg")
+    assert clean is None and "draws nothing" in checks["reason"], (label, checks)
+
+
+@pytest.mark.parametrize("label,body", PATHS_THAT_DRAW, ids=[c[0] for c in PATHS_THAT_DRAW])
+def test_paths_with_extent_draw(label, body):
+    clean, checks = fl.check_file((HEAD % "" + body + "</svg>").encode(), "svg")
+    assert clean is not None and checks["ok"], (label, checks)
+
+
+def deep_svg(levels):
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">' + "<g>" * levels + '<path d="M0 0h9v9H0z"/>'
+            + "</g>" * levels + "</svg>")
+
+
+def test_deeply_nested_groups_are_refused_with_a_reason(run, tmp_path):
+    clean, checks = fl.check_file(deep_svg(1200).encode(), "svg")
+    assert clean is None and "deep" in checks["reason"], checks
+    (tmp_path / "deep.svg").write_text(deep_svg(1200), encoding="utf-8")
+    r = run("svg_recolor", "--color", "white", "deep.svg", "out.svg")
+    assert r.code == 2 and "deep" in r.err and "Traceback" not in r.err, r.err
+    script = os.path.join(os.path.dirname(fl.__file__), "svg_sanitize.py")
+    proc = subprocess.run([sys.executable, script, str(tmp_path / "deep.svg"), "-"], capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 2 and "deep" in proc.stderr and "Traceback" not in proc.stderr, proc.stderr
+    clean, checks = fl.check_file(deep_svg(60).encode(), "svg")  # deep for a logo, but drawn and kept
+    assert clean is not None and checks["ok"], checks
+
+
+# ---------------------------------------------------------------- round 4: transparency read from every pixel
+
+def png_filter(rows, bpp, types):
+    """PNG-encode raw rows (bytes each) with the given filter type per row: a reference encoder kept apart from the
+    decoder under test."""
+    out, prev = [], bytes(len(rows[0]))
+    for row, f in zip(rows, types):
+        enc = bytearray([f])
+        for i, x in enumerate(row):
+            a = row[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if f == 0:
+                pred = 0
+            elif f == 1:
+                pred = a
+            elif f == 2:
+                pred = b
+            elif f == 3:
+                pred = (a + b) >> 1
+            else:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+            enc.append((x - pred) & 255)
+        out.append(bytes(enc))
+        prev = row
+    return b"".join(out)
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["rows-kept", "inflated-again"])
+def test_a_large_opaque_rgba_png_is_read_not_trusted(kept, monkeypatch):
+    if not kept:  # a picture too large to keep its rows: read by inflating its data again, a piece at a time
+        monkeypatch.setattr(fl, "KEEP_PNG_ROW_BYTES", 4096)
+    w, h = 2100, 2000  # 4.2 megapixels: trusted unread before
+    rows = b"\x00" + b"\x10\x20\x30\xff" * w + (b"\x02" + bytes(4 * w)) * (h - 1)
+    data = png(ihdr(w, h), chunk(b"IDAT", zlib.compress(rows, 1)))
+    clean, checks = fl.check_file(data, "png")
+    assert clean is None and "opaque" in checks["reason"], checks
+    last = bytearray(b"\x10\x20\x30\xff" * w)
+    last[-1] = 0  # one see-through pixel, in the last row
+    rows = rows[:-(4 * w + 1)] + b"\x00" + bytes(last)
+    clean, checks = fl.check_file(png(ihdr(w, h), chunk(b"IDAT", zlib.compress(rows, 1))), "png")
+    assert clean is not None and checks["png_alpha"], checks
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_alpha_is_read_exactly_through_every_row_filter(seed):
+    import random
+    rnd = random.Random(seed)
+    depth = 16 if seed % 3 == 0 else 8
+    color = 6 if seed % 2 else 4
+    channels = {4: 2, 6: 4}[color]
+    bpp = channels * depth // 8
+    w, h = rnd.randint(64, 90), rnd.randint(1, 9)
+    pixels = [[[rnd.randrange(256) for _ in range(bpp - depth // 8)] + [255] * (depth // 8) for _ in range(w)]
+              for _ in range(h)]
+    see_through = seed % 4 != 1
+    if see_through:
+        y, x = rnd.randrange(h), rnd.randrange(w)
+        pixels[y][x][-1] = rnd.randrange(255)  # one alpha byte below 255
+    rows = [bytes(v for px in row for v in px) for row in pixels]
+    data = png(ihdr(w, h, depth=depth, color=color),
+               chunk(b"IDAT", zlib.compress(png_filter(rows, bpp, [rnd.randrange(5) for _ in rows]))))
+    transparent, reason = fl.png_transparency(fl.png_info(data))
+    assert transparent is see_through, (seed, reason)
+
+
+def palette_png(width, height, depth, indices, palette, trns):
+    per = 8 // depth
+    rows = []
+    for r in range(height):
+        row = indices[r * width:(r + 1) * width]
+        out = bytearray()
+        for i in range(0, width, per):
+            byte = 0
+            for k, idx in enumerate(row[i:i + per]):
+                byte |= idx << (8 - depth * (k + 1))
+            out.append(byte)
+        rows.append(b"\x00" + bytes(out))
+    return png(ihdr(width, height, depth=depth, color=3), chunk(b"PLTE", palette),
+               *( [chunk(b"tRNS", trns)] if trns is not None else []), chunk(b"IDAT", zlib.compress(b"".join(rows))))
+
+
+@pytest.mark.parametrize("label,data,words", [
+    ("index 255 with a one-color palette", palette_png(64, 2, 8, [0] * 127 + [255], b"\x10\x20\x30", b"\x00"),
+     "palette"),
+    ("a see-through color no pixel uses", palette_png(64, 2, 8, [0] * 128, b"\x10\x20\x30\xff\xff\xff", b"\xff\x00"),
+     "no pixel"),
+    ("2-bit, padding bits are not pixels", palette_png(65, 1, 2, [1] * 65, b"\x00\x00\x00\x10\x20\x30", b"\x00\xff"),
+     "no pixel"),
+    ("4-bit index past the palette", palette_png(64, 1, 4, [0] * 63 + [5], b"\x00\x00\x00" * 3, b"\x00"), "palette"),
+], ids=["index-255", "unused-see-through", "padding-bits", "4-bit-past-palette"])
+def test_palette_pngs_are_read_pixel_by_pixel(label, data, words):
+    clean, checks = fl.check_file(data, "png")
+    assert clean is None and words in checks["reason"], (label, checks)
+
+
+@pytest.mark.parametrize("depth", [1, 2, 4, 8])
+def test_a_palette_png_that_uses_its_see_through_color_passes(depth):
+    data = palette_png(70, 3, depth, ([0] * 30 + [1] * 40) * 3, b"\x00\x00\x00\x10\x20\x30", b"\x00")
+    clean, checks = fl.check_file(data, "png")
+    assert clean is not None and checks["png_alpha"], (depth, checks)
+    if depth < 8:  # the one see-through pixel sits in the last, partly filled byte of the row
+        data = palette_png(65, 1, depth, [1] * 64 + [0], b"\x00\x00\x00\x10\x20\x30", b"\x00")
+        clean, checks = fl.check_file(data, "png")
+        assert clean is not None and checks["png_alpha"], (depth, checks)
+
+
+def test_a_color_key_counts_only_when_a_pixel_has_that_color():
+    w = 64
+    gray = png(ihdr(w, 2, color=0), chunk(b"tRNS", b"\x00\x07"), chunk(b"IDAT", zlib.compress((b"\x00" + b"\x05" * w) * 2)))
+    assert fl.check_file(gray, "png")[0] is None
+    gray_used = png(ihdr(w, 2, color=0), chunk(b"tRNS", b"\x00\x05"),
+                    chunk(b"IDAT", zlib.compress((b"\x00" + b"\x05" * w) * 2)))
+    assert fl.check_file(gray_used, "png")[0] is not None
+    # RGB key 01 02 03: present only across two pixels (09 01 02 | 03 09 09), never as one pixel
+    row = b"\x00" + (b"\x09\x01\x02" + b"\x03\x09\x09") * (w // 2)
+    assert bytes([1, 2, 3]) in row
+    rgb = png(ihdr(w, 1, color=2), chunk(b"tRNS", b"\x00\x01\x00\x02\x00\x03"), chunk(b"IDAT", zlib.compress(row)))
+    assert fl.check_file(rgb, "png")[0] is None
+    row = b"\x00" + b"\x01\x02\x03" * w
+    rgb = png(ihdr(w, 1, color=2), chunk(b"tRNS", b"\x00\x01\x00\x02\x00\x03"), chunk(b"IDAT", zlib.compress(row)))
+    assert fl.check_file(rgb, "png")[0] is not None
