@@ -224,6 +224,11 @@ aria-label="Logo Acme Rockets, link to the homepage" data-variant="dark">""" + _
              b"""</svg></a></footer></body></html>""")
 # the same logo file twice under two names (only an id and a class differ), then the mark
 # the header logo, its sticky-header, mobile-menu and footer copies (other ids and classes), then two marks
+# round 7: the logo and its dark and white versions named for screens of twice the density (logo-white-2x.png)
+RETINA = b"""<!doctype html><html><head><title>Acme Rockets</title></head><body>
+<header><a href="/" aria-label="Acme Rockets"><img class="logo" src="/files/logo-2x.png" alt="Acme Rockets"></a></header>
+<div class="drawer"><img class="logo" src="/files/logo-dark-2x.png"></div>
+<footer><img class="logo" src="/files/logo-white-2x.png"></footer></body></html>"""
 MANY_COPIES = (b"""<!doctype html><html><head><title>Acme Rockets</title>
 <link rel="icon" type="image/svg+xml" href="/files/icon.svg"><link rel="mask-icon" href="/files/acme-mark.svg">
 </head><body><header><a href="/">""" + b"".join(b'<img class="logo" src="/files/acme-logo%s.svg" alt="Acme Rockets">' % v
@@ -368,7 +373,7 @@ PAGES = {"/acme": ACME, "/hostile": HOSTILE, "/sprite": SPRITE, "/sprite-offset"
          "/icon-sizes": ICON_SIZES, "/badges": BADGES, "/tagline-word": TAGLINE_WORD, "/site-name": SITE_NAME,
          "/white-unnamed": WHITE_UNNAMED, "/en-us/acme-rockets": PARENT_PAGE,
          "/en-us/acme-rockets-named": PARENT_PAGE_NAMED, "/sub-brand": SUB_BRAND, "/copies": COPIES,
-         "/many-copies": MANY_COPIES}
+         "/many-copies": MANY_COPIES, "/retina": RETINA}
 FILES = {
     **{"/files/%s.svg" % name: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
                                                  b'<path d="M0 0h120v%dH0z" fill="#%s"/></svg>' % (h, color))
@@ -386,6 +391,9 @@ FILES = {
     "/files/acme-logo-nav-white.png": ("image/png", wordmark_png(240, 60, b"\xff\xff\xff")),
     "/files/acme-logo-nav-black.png": ("image/png", wordmark_png(240, 60, b"\x1d\x1c\x1d")),
     "/files/sprite.svg": ("image/svg+xml", SPRITE_FILE),
+    "/files/logo-2x.png": ("image/png", wordmark_png(240, 60, bytes([228, 87, 46]))),
+    "/files/logo-dark-2x.png": ("image/png", wordmark_png(240, 60, bytes([29, 28, 29]))),
+    "/files/logo-white-2x.png": ("image/png", wordmark_png(240, 60, bytes([255, 255, 255]))),
     **{"/files/acme-logo-%s.svg" % v: ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" id="%s" class="c%d" '
                                                         b'viewBox="0 0 120 40"><path d="M0 0h120v36H0z" fill="#e4572e" '
                                                         b'data-v="%d"/></svg>' % (v.encode(), i, i))
