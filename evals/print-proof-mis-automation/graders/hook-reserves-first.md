@@ -3,5 +3,6 @@ type: regex
 target:
   source: file
   path: 'scripts/order-proof.sh'
-pattern: 'proofscene_proof\.py\s+reserve|/api/v1/proofs'
+flags: 'm'
+pattern: '^[ \t]*(?!#)\S[^\n]*(?:proofscene_proof\.py["\x27]?\s+reserve\b|/api/v1/proofs\b)'
 ---

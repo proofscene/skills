@@ -142,8 +142,11 @@ python3 scripts/proof_preflight.py proofs/CG1042.pdf
    format it matches, such as a CR80 card or an A4 proof sheet, and its bleed), `faces` (front and back, or the page
    pairs), `fonts` (each one embedded or not), and `sheet`: the `job_number` and the `link_code` to publish under, the
    sizes and formats the sheet names, thickness, products, finishes, and which blocks of a proof sheet it `carries`.
-   `to_add` says what to fix, in plain words; `ready: true` means the sheet is set. Tell the person what it found and
-   what to fix (`references/proof-sheets.md`). Exit 2: missing or not a PDF; 3: too damaged to read; 8: over 32 MB.
+   `to_add` lists, in plain words, every block still missing from what a proof sheet holds: the size, stock,
+   thickness, die line and finishes the 3D reading uses, and the colour build and sign-off block that complete the
+   client's record. `uploadable: true` means Proofscene takes the file as it is (32 MB or less, no password);
+   `ready: true` means that and an empty `to_add`. Tell the person what it found, what to add and why
+   (`references/proof-sheets.md`). Exit 2: missing or not a PDF; 3: too damaged to read; 8: over 32 MB.
 2. **Then the 3D proof:**
    - With the Proofscene MCP server (a tool named `explain_3d_proofs` is available): call it with `product` (for
      example "hotel key cards") and share its three links: where to start, live 3D proofs and how it works.

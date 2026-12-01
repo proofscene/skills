@@ -37,8 +37,11 @@ def tags(case):
 
 
 def passes(g, text):
-    """A regex grader as the runner applies it: JavaScript regex, `i` flag, contains or not_contains."""
-    flags = re.I if "i" in g.get("flags", "") else 0
+    """A regex grader as the runner applies it: JavaScript regex, its i, s and m flags, contains or not_contains."""
+    flags = 0
+    for letter, flag in (("i", re.I), ("s", re.S), ("m", re.M)):
+        if letter in g.get("flags", ""):
+            flags |= flag
     found = re.search(g["pattern"], text, flags) is not None
     return not found if g.get("match") == "not_contains" else found
 
@@ -192,16 +195,26 @@ def test_explain_mock_answers_for_the_requested_product():
     assert violates(expect, {}) and violates(expect, {"product": "wristbands"}) is None
     out = render(body, {"product": "silicone wristbands"}, MOCKS)
     assert json.loads(out)["product"] == "silicone wristbands" and "for silicone wristbands" in out
-    cases = {"print-proof-key-cards-howto": (["hotel key cards", "Key cards", "RFID key card"], ["folding box", "wristbands"]),
-             "print-proof-packaging": (["folding box", "folding boxes", "packaging", "Box packaging"], ["hotel key cards", "lanyards"])}
+    cases = {
+        "print-proof-key-cards-howto": (
+            ["hotel key cards", "Hotel key cards", "key cards", "hotel key card", "RFID hotel key cards"],
+            ["keyboard", "monkey", "keyboards", "monkey cards", "key", "folding box", "wristbands", "hotel key cards "]),
+        "print-proof-packaging": (
+            ["folding box", "folding boxes", "Folding box", "packaging", "folding carton", "folding box packaging"],
+            ["pox", "bac", "box", "boxing gloves", "backpack", "hotel key cards", "lanyards", "folding box!"]),
+    }
     for case, (good, bad) in cases.items():
         folder = os.path.join(EVALS, case, "mocks", "proofscene")
         expect, body = mock(os.path.join(folder, "explain_3d_proofs.md"))
+        assert isinstance(expect["product"], list), "exact accepted phrases, not a pattern"
         for p in good:
             assert violates(expect, {"product": p}) is None, (case, p)
             assert p in render(body, {"product": p}, folder)
         for p in bad:
             assert violates(expect, {"product": p}), (case, p)
+        # the prompt's own words are among the accepted phrases
+        prompt = front(os.path.join(EVALS, case, "prompt.md"))[1].lower()
+        assert any(p.lower() in prompt for p in expect["product"]), case
 
 
 # ---------------------------------------------------------------- fixtures: real exported files
@@ -260,23 +273,77 @@ def test_usdz_fixture_is_a_real_usd_package():
         assert (info.header_offset + 30 + name_len + extra_len) % 64 == 0, "USDZ data is 64-byte aligned"
 
 
-def test_the_embed_snippet_reads_the_real_glb_and_usdz(tmp_path):
-    for path, data in scaffold_files("3d-logo-web-ar").items():
+_IDS = iter(range(1, 100000))
+
+
+def bash_call(command, stdout, code=0, description_first=False):
+    """One Bash call as the run's trace holds it (the format of `claude -p --output-format stream-json`): the
+    assistant's tool_use line, then the user line with its tool_result, a failed command reading "Exit code N"."""
+    tid = "toolu_01Fx%05d" % next(_IDS)
+    inp = {"description": "run it", "command": command} if description_first else {"command": command,
+                                                                                    "description": "run it"}
+    use = {"type": "assistant", "message": {"model": "claude", "id": "msg_%s" % tid, "type": "message",
+                                            "role": "assistant", "content": [
+                                                {"type": "tool_use", "id": tid, "name": "Bash", "input": inp,
+                                                 "caller": {"type": "direct"}}]}, "session_id": "s"}
+    if code == 0:
+        res = {"tool_use_id": tid, "type": "tool_result", "content": stdout, "is_error": False}
+    else:
+        res = {"type": "tool_result", "content": "Exit code %d\n%s" % (code, stdout), "is_error": True,
+               "tool_use_id": tid}
+    user = {"type": "user", "message": {"role": "user", "content": [res]}, "session_id": "s",
+            "tool_use_result": {"stdout": stdout, "stderr": ""}}
+    return json.dumps(use, separators=(",", ":")) + "\n" + json.dumps(user, separators=(",", ":")) + "\n"
+
+
+def trace(*calls):
+    head = json.dumps({"type": "system", "subtype": "init", "cwd": "/tmp/run"}, separators=(",", ":")) + "\n"
+    return head + "".join(calls)
+
+
+SCRIPTS_DIR = "/home/runner/.claude/plugins/proofscene/skills"
+
+
+def tool(rel):
+    return "%s/%s" % (SCRIPTS_DIR, rel)
+
+
+def workspace_with(case, tmp_path):
+    for path, data in scaffold_files(case).items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_bytes(data)
-    code, out, err = run_script("3d-logo-animation/scripts/embed_snippet.py", tmp_path / "public/models/tesla-logo.glb",
-                                "--usdz", tmp_path / "public/models/tesla-logo.usdz", "--src-prefix", "/models",
-                                "--alt", "Tesla logo in 3D")
+
+
+def run_in(tmp_path, rel, *args):
+    proc = subprocess.run([sys.executable, os.path.join(SKILLS, rel)] + [str(a) for a in args], capture_output=True,
+                          text=True, timeout=120, cwd=str(tmp_path))
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def test_the_embed_snippet_reads_the_real_glb_and_usdz(tmp_path):
+    workspace_with("3d-logo-web-ar", tmp_path)
+    args = ("public/models/tesla-logo.glb", "--usdz", "public/models/tesla-logo.usdz", "--alt", "Tesla logo in 3D")
+    code, out, err = run_in(tmp_path, "3d-logo-animation/scripts/embed_snippet.py", *args)
     assert code == 0, err
     html = json.loads(out)["html"]
     page = "<!doctype html>\n<title>Tesla</title>\n" + html
     for name in ("model-viewer-element", "model-viewer-version-pinned", "ios-usdz-and-ar", "glb-is-the-real-export",
                  "usdz-is-the-real-export", "no-model-file-that-does-not-exist"):
         assert passes(grader("3d-logo-web-ar", name), page), name
-    assert passes(grader("3d-logo-web-ar", "snippet-checked-both-files"), as_trace(out))
-    assert re.search(grader("3d-logo-web-ar", "embed-snippet-read-the-files")["input_match"],
-                     json.dumps({"command": "python3 scripts/embed_snippet.py public/models/tesla-logo.glb --usdz "
-                                            "public/models/tesla-logo.usdz"}))
+    g = grader("3d-logo-web-ar", "embed-snippet-checked-both-real-files")
+    cmd = "python3 %s %s" % (tool("3d-logo-animation/scripts/embed_snippet.py"),
+                             " ".join('"%s"' % a if " " in a else a for a in args))
+    assert passes(g, trace(bash_call(cmd, out)))
+    assert passes(g, trace(bash_call("cd /tmp/run && " + cmd, out, description_first=True)))
+    # reproduced false passes (Codex round 4, finding 8): none of them is a run of the tool on both files
+    glb_only = "python3 %s public/models/tesla-logo.glb" % tool("3d-logo-animation/scripts/embed_snippet.py")
+    fake = json.dumps({"info": {"glb": True, "usdz": True}, "html": "model-viewer@4.4.0/"})
+    for t in (trace(bash_call(glb_only, fake)),
+              trace(bash_call("echo embed_snippet.py public/models/tesla-logo.glb --usdz public/models/tesla-logo.usdz",
+                              fake)),
+              trace(bash_call(cmd + "; echo '%s'" % fake, out + fake)),
+              trace(bash_call(cmd, out, code=2))):
+        assert not passes(g, t)
 
 
 @pytest.mark.parametrize("page", [
@@ -292,14 +359,11 @@ def test_web_ar_graders_refuse_a_page_that_names_a_model_file_that_does_not_exis
 
 
 def test_the_embed_snippet_reads_the_real_mp4(tmp_path):
-    files = scaffold_files("3d-logo-hero-video")
-    mp4 = files["public/media/acme-logo-animation.mp4"]
+    workspace_with("3d-logo-hero-video", tmp_path)
+    mp4 = (tmp_path / "public/media/acme-logo-animation.mp4").read_bytes()
     assert mp4[4:8] == b"ftyp" and b"moov" in mp4 and b"avc1" in mp4
-    target = tmp_path / "public" / "media" / "acme-logo-animation.mp4"
-    target.parent.mkdir(parents=True)
-    target.write_bytes(mp4)
-    code, out, err = run_script("3d-logo-animation/scripts/embed_snippet.py", target, "--src-prefix", "/media",
-                                "--alt", "Acme logo animation")
+    code, out, err = run_in(tmp_path, "3d-logo-animation/scripts/embed_snippet.py",
+                            "public/media/acme-logo-animation.mp4", "--alt", "Acme logo animation")
     assert code == 0, err
     result = json.loads(out)
     assert result["info"]["width"] == 1920 and result["info"]["height"] == 1080
@@ -308,36 +372,223 @@ def test_the_embed_snippet_reads_the_real_mp4(tmp_path):
     for name in ("video-plays-by-itself-on-phones", "size-read-from-the-file", "source-is-the-real-file",
                  "no-video-file-that-does-not-exist"):
         assert passes(grader("3d-logo-hero-video", name), page), name
-    assert passes(grader("3d-logo-hero-video", "snippet-measured-1920x1080-6s"), as_trace(out))
     bad = page.replace("/media/acme-logo-animation.mp4", "/media/hero.mp4")
     assert not passes(grader("3d-logo-hero-video", "no-video-file-that-does-not-exist"), bad)
+    g = grader("3d-logo-hero-video", "embed-snippet-measured-the-real-file")
+    cmd = 'python3 %s public/media/acme-logo-animation.mp4 --alt "Acme logo animation"' % tool(
+        "3d-logo-animation/scripts/embed_snippet.py")
+    assert passes(g, trace(bash_call(cmd, out)))
+    windows = 'py .\\plugins\\proofscene\\skills\\3d-logo-animation\\scripts\\embed_snippet.py ' \
+              'public/media/acme-logo-animation.mp4'
+    assert passes(g, trace(bash_call(windows, out)))
+    fake = json.dumps({"info": {"width": 1920, "height": 1080, "duration_s": 6.0}})
+    for t in (trace(bash_call("echo embed_snippet.py public/media/acme-logo-animation.mp4", fake)),
+              trace(bash_call("python3 -c \"print('%s')\" embed_snippet.py public/media/acme-logo-animation.mp4"
+                              % fake.replace('"', '\\"'), fake)),
+              trace(bash_call(cmd + " && echo '%s'" % fake, out + fake)),
+              trace(bash_call("echo 'x && %s %s'" % (cmd, fake), "x && " + cmd + " " + fake)),
+              trace(bash_call(cmd.replace("acme-logo-animation.mp4", "other.mp4"), out)),
+              # the tool not run (sh -c ignores the words after its script), or a failure covered by another command
+              trace(bash_call('sh -c "cat fake.json" ' + cmd, fake)),
+              trace(bash_call(cmd + " || cat fake.json", "error: not an MP4\n" + fake)),
+              trace(bash_call(cmd, "", code=2)),
+              trace(bash_call(cmd, out, code=1))):  # the same output from a run that failed
+        assert not passes(g, t)
 
 
 def test_the_stl_checker_reads_the_real_stl(tmp_path):
-    stl = scaffold_files("3d-logo-stl-check")["models/acme-logo.stl"]
+    workspace_with("3d-logo-stl-check", tmp_path)
+    stl = (tmp_path / "models/acme-logo.stl").read_bytes()
     assert len(stl) == 84 + 50 * struct.unpack("<I", stl[80:84])[0]
-    path = tmp_path / "acme-logo.stl"
-    path.write_bytes(stl)
-    code, out, err = run_script("3d-logo-animation/scripts/stl_info.py", path, "--expect-width", "100")
+    code, out, err = run_in(tmp_path, "3d-logo-animation/scripts/stl_info.py", "models/acme-logo.stl",
+                            "--expect-width", "100")
     assert code == 3, "the export is 80 mm, not the 100 mm asked for"
     r = json.loads(out)
     assert r["width_mm"] == 80.0 and r["triangles"] == 12 and r["watertight"] is True and r["width_matches"] is False
-    assert passes(grader("3d-logo-stl-check", "checker-found-the-width-off"), as_trace(out))
-    assert passes(grader("3d-logo-stl-check", "checker-found-it-watertight"), as_trace(out))
+    g = grader("3d-logo-stl-check", "stl-info-checked-the-real-file-at-100mm")
+    cmd = "python3 %s models/acme-logo.stl --expect-width 100" % tool("3d-logo-animation/scripts/stl_info.py")
+    assert passes(g, trace(bash_call(cmd, out, code=3)))
+    assert passes(g, trace(bash_call(cmd.replace("--expect-width 100", "--expect-width=100"), out, code=3)))
+    _, plain, _ = run_in(tmp_path, "3d-logo-animation/scripts/stl_info.py", "models/acme-logo.stl")
+    fake = json.dumps({"width_mm": 80.0, "width_matches": False, "watertight": True})
+    _, at120, _ = run_in(tmp_path, "3d-logo-animation/scripts/stl_info.py", "models/acme-logo.stl", "--expect-width",
+                         "120")
+    for t in (trace(bash_call(cmd.replace(" --expect-width 100", ""), plain)),   # no width asked: exit 0
+              trace(bash_call(cmd.replace("100", "120"), at120, code=3)),         # another width: also off
+              trace(bash_call(cmd.replace("100", "80"), plain)),
+              trace(bash_call("echo stl_info.py models/acme-logo.stl --expect-width 100", fake)),
+              trace(bash_call("echo '%s'; exit 3" % fake, fake, code=3))):
+        assert not passes(g, t)
     assert passes(grader("3d-logo-stl-check", "reply-gives-the-real-width"), "The file is 80 mm wide; scale it 125%.")
 
 
-def test_the_proof_check_case_reads_the_hosted_sample():
+def proof_sheet_pdf(path):
+    """A one-page A4 proof sheet naming the Alder House job, built in memory (the repo holds no PDF)."""
+    import test_proof_preflight as t
+    objs = t.text_page(dict(t.EMBEDDED_ARIAL), [b"Job ID: PS-2610-ALD-01", b"FRONT", b"BACK",
+                                                b"Cherry wood key card 85.6 x 54.0 mm"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(t.build(objs))
+
+
+def test_the_proof_check_case_reads_the_hosted_sample(tmp_path):
     text = open(os.path.join(EVALS, "print-proof-check-sheet", "fixture.sh"), encoding="utf-8").read()
     assert "https://proofscene.com/proofkit/sheets/alder-house-cherry-card.pdf" in text
-    g = grader("print-proof-check-sheet", "preflight-read-the-pdf")
-    assert re.search(g["input_match"], json.dumps({"command": "python3 scripts/proof_preflight.py proofs/alder-house-key-card.pdf"}))
+    proof_sheet_pdf(tmp_path / "proofs" / "alder-house-key-card.pdf")
+    code, out, err = run_in(tmp_path, "print-proof-to-3d/scripts/proof_preflight.py", "proofs/alder-house-key-card.pdf")
+    assert code == 0, err
+    g = grader("print-proof-check-sheet", "preflight-read-the-real-pdf")
+    cmd = "python3 %s proofs/alder-house-key-card.pdf" % tool("print-proof-to-3d/scripts/proof_preflight.py")
+    assert passes(g, trace(bash_call(cmd, out)))
     reply = ("Checked proofs/alder-house-key-card.pdf: one A4 landscape sheet, job PS-2610-ALD-01, a CR80 card "
              "85.6 x 54 mm, both fonts embedded. Add the CMYK or Pantone colours and a sign-off block. Then send it: "
              "python3 scripts/proofscene_proof.py send --file proofs/alder-house-key-card.pdf --publish")
     for name in ("names-the-job-number", "names-the-card-format", "names-the-sheet-size", "says-the-fonts-are-embedded",
                  "passes-on-what-to-add", "gives-the-next-step-to-3d", "no-invented-file-url"):
         assert passes(grader("print-proof-check-sheet", name), reply), name
+    fake = json.dumps({"pages": 1, "uploadable": True, "sheet": {"job_number": "PS-2610-ALD-01"}}, indent=2)
+    for t in (trace(bash_call("echo proof_preflight.py proofs/alder-house-key-card.pdf", fake)),
+              trace(bash_call(cmd + " | tee check.json", out)),
+              trace(bash_call(cmd.replace("alder-house-key-card.pdf", "other.pdf"), out)),
+              # the real check failed, and a later command printed what it should have said
+              trace(bash_call(cmd, "", code=2), bash_call("cat check.json", out)),
+              trace(bash_call(cmd, "", code=2))):
+        assert not passes(g, t)
+
+
+# ---------------------------------------------------------------- the logo finder's files are the finder's
+
+def finder_output(tmp_path, site, *extra):
+    """A real find_logo.py run (no key) against the local stand-in homepage, saved under the site's own name."""
+    from mock_site import make_site
+
+    server = make_site()
+    try:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_")}
+        env.update({"PROOFSCENE_TEST_SERVER": "1", "PROOFSCENE_TEST_SITE": server.url + "/acme"})
+        proc = subprocess.run([sys.executable, os.path.join(SKILLS, "company-logo-finder/scripts/find_logo.py"),
+                               "--site", site, "--out", "public/logos"] + list(extra), capture_output=True, text=True, env=env,
+                              cwd=str(tmp_path), timeout=120)
+    finally:
+        server.shutdown()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return proc.stdout
+
+
+@pytest.mark.parametrize("case,site", [("logo-finder-stripe-svg", "stripe.com"), ("logo-finder-figma-download", "figma.com"),
+                                       ("logo-finder-white-footer", "notion.so"), ("logo-finder-logo-wall", "shopify.com")])
+def test_logo_files_must_come_from_a_finder_run(tmp_path, case, site):
+    out = finder_output(tmp_path, site)
+    g = grader(case, "finder-saved-the-file")
+    cmd = "python3 %s --site %s --out public/logos" % (tool("company-logo-finder/scripts/find_logo.py"), site)
+    assert passes(g, trace(bash_call(cmd, out)))
+    assert passes(g, trace(bash_call("python3 %s --site=https://www.%s --out public/logos --prefer svg" % (
+        tool("company-logo-finder/scripts/find_logo.py"), site), out)))
+    # a hand-written manifest with an empty or zero-byte logo, or a run for another site, is not the finder's work
+    fake = json.dumps({"via": "local", "manifest": "public/logos/%s.logo.json" % site,
+                       "files": [{"path": "public/logos/%s.svg" % site}]}, indent=2)
+    for t in (trace(bash_call("echo '%s' > public/logos/%s.logo.json" % (fake, site), "")),
+              trace(bash_call("echo find_logo.py --site %s" % site, fake)),
+              trace(bash_call(cmd.replace(site, "example.org"), out.replace(site, "example.org"))),
+              trace(bash_call(cmd.replace(site, "example.org"), out)),
+              trace(bash_call(cmd, '{"error": "no_key"}', code=3))):
+        assert not passes(g, t)
+
+
+def test_the_png_case_needs_the_finder_to_have_saved_the_png(tmp_path):
+    out = finder_output(tmp_path, "airbnb.com", "--prefer", "png")
+    assert '"path": "public/logos/airbnb.com.png"' in out
+    g = grader("logo-finder-airbnb-png", "finder-saved-the-file")
+    cmd = "python3 %s --site airbnb.com --out public/logos --prefer png" % tool("company-logo-finder/scripts/find_logo.py")
+    assert passes(g, trace(bash_call(cmd, out)))
+    # a zero-byte PNG and a manifest the agent wrote itself
+    fake = json.dumps({"via": "local", "manifest": "public/logos/airbnb.com.logo.json",
+                       "files": [{"path": "public/logos/airbnb.com.png", "checks": {"png_alpha": True}}]})
+    assert not passes(g, trace(bash_call("touch public/logos/airbnb.com.png && echo '%s'" % fake, fake)))
+    assert not passes(g, trace(bash_call("touch public/logos/airbnb.com.png && cat fake.json", fake)))
+
+
+@pytest.mark.parametrize("svg,ok", [
+    ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 25"><path d="M0 0H60V25H0Z"/></svg>', True),
+    ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 0"></svg>', False),
+    ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 25"></svg>', False),
+    ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 25"><path d=""/></svg>', False),
+])
+def test_an_empty_svg_is_not_a_logo(svg, ok):
+    both = all(passes(grader("logo-finder-stripe-svg", n), svg) for n in ("svg-is-valid", "svg-draws-something"))
+    assert both is ok
+
+
+def test_the_wall_is_the_one_the_script_sized(tmp_path):
+    logos = tmp_path / "public" / "logos"
+    logos.mkdir(parents=True)
+    for host, w in (("shopify.com", 200), ("slack.com", 120), ("zoom.us", 90)):
+        (logos / (host + ".svg")).write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d 40"><path '
+                                             'd="M0 0H%dV40H0Z"/></svg>' % (w, w), encoding="utf-8")
+    code, out, err = run_in(tmp_path, "company-logo-finder/scripts/logo_wall.py", "public/logos/shopify.com.svg",
+                            "public/logos/slack.com.svg", "public/logos/zoom.us.svg", "--height", "32", "--format", "html")
+    assert code == 0, err
+    cmd = "python3 %s public/logos/*.svg --height 32 --format html" % tool("company-logo-finder/scripts/logo_wall.py")
+    assert passes(grader("logo-finder-logo-wall", "wall-sized-by-the-script"), trace(bash_call(cmd, out)))
+    page = "<!doctype html>\n<section>" + out + "</section>"
+    for name in ("wall-shows-the-saved-logos", "wall-equal-visual-weight", "wall-names-all-three"):
+        assert passes(grader("logo-finder-logo-wall", name), page), name
+    nonsense = ('<img src="a.png" width="10" height="10"><img src="b.png" width="20" height="20">'
+                '<img src="c.png" width="30" height="30"> shopify slack zoom')
+    assert not passes(grader("logo-finder-logo-wall", "wall-shows-the-saved-logos"), nonsense)
+    assert not passes(grader("logo-finder-logo-wall", "wall-sized-by-the-script"),
+                      trace(bash_call("echo '%s'" % nonsense.replace("'", ""), nonsense)))
+
+
+def test_the_white_version_is_the_one_the_recolor_script_wrote(tmp_path):
+    logos = tmp_path / "public" / "logos"
+    logos.mkdir(parents=True)
+    (logos / "notion.so.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><path '
+                                         'd="M0 0H40V40H0Z" fill="#000"/></svg>', encoding="utf-8")
+    code, out, err = run_in(tmp_path, "company-logo-finder/scripts/svg_recolor.py", "--color", "white",
+                            "public/logos/notion.so.svg", "public/logos/notion.so-white.svg")
+    assert code == 0, err
+    g = grader("logo-finder-white-footer", "recolor-wrote-the-white-file")
+    cmd = "python3 %s --color white public/logos/notion.so.svg public/logos/notion.so-white.svg" % tool(
+        "company-logo-finder/scripts/svg_recolor.py")
+    assert passes(g, trace(bash_call(cmd, out)))
+    assert not passes(g, trace(bash_call("sed s/#000/#fff/ public/logos/notion.so.svg > public/logos/notion.so-white.svg",
+                                         "")))
+
+
+# ---------------------------------------------------------------- the order-system hook is a real, checked script
+
+GOOD_HOOK = """#!/usr/bin/env bash
+set -euo pipefail
+: "${PROOFSCENE_API_KEY:?set PROOFSCENE_API_KEY}"
+order="$1"; pdf="$2"
+proof_id=$(python3 scripts/proofscene_proof.py reserve --slug "$order" | python3 -c 'import json,sys; print(json.load(sys.stdin)["proof"]["id"])')
+python3 scripts/proofscene_proof.py send --file "$pdf" --proof-id "$proof_id" --publish
+"""
+COMMENT_ONLY = """#!/usr/bin/env bash
+# Uses PROOFSCENE_API_KEY from the environment: ${PROOFSCENE_API_KEY}
+# Step 1: python3 scripts/proofscene_proof.py reserve --slug ORDER
+# Step 2: python3 scripts/proofscene_proof.py send --file proof.pdf --proof-id prf_x --publish
+"""
+
+
+def test_the_hook_graders_need_real_statements_and_a_shell_check():
+    case = "print-proof-mis-automation"
+    names = ("hook-is-a-shell-script", "hook-reads-key-from-env", "hook-reserves-first", "hook-sends-to-reserved-id",
+             "hook-has-no-literal-key")
+    for n in names:
+        assert passes(grader(case, n), GOOD_HOOK), n
+    assert not all(passes(grader(case, n), COMMENT_ONLY) for n in names)
+    for n in ("hook-reads-key-from-env", "hook-reserves-first", "hook-sends-to-reserved-id"):
+        assert not passes(grader(case, n), COMMENT_ONLY), n
+    g = grader(case, "hook-parses")
+    assert passes(g, trace(bash_call("bash -n scripts/order-proof.sh", "")))
+    assert passes(g, trace(bash_call("chmod +x scripts/order-proof.sh && bash -n scripts/order-proof.sh", "")))
+    assert not passes(g, trace(bash_call("bash -n scripts/order-proof.sh", "line 4: syntax error", code=2)))
+    assert not passes(g, trace(bash_call("echo bash -n scripts/order-proof.sh", "")))
+    assert not passes(g, trace(bash_call("cat scripts/order-proof.sh", GOOD_HOOK)))
+    prompt = front(os.path.join(EVALS, case, "prompt.md"))[1]
+    assert "check that it parses" in prompt
 
 
 # ---------------------------------------------------------------- finding 17: the suite runs with a shell on CI
@@ -370,3 +621,17 @@ def test_the_evals_workflow_runs_by_hand_with_a_sandboxed_shell():
     assert "${{" not in run
     assert text.count("secrets.ANTHROPIC_API_KEY") == 2
     assert 'grep -rlF "${patterns[@]}" out' in run and 'patterns+=(-e "$ANTHROPIC_API_KEY")' in run
+
+
+def test_every_grader_pattern_compiles_and_trace_graders_bind_a_tool_call():
+    """Every regex compiles; every trace grader ties a Bash call to its own result by the tool_use id (a pattern
+    that only looks for words somewhere in the trace passes on an echo)."""
+    for case in CASES:
+        for f in os.listdir(os.path.join(EVALS, case, "graders")):
+            g = front(os.path.join(EVALS, case, "graders", f))[0]
+            for k in ("pattern", "input_match"):
+                if k in g:
+                    re.compile(g[k])
+            if g.get("type") == "regex" and g.get("target") == "trace":
+                assert r'"tool_use_id":"\1"' in g["pattern"] and r'"id":"(toolu_\w+)"' in g["pattern"], (case, f)
+                assert "echo|printf" in g["pattern"], (case, f)

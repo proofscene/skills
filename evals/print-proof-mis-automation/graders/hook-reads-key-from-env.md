@@ -3,5 +3,6 @@ type: regex
 target:
   source: file
   path: 'scripts/order-proof.sh'
-pattern: 'PROOFSCENE_API_KEY'
+flags: 'm'
+pattern: '^[ \t]*(?!#)\S[^\n]*\$\{?PROOFSCENE_API_KEY\b'
 ---

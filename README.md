@@ -40,8 +40,9 @@ That one line installs all three skills for the agents on your machine. Other wa
 ## MCP server
 
 One address, no sign-in: `https://proofscene.com/api/mcp`. Its three read-only tools show any company's logo turning
-in 3D right in the chat (`show_logo_in_3d`), find a company's logo files (`find_company_logo`) and explain 3D proofs
-to print shops (`explain_3d_proofs`).
+in 3D right in the chat (`show_logo_in_3d`), find a company's logo and open its Logo Finder page, where it downloads
+as SVG, PNG, PDF and EPS (`find_company_logo`), and explain 3D proofs to print shops (`explain_3d_proofs`). The
+skills' scripts write the files themselves.
 
 | Client | Setup |
 |---|---|
