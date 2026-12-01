@@ -1,13 +1,36 @@
 """proofscene_proof.py against the local mock API (tests/mock_api.py, shapes from tests/fixtures/openapi.json)."""
+import json
+import os
+import shutil
 import socket
+import subprocess
+import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from conftest import SCRIPTS, SKILLS, Result
 from mock_api import minimal_pdf
 
 FAST = ["--interval", "0.01"]
 SAMPLE = "https://proofscene.com/proofkit/sheets/alder-house-cherry-card.pdf"
+SCRIPT = os.path.join(SKILLS, SCRIPTS["proofscene_proof"])
+
+
+def run_command(argv, key, base, cwd, env_extra=None):
+    """Run a command exactly as the script printed it (a next_args, then_args or fix_args list), nothing added."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_")}
+    env.update({"PROOFSCENE_API_KEY": key, "PROOFSCENE_API_BASE": base, "PROOFSCENE_TEST_SERVER": "1"})
+    env.update(env_extra or {})
+    return Result(subprocess.run(argv, capture_output=True, text=True, env=env, cwd=str(cwd), timeout=120))
+
+
+def is_command(argv, *args):
+    """argv is the whole command: this Python, the script by its full path, then exactly args."""
+    return (argv[0] == sys.executable and os.path.isabs(argv[1]) and os.path.samefile(argv[1], SCRIPT)
+            and argv[2:] == list(args))
 
 
 @pytest.fixture
@@ -81,16 +104,23 @@ def test_send_by_url(run, api):
     assert headers["Content-Type"] == "application/json" and b'"url"' in body
 
 
-def test_warnings_stop_publishing_until_confirmed(run, api, PDF):
+def test_warnings_stop_publishing_until_confirmed(run, api, PDF, tmp_path):
     r = run("proofscene_proof", "send", "--file", PDF, "--publish", *FAST, key="k_warn", base=api.url)
     assert r.code == 10 and r.json["needs_confirmation"] is True
     assert r.json["job"]["warnings"] == ["The back artwork is close to the cut line."]
     assert not [p for m, p in calls(api, "POST") if p.endswith("/publish")]
+    # send has no --yes: a fresh reading with warnings is never published before the person has seen them
     y = run("proofscene_proof", "send", "--file", PDF, "--publish", "--yes", *FAST, key="k_warn", base=api.url)
-    assert y.code == 0 and y.json["published"] is True
+    assert y.code == 2 and "--yes" in y.err, y.out + y.err
+    assert len([p for m, p in calls(api, "POST") if p == "/api/v1/jobs"]) == 1
+    assert not [p for m, p in calls(api, "POST") if p.endswith("/publish")]
+    # once the person confirmed: the printed command publishes the reading they saw
+    assert is_command(r.json["next_args"], "publish", r.json["job"]["id"], "--yes")
+    p = run_command(r.json["next_args"], "k_warn", api.url, tmp_path)
+    assert p.code == 0 and p.json["published"] is True and p.json["job"] == r.json["job"]["id"], p.out + p.err
 
 
-def test_warnings_next_command_keeps_every_link_option(run, api, PDF):
+def test_warnings_next_command_keeps_every_link_option(run, api, PDF, tmp_path):
     # following the printed next command must publish exactly what the send asked for: the reserved link, its title,
     # client name and password (a bare "publish <job>" would make a public link on a random code)
     title, client, password = "Alder House key card", "Alder House & Co's", "harbor $1"
@@ -98,50 +128,85 @@ def test_warnings_next_command_keeps_every_link_option(run, api, PDF):
             client, "--password", password, "--no-check", *FAST, key="k_warn", base=api.url)
     assert r.code == 10, r.out
     argv = r.json["next_args"]
-    assert argv[:2] == ["publish", r.json["job"]["id"]]
+    assert is_command(argv[:4], "publish", r.json["job"]["id"])
     for flag, value in (("--slug", "AH-1"), ("--title", title), ("--client", client), ("--password", password)):
         assert argv[argv.index(flag) + 1] == value
-    assert "--no-check" in argv
-    import shlex
-
-    assert shlex.split(r.json["next"]) == argv  # the one-line form quotes every value safely
-    p = run("proofscene_proof", *argv, key="k_warn", base=api.url)
-    assert p.code == 0, p.out
+    assert "--no-check" in argv and argv[-1] == "--yes"
+    p = run_command(argv, "k_warn", api.url, tmp_path)
+    assert p.code == 0, p.out + p.err
     proof = p.json["proof"]
     assert (proof["slug"], proof["title"], proof["client_name"], proof["protected"]) == ("AH-1", title, client, True)
 
 
-def test_standalone_publish_reads_the_job_and_stops_on_warnings(run, api, PDF):
+def test_standalone_publish_reads_the_job_and_stops_on_warnings(run, api, PDF, tmp_path):
     job = run("proofscene_proof", "send", "--file", PDF, "--title", "T", key="k_warn", base=api.url).json["job"]["id"]
     run("proofscene_proof", "wait", job, *FAST, key="k_warn", base=api.url)
     r = run("proofscene_proof", "publish", job, "--title", "T", key="k_warn", base=api.url)
     assert r.code == 10 and r.json["needs_confirmation"] is True
     assert r.json["job"]["warnings"] == ["The back artwork is close to the cut line."]
     assert not [p for m, p in calls(api, "POST") if p.endswith("/publish")]
-    assert r.json["next_args"][-1] == "--yes" and r.json["next_args"][:2] == ["publish", job]
-    y = run("proofscene_proof", *r.json["next_args"], key="k_warn", base=api.url)
+    assert is_command(r.json["next_args"], "publish", job, "--title", "T", "--yes")
+    y = run_command(r.json["next_args"], "k_warn", api.url, tmp_path)
     assert y.code == 0 and y.json["proof"]["title"] == "T"
 
 
-def test_warnings_next_command_publishes_onto_the_reserved_link(run, api, PDF):
+def test_warnings_next_command_publishes_onto_the_reserved_link(run, api, PDF, tmp_path):
     pid = run("proofscene_proof", "reserve", "--slug", "ORDER-9", key="k_warn", base=api.url).json["proof"]["id"]
     r = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
             key="k_warn", base=api.url)
     assert r.code == 10
     assert r.json["next_args"][r.json["next_args"].index("--proof-id") + 1] == pid
-    p = run("proofscene_proof", *r.json["next_args"], key="k_warn", base=api.url)
+    p = run_command(r.json["next_args"], "k_warn", api.url, tmp_path)
     assert p.code == 0 and p.json["proof"]["id"] == pid and p.json["proof"]["protected"] is True
     assert len(api.state.proofs) == 1
 
 
-def test_two_step_hints_keep_the_link_options(run, api, PDF):
+def test_two_step_hints_keep_the_link_options(run, api, PDF, tmp_path):
     s = run("proofscene_proof", "send", "--file", PDF, "--title", "Order 7", "--client", "Alder House", key="k_ok",
             base=api.url)
     job = s.json["job"]["id"]
-    assert s.json["next_args"] == ["wait", job]
-    assert s.json["then_args"] == ["publish", job, "--title", "Order 7", "--client", "Alder House"]
+    assert is_command(s.json["next_args"], "wait", job)
+    assert is_command(s.json["then_args"], "publish", job, "--title", "Order 7", "--client", "Alder House")
+    # both run as printed: wait, then publish
+    w = run_command(s.json["next_args"] + FAST, "k_ok", api.url, tmp_path)
+    assert w.code == 0 and w.json["job"]["status"] == "ready", w.out + w.err
+    p = run_command(s.json["then_args"], "k_ok", api.url, tmp_path)
+    assert p.code == 0 and p.json["proof"]["title"] == "Order 7" and p.json["proof"]["client_name"] == "Alder House"
     w = run("proofscene_proof", "send", "--file", PDF, "--wait", "--slug", "ORDER-8", *FAST, key="k_ok", base=api.url)
-    assert w.code == 0 and w.json["next_args"][-2:] == ["--slug", "ORDER-8"]
+    assert w.code == 0 and is_command(w.json["next_args"], "publish", w.json["job"]["id"], "--slug", "ORDER-8")
+
+
+def shell_for(line_mode):
+    """The shell a printed one-line command is meant for, or None when this machine has none of that kind."""
+    if line_mode == "powershell":
+        exe = shutil.which("pwsh") or shutil.which("powershell")
+        return [exe, "-NoProfile", "-NonInteractive", "-Command"] if exe else None
+    exe = shutil.which("sh")
+    if not exe or (os.name == "nt" and "system32" in exe.lower()):  # never WSL
+        return None
+    return [exe, "-c"]
+
+
+@pytest.mark.parametrize("line_mode", ["posix", "powershell"])
+def test_the_one_line_command_runs_in_its_shell(run, api, PDF, tmp_path, line_mode):
+    # the next line is meant for the shell the script ran in: PowerShell on Windows, sh elsewhere and in Git Bash
+    if line_mode == "powershell" and os.name != "nt":
+        pytest.skip("PowerShell lines are printed on Windows only")
+    shell = shell_for(line_mode)
+    if shell is None:
+        pytest.skip("no %s shell on this machine" % line_mode)
+    env = {"MSYSTEM": "MINGW64" if line_mode == "posix" else ""}
+    title, client, password = "Alder House & Co's \"best\" card", "O'Neil \u2018North\u2019 $HOME `x`", "harbor $1 ;&|"
+    r = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "AH-9", "--title", title, "--client",
+            client, "--password", password, "--no-check", *FAST, key="k_warn", base=api.url, env_extra=env)
+    assert r.code == 10, r.out
+    line = r.json["next"]
+    if line_mode == "powershell":
+        assert line.startswith("& ")
+    p = run_command(shell + [line], "k_warn", api.url, tmp_path, env_extra=env)
+    assert p.code == 0, line + "\n" + p.out + p.err
+    proof = json.loads(p.out)["proof"]
+    assert (proof["slug"], proof["title"], proof["client_name"], proof["protected"]) == ("AH-9", title, client, True)
 
 
 def test_reading_failure_explained(run, api, PDF):
@@ -154,18 +219,21 @@ def test_wait_is_bounded(run, api, PDF):
     r = run("proofscene_proof", "send", "--file", PDF, "--publish", "--wait-timeout", "0.3", *FAST, key="k_slow", base=api.url)
     assert r.code == 9 and r.json["error"] == "wait_timeout"
     assert "wait stj_" in r.json["message"]
+    assert is_command(r.json["next_args"], "wait", r.json["job"]["id"])
 
 
 def test_reserve_then_retry_makes_no_second_link(run, api, PDF):
-    a = run("proofscene_proof", "reserve", "--slug", "ORDER-1042", "--title", "Order 1042", "--password", "harbor",
-            key="k_ok", base=api.url)
-    assert a.code == 0 and a.json["reused"] is False and a.json["proof"]["protected"] is True
-    b = run("proofscene_proof", "reserve", "--slug", "ORDER-1042", "--title", "Order 1042", "--password", "harbor",
-            key="k_ok", base=api.url)
+    a = run("proofscene_proof", "reserve", "--slug", "ORDER-1042", "--title", "Order 1042", "--product-type",
+            "Key cards", key="k_ok", base=api.url)
+    assert a.code == 0 and a.json["reused"] is False and a.json["proof"]["protected"] is False
+    b = run("proofscene_proof", "reserve", "--slug", "ORDER-1042", "--title", "Order 1042", "--product-type",
+            "Key cards", key="k_ok", base=api.url)
     assert b.code == 0 and b.json["reused"] is True and b.json["proof"]["id"] == a.json["proof"]["id"]
     pid = a.json["proof"]["id"]
-    s1 = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *FAST, key="k_ok", base=api.url)
-    assert s1.code == 0 and s1.json["proof"]["id"] == pid
+    # the password goes on when the proof is published onto the reserved link
+    s1 = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
+             key="k_ok", base=api.url)
+    assert s1.code == 0 and s1.json["proof"]["id"] == pid and s1.json["proof"]["protected"] is True
     s2 = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *FAST, key="k_ok", base=api.url)
     assert s2.code == 0 and s2.json["already_attached"] is True and s2.json["proof"]["id"] == pid
     assert len(api.state.proofs) == 1 and len(api.state.jobs) == 1
@@ -188,8 +256,46 @@ def test_reserve_reuse_says_what_differs(run, api):
     assert r.json["error"] == "link_differs" and r.json["differs"] == ["title", "client", "password"]
     assert "--proof-id %s" % pid in r.json["message"]
     fix = r.json["fix_args"]
-    assert fix[:3] == ["send", "--file", "<proof.pdf>"] and fix[fix.index("--proof-id") + 1] == pid
+    assert is_command(fix[:5], "send", "--file", "<proof.pdf>") and fix[fix.index("--proof-id") + 1] == pid
     assert fix[fix.index("--title") + 1] == "Order 5 v2" and fix[fix.index("--password") + 1] == "harbor"
+    assert len(api.state.proofs) == 1
+
+
+def test_reserve_never_reuses_a_link_with_a_password(run, api, tmp_path):
+    a = run("proofscene_proof", "reserve", "--slug", "R-4", "--title", "Order 4", "--product-type", "Key cards",
+            "--password", "pass1", key="k_ok", base=api.url)
+    assert a.code == 0 and a.json["proof"]["protected"] is True
+    pid = a.json["proof"]["id"]
+    # its password cannot be compared, so even the very same request is not taken as the same link
+    for extra in (["--title", "Order 4", "--product-type", "Key cards", "--password", "pass1"],
+                  ["--title", "Order 4", "--product-type", "Folding box", "--password", "other2"],
+                  ["--title", "Order 4", "--product-type", "Key cards"]):
+        r = run("proofscene_proof", "reserve", "--slug", "R-4", *extra, key="k_ok", base=api.url)
+        assert r.code == 11, r.out
+        assert r.json["reused"] is False and r.json["reserved"] is False and r.json["error"] == "link_differs"
+        assert "password" in r.json["differs"] and r.json["proof"]["id"] == pid
+        assert "another --slug" in r.json["fix"] and "get" in r.json["fix"]
+        assert "password" in r.json["message"]
+        assert is_command(r.json["fix_args"], "get", pid)
+    assert r.json["differs"] == ["password"]
+    g = run_command(r.json["fix_args"], "k_ok", api.url, tmp_path)
+    assert g.code == 0 and g.json["proof"]["id"] == pid and g.json["proof"]["protected"] is True
+    assert len(api.state.proofs) == 1
+
+
+def test_reserve_reuse_needs_the_same_product_type(run, api):
+    a = run("proofscene_proof", "reserve", "--slug", "R-5", "--title", "Order 5", "--product-type", "Key cards",
+            key="k_ok", base=api.url)
+    pid = a.json["proof"]["id"]
+    r = run("proofscene_proof", "reserve", "--slug", "R-5", "--title", "Order 5", "--product-type", "Folding box",
+            key="k_ok", base=api.url)
+    assert r.code == 11 and r.json["differs"] == ["product_type"] and r.json["reused"] is False, r.out
+    assert "product type" in r.json["message"] and "--slug" in r.json["fix"]
+    bare = run("proofscene_proof", "reserve", "--slug", "R-5", "--title", "Order 5", key="k_ok", base=api.url)
+    assert bare.code == 11 and bare.json["differs"] == ["product_type"]
+    same = run("proofscene_proof", "reserve", "--slug", "R-5", "--title", " Order 5 ", "--product-type", "Key cards",
+               key="k_ok", base=api.url)
+    assert same.code == 0 and same.json["reused"] is True and same.json["proof"]["id"] == pid
     assert len(api.state.proofs) == 1
 
 
@@ -415,7 +521,7 @@ def test_wait_through_repeated_502_says_wait_again_not_send_again(run, api, PDF)
             base=api.url)
     assert r.code == 14, r.out
     job = r.json["job"]["id"]
-    assert "wait %s" % job in r.json["message"]
+    assert "wait %s" % job in r.json["message"] and is_command(r.json["next_args"], "wait", job)
     assert len(calls(api, "GET", "/api/v1/jobs/")) == 1 + 1 + 3
     assert len(calls(api, "POST", "/api/v1/jobs")) == 1  # sent once
 
@@ -487,7 +593,92 @@ def test_wait_stops_after_repeated_drops_with_the_error(run, api, PDF):
     assert r.json["error"] == "network"
     job = r.json["job"]["id"]
     assert "wait %s" % job in r.json["message"] and "Lost the connection" in r.json["message"]
+    assert is_command(r.json["next_args"], "wait", job)
     assert time.monotonic() - start < 6
     reads = len(calls(api, "GET", "/api/v1/jobs/"))
     assert reads == 1 + 1 + 3  # one answer, the first drop, then three retries in a row
 
+
+
+# ---------------------------------------------------------------- answers that are not what the API sends
+
+@pytest.fixture
+def odd_api():
+    """A stand-in that answers 200 with a set body per route: {(method, path prefix): bytes}, else the default."""
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        routes = {}
+        default = b"{}"
+
+        def log_message(self, *args):
+            pass
+
+        def answer(self):
+            if self.command == "POST":
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            path = self.path.split("?")[0]
+            body = next((b for (m, prefix), b in sorted(Handler.routes.items(), key=lambda x: -len(x[0][1]))
+                         if m == self.command and path.startswith(prefix)), Handler.default)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self.answer()
+
+        def do_POST(self):
+            self.answer()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server.url = "http://127.0.0.1:%d" % server.server_address[1]
+    server.handler = Handler
+    yield server
+    server.shutdown()
+
+
+GOOD_JOB = b'{"job": {"id": "stj_odd1", "status": "ready", "warnings": [], "faces": ["front"]}}'
+
+
+@pytest.mark.parametrize("args,routes", [
+    (["send", "--file", "PDF"], {("POST", "/api/v1/jobs"): b'{"job": {}}'}),
+    (["send", "--file", "PDF"], {("POST", "/api/v1/jobs"): b'{"job": []}'}),
+    (["send", "--file", "PDF"], {("POST", "/api/v1/jobs"): b"null"}),
+    (["send", "--file", "PDF"], {("POST", "/api/v1/jobs"): b'{"job": {"id": "stj_odd1"}}'}),
+    (["send", "--file", "PDF"], {("POST", "/api/v1/jobs"): b'{"job": {"id": "not a job", "status": "queued"}}'}),
+    (["send", "--file", "PDF", "--publish"], {("POST", "/api/v1/jobs"): GOOD_JOB, ("GET", "/api/v1/jobs/"): GOOD_JOB,
+                                              ("POST", "/api/v1/jobs/stj_odd1/publish"): b'{"ok": true}'}),
+    (["publish", "stj_odd1"], {("GET", "/api/v1/jobs/"): GOOD_JOB,
+                               ("POST", "/api/v1/jobs/stj_odd1/publish"): b'{"ok": true, "proof": {"id": "prf_1"}}'}),
+    (["publish", "stj_odd1"], {("GET", "/api/v1/jobs/"): b'{"job": "ready"}'}),
+    (["me"], {("GET", "/api/v1/me"): b"[]"}),
+    (["me"], {("GET", "/api/v1/me"): b'{"company": "Sample Cards"}'}),
+    (["me"], {("GET", "/api/v1/me"): b"<html>not json</html>"}),
+    (["list"], {("GET", "/api/v1/proofs"): b'{"proofs": {"a": 1}}'}),
+    (["list"], {("GET", "/api/v1/proofs"): b'{"proofs": [1, 2]}'}),
+    (["reserve"], {("POST", "/api/v1/proofs"): b'{"ok": true}'}),
+    (["get", "x"], {("GET", "/api/v1/proofs/"): b'{"proof": null}'}),
+    (["get", "x"], {("GET", "/api/v1/proofs/"): b'{"proof": {"id": "prf_1", "url": "javascript:alert(1)"}}'}),
+])
+def test_an_answer_that_is_not_what_the_api_sends_is_an_error(run, odd_api, PDF, args, routes):
+    odd_api.handler.routes = routes
+    r = run("proofscene_proof", *[PDF if a == "PDF" else a for a in args], *(FAST if "--publish" in args else []),
+            key="k_ok", base=odd_api.url)
+    assert "Traceback" not in r.err, r.err
+    assert r.code == 1 and r.json["error"] == "bad_answer", r.out
+    assert "None" not in r.out and "published" not in r.json
+    assert "not what" in r.json["message"]
+
+
+@pytest.mark.parametrize("reading", [b'{"job": {"id": "stj_odd2"}}', b"[]", b'{"job": null}'])
+def test_a_reading_answer_without_its_fields_says_wait_again(run, odd_api, PDF, reading):
+    odd_api.handler.routes = {("POST", "/api/v1/jobs"): b'{"job": {"id": "stj_odd2", "status": "queued"}}',
+                              ("GET", "/api/v1/jobs/"): reading}
+    r = run("proofscene_proof", "send", "--file", PDF, "--publish", "--wait-timeout", "5", *FAST, key="k_ok",
+            base=odd_api.url)
+    assert "Traceback" not in r.err, r.err
+    assert r.code == 1 and r.json["error"] == "bad_answer" and r.json["job"]["id"] == "stj_odd2", r.out
+    assert is_command(r.json["next_args"], "wait", "stj_odd2")

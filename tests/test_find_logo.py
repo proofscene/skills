@@ -634,17 +634,162 @@ def test_no_key_lazy_logo_walls_are_seen_through_their_placeholder(run, site, tm
 
 
 @pytest.mark.parametrize("text,brand,named", [("HP logo", "hp", True), ("Dropbox logo", "x", False),
-                                              ("Change the world", "ge", False), ("GE Aerospace", "ge", True)])
+                                              ("Change the world", "ge", False), ("GE Aerospace", "ge", True),
+                                              ("AT&T logo", "att", True), ("H&M", "hm", True),
+                                              ("at the top", "att", False), ("Hm, maybe", "hm", True)])
 def test_short_names_need_a_whole_word(text, brand, named):
     assert fl._names(text, brand) is named
+
+
+def files_of(r):
+    return [f["url"].rsplit("/", 1)[-1] for f in r.json["files"]]
+
+
+def candidate_urls(r):
+    return [c.get("url", "") for c in r.json["candidates"]]
+
+
+def test_no_key_a_header_logo_linked_to_the_companys_other_domain(run, site, tmp_path):
+    """acme.co.uk's header logo links to https://www.acme.com/uk/: the company's own site, not another company's."""
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme.co.uk", "--out", out, "--max", "6", env_extra=on_page(site, "/offsite-home"))
+    assert r.code == 0, r.out + r.err
+    assert [f["found_in"] for f in r.json["files"]] == ["inline-svg", "icon"]
+    assert "#e4572e" in (out / "acme.co.uk.svg").read_text(encoding="utf-8")
+    assert not any("/files/cust" in u for u in candidate_urls(r))
+
+
+def test_no_key_a_short_name_with_punctuation_names_the_company(run, site, tmp_path):
+    r = run("find_logo", "--site", "att.com", "--out", tmp_path / "l", env_extra=on_page(site, "/short-punct"))
+    assert r.code == 0, r.out + r.err
+    assert files_of(r) == ["logo-mark.svg"]
+
+
+@pytest.mark.parametrize("page", ["/tagline", "/tagline-ft", "/tagline-word", "/site-name"])
+def test_no_key_the_title_tagline_is_not_a_name(run, site, tmp_path, page):
+    """'Acme Rockets | Time tracking': a customer's 'Time Doctor logo' does not become the company's."""
+    r = run("find_logo", "--site", "ft.com" if page == "/site-name" else "acme-rockets.com", "--out", tmp_path / "l",
+            "--max", "6", env_extra=on_page(site, page))
+    assert r.code == 0, r.out + r.err
+    assert [f["found_in"] for f in r.json["files"]] == ["inline-svg"]
+    assert not any("/files/cust" in u for u in candidate_urls(r))
+
+
+def test_no_key_a_logo_split_into_mark_and_wordmark_keeps_both(run, site, tmp_path):
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "6", env_extra=on_page(site, "/split"))
+    assert r.code == 0, r.out + r.err
+    assert [f["found_in"] for f in r.json["files"]] == ["inline-svg", "inline-svg"]
+    boxes = sorted(ET.parse(str(out / os.path.basename(f["path"]))).getroot().get("viewBox") for f in r.json["files"])
+    assert boxes == ["0 0 10 10", "0 0 50 10"]
+
+
+def test_no_key_a_header_svg_named_by_its_class(run, site, tmp_path):
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "6", env_extra=on_page(site, "/class-name"))
+    assert r.code == 0, r.out + r.err
+    assert [f["found_in"] for f in r.json["files"]] == ["inline-svg"]
+    assert "#e4572e" in (out / "acme-rockets.com.svg").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("n", range(1, 7))
+def test_no_key_own_logo_labels_that_name_no_one(run, site, tmp_path, n):
+    """'Footer logo', 'Logo Startseite', 'Logo retina' ...: a plain or non-English word is not another company."""
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", env_extra=on_page(site, "/own-label-%d" % n))
+    assert r.code == 0, r.out + r.err
+    assert files_of(r) == ["logo-mark.svg"]
+
+
+def test_no_key_menu_logo_classes_are_logos(run, site, tmp_path):
+    """WordPress and Elementor name the site logo menu-logo and mobile-menu-logo."""
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "6",
+            env_extra=on_page(site, "/menu-logo"))
+    assert r.code == 0, r.out + r.err
+    assert sorted(files_of(r)) == ["acme-mark.svg", "logo-mark.svg"]
+
+
+def test_no_key_own_inline_variants_and_hashed_files_are_not_a_wall(run, site, tmp_path):
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "6", env_extra=on_page(site, "/own-variants"))
+    assert r.code == 0, r.out + r.err
+    files = r.json["files"]
+    assert len(files) == 4, files
+    assert "#e4572e" in (out / "acme-rockets.com.svg").read_text(encoding="utf-8")
+    assert any(f["url"].endswith("/files/logo.3f2a1b.svg") for f in files)
+    # the white footer logo is last and marked for dark backgrounds
+    assert [f["light"] for f in files] == [False, False, False, True]
+
+
+def test_no_key_a_card_companys_home_link_is_a_home_link(run, site, tmp_path):
+    """title="Acme Cards home" on the link to /: only a card's class or id makes a link a card."""
+    r = run("find_logo", "--site", "acmecards.com", "--out", tmp_path / "l", env_extra=on_page(site, "/cards-home"))
+    assert r.code == 0, r.out + r.err
+    assert [f["found_in"] for f in r.json["files"]] == ["inline-svg"]
+
+
+def test_no_key_lazy_pictures_are_read_from_data_attributes_and_picture_sources(run, site, tmp_path):
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "6",
+            env_extra=on_page(site, "/lazy-src"))
+    assert r.code == 0, r.out + r.err
+    urls = candidate_urls(r)
+    assert not any("placeholder" in u for u in urls)
+    assert any(u.endswith("/files/acme-logo.svg") for u in urls) and any(u.endswith("/files/wordmark.svg") for u in urls)
+    assert files_of(r)[0] in ("acme-logo.svg", "wordmark.svg")
+
+
+@pytest.mark.parametrize("prefer", [None, "png"])
+def test_no_key_product_marks_are_not_the_company_logo(run, site, tmp_path, prefer):
+    """apple.com, Codex round 3 finding 8: Apple Watch, Apple Card and Apple Upgrade promo logos were saved."""
+    args = ["--prefer", prefer] if prefer else []
+    r = run("find_logo", "--site", "apple.com", "--out", tmp_path / "l", "--max", "3", *args,
+            env_extra=on_page(site, "/promo"))
+    assert r.code == 0, r.out + r.err
+    assert [f["found_in"] for f in r.json["files"]] == ["inline-svg"]
+    assert not any("promo_logo" in u for u in candidate_urls(r))
+
+
+def test_no_key_sister_brands_are_not_the_company_logo(run, site, tmp_path):
+    """ge.com: GE Vernova and GE HealthCare white wordmarks were saved after the GE monogram."""
+    r = run("find_logo", "--site", "ge.com", "--out", tmp_path / "l", "--max", "3", env_extra=on_page(site, "/sister"))
+    assert r.code == 0, r.out + r.err
+    assert files_of(r) == ["logo.svg"]
+    assert not any("vernova" in u or "hlthcr" in u for u in candidate_urls(r))
+
+
+@pytest.mark.parametrize("page,dark,white", [("/white-first", "acme-logo-nav-black.png", "acme-logo-nav-white.png"),
+                                             ("/white-unnamed", "acme-nav-b.png", "acme-nav-a.png")])
+def test_no_key_the_dark_logo_comes_before_the_white_one(run, site, tmp_path, page, dark, white):
+    """slack.com: the white nav wordmark (a colored mark beside white letters) came first and was not marked light."""
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "3",
+            env_extra=on_page(site, page))
+    assert r.code == 0, r.out + r.err
+    assert files_of(r) == [dark, white]
+    assert [f["light"] for f in r.json["files"]] == [False, True]
+    if page == "/white-unnamed":
+        # with one file asked for, the dark one is still the one saved
+        r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "one", "--max", "1",
+                env_extra=on_page(site, page))
+        assert files_of(r) == [dark]
 
 
 @pytest.mark.parametrize("text,brand,named", [("Acme Rockets home", "acme-rockets", True), ("Tartine Home", "tartinebakery", True),
                                               ("Page d'accueil Nike", "nike", True), ("Home", "homedepot", False),
                                               ("Jumpman", "nike", False), ("Logo", "logoworks", False), ("Nik", "nike", False),
-                                              ("", "nike", False)])
+                                              ("", "nike", False), ("Financial Analytics logo", "Financial Times", False),
+                                              ("Financial Times logo", "Financial Times", True)])
 def test_names_the_company(text, brand, named):
     assert fl._names(text, brand) is named
+
+
+@pytest.mark.parametrize("title,brand,names", [
+    ("Acme Rockets | Time tracking", "acme-rockets", ["acme-rockets", "Acme Rockets"]),
+    ("Harvest | Time tracking", "getharvest", ["getharvest", "Harvest"]),
+    ("Stripe | Financial Infrastructure to Grow Your Revenue", "stripe", ["stripe", "Stripe"])])
+def test_the_title_gives_names_only_where_it_names_the_company(title, brand, names):
+    parser = fl._PageParser("https://example.com/", brand)
+    parser.feed("<html><head><title>%s</title></head><body></body></html>" % html.escape(title))
+    parser.close()
+    assert fl._page_names(parser, brand) == names
 
 
 def test_png_light_reads_the_visible_pixels():
@@ -945,3 +1090,107 @@ def test_time_options_are_finite_and_positive(run, value):
     for option in ("--timeout", "--time-limit"):
         r = run("find_logo", "--site", "stripe.com", option, value)
         assert r.code == 2 and "Traceback" not in r.err and option in r.err
+
+
+# ---------------------------------------------------------------- found on the 124-site corpus (2026-11-30)
+
+def test_no_key_a_symbol_after_many_svgs_is_found(run, site, tmp_path):
+    """spiegel.de: the logo's <symbol> sat after the first 120 SVGs, so the header logo drew nothing."""
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, env_extra=on_page(site, "/late-sprite"))
+    assert r.code == 0, r.out + r.err
+    assert "#e4572e" in (out / "acme-rockets.com.svg").read_text(encoding="utf-8")
+
+
+def test_no_key_a_symbol_in_another_file_is_read_from_it(run, site, tmp_path):
+    """tchibo.de: <use href="/static/svgs/tchibo.svg#svg"> saved an empty SVG."""
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, env_extra=on_page(site, "/ext-sprite"))
+    assert r.code == 0, r.out + r.err
+    root = ET.fromstring((out / "acme-rockets.com.svg").read_text(encoding="utf-8"))
+    paths = [el for el in root.iter() if el.tag.endswith("}path")]
+    assert [p.get("fill") for p in paths] == ["#c0a468"]
+    # drawn in place as a nested <svg> with the symbol's own box, so tools that cannot follow <use> draw it too
+    assert not any(el.tag.endswith(("}use", "}symbol")) for el in root.iter())
+    assert "/files/sprite.svg" in [p for p, _ in site.requests]
+
+
+def test_no_key_colors_from_the_pages_css(run, site, tmp_path):
+    """wise.com: fill="var(--x)" and miro.com: a class the page's CSS fills; both saved files that drew nothing."""
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "6", env_extra=on_page(site, "/css-paint"))
+    assert r.code == 0, r.out + r.err
+    svgs = [(out / os.path.basename(f["path"])).read_text(encoding="utf-8") for f in r.json["files"]]
+    assert len(svgs) == 2
+    assert any('fill="#0a7d32"' in s and 'fill="currentColor"' in s for s in svgs)
+    assert any('class="tw:fill-primary"' in s and 'fill="currentColor"' in s for s in svgs)
+    assert not any("var(" in s for s in svgs)
+
+
+def test_no_key_the_body_class_is_not_a_logo(run, site, tmp_path):
+    """elementor.com: WordPress's wp-custom-logo on <body> made a chat button near the top a logo."""
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "6",
+            env_extra=on_page(site, "/body-class"))
+    assert r.code == 0, r.out + r.err
+    assert not any("/files/cust" in u for u in candidate_urls(r))
+
+
+def test_no_key_a_logo_set_in_a_script(run, site, tmp_path):
+    """magnoliabakery.com draws its page with JavaScript and sets logo_svg; a brand list and a review widget's
+    logoUrl are not the company's logo."""
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, "--max", "6", env_extra=on_page(site, "/script-logo"))
+    assert r.code == 0, r.out + r.err
+    assert [f["found_in"] for f in r.json["files"]] == ["script"]
+    assert "#e4572e" in (out / "acme-rockets.com.svg").read_text(encoding="utf-8")
+    assert not any("/files/cust" in u or "trustpilot" in u for u in candidate_urls(r))
+
+
+def test_no_key_structured_logos_of_other_names(run, site, tmp_path):
+    """intercom.com's JSON-LD also gives its product Fin's logo; themeisle.com's og:logo is a web agency's."""
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "6",
+            env_extra=on_page(site, "/structured"))
+    assert r.code == 0, r.out + r.err
+    assert files_of(r) == ["logo-mark.svg"]
+    assert not any("cust2" in u or "VertiStudio" in u for u in candidate_urls(r))
+
+
+def test_no_key_links_to_anchors_are_not_home_links(run, site, tmp_path):
+    """ford.com: "Pre-Qualify logo" icons in links to /#prequalify counted as pictures in the home link."""
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "6",
+            env_extra=on_page(site, "/anchor-links"))
+    assert r.code == 0, r.out + r.err
+    assert [f["found_in"] for f in r.json["files"]] == ["inline-svg"]
+    assert not any("/files/cust" in u for u in candidate_urls(r))
+
+
+def test_no_key_many_icon_sizes_do_not_use_up_the_downloads(run, site, tmp_path):
+    """otto.de: twelve sizes of one opaque app icon used up the downloads before its SVG favicon."""
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--prefer", "png",
+            env_extra=on_page(site, "/icon-sizes"))
+    assert r.code == 0, r.out + r.err
+    assert files_of(r) == ["icon.svg"]
+    assert len([p for p, _ in site.requests if p.startswith("/files/touch.png")]) <= 2
+
+
+def test_no_key_white_on_a_badge_or_a_white_face_is_not_a_white_logo(run, site, tmp_path):
+    """ford.com's white script on a blue oval and notion.com's white cube with a black outline were marked light."""
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "6",
+            env_extra=on_page(site, "/badges"))
+    assert r.code == 0, r.out + r.err
+    assert [f["light"] for f in r.json["files"]] == [False, False]
+
+
+def test_light_is_mostly_white():
+    from mock_site import white_png, wordmark_png
+    # letters are drawn with many strokes (a tile or a face with a few)
+    zigzag = b"".join(b"l2 %d" % (41 if i % 2 else -41) for i in range(18))
+    white_letters = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 114 41"><path fill="#fff" d="M0 41' +
+                     zigzag + b'z M80 41' + zigzag + b'z"/><path fill="#E61E14" d="M40 0h40v41H40z"/></svg>')
+    tile = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#fff"/>' \
+           b'<path fill="#0061fe" d="M16 16h32v32H16z"/></svg>'
+    assert fl._svg_is_light(white_letters) is True      # nos.nl: white letters around a red O
+    assert fl._svg_is_light(tile) is False              # dropbox.com: a white tile behind the mark
+    assert fl.png_light(fl.png_info(wordmark_png(240, 60, b"\xff\xff\xff"))) is True
+    assert fl.png_light(fl.png_info(wordmark_png(240, 60, b"\x1d\x1c\x1d"))) is False
+    assert fl.png_light(fl.png_info(white_png(64, 64))) is True

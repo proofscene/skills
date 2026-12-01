@@ -1,22 +1,40 @@
 # Evals
 
-Cases for `claude plugin eval`. One folder per case: `prompt.md` (frontmatter and the prompt) and `graders/*.md`.
-MCP stand-ins live in `mocks/proofscene/`; they echo the website, goal and material the agent asked for.
+Cases for `claude plugin eval`. One folder per case: `prompt.md` (frontmatter and the prompt) and `graders/*.md`; a
+case that starts from real files also has `case.yaml` and `fixture.sh`. Every case is tagged `positive` or `negative`
+and with the skill it targets (`tags: [positive, 3d-logo-animation]`), so `--tag 3d-logo-animation` runs one skill.
+
+## MCP stand-ins
+
+`mocks/proofscene/` answers for the Proofscene MCP server, and each answer depends on the call:
+
+- `show_logo_in_3d` needs `website` as a bare lowercase host and a `goal`, and returns only the route for that goal
+  (`fixtures/<goal>.txt`). The 3D cases have their own mock in `<case>/mocks/proofscene/` that requires the exact site,
+  goal and, for the gold reel, the finish: any other call ends the run with score 0 (`aborted` in the result).
+- `explain_3d_proofs` needs a `product` and answers for it; the key-card and packaging cases require that product.
+- `find_company_logo` echoes the website.
 
 ## What a pass means
 
 A positive case passes only on observable output, never on "the skill fired":
 
-- **File cases** (logo finder, white footer, logo wall, web AR embed, order-system hook): the prompt names the output
-  path. `file_exists` graders check the file was written, `regex` graders with `target: {source: file, path: ...}`
-  read its contents (valid SVG with a viewBox and no scripts, white fill, a `<model-viewer>` element with a pinned
-  version, `ios-src` and `ar`, a hook that reserves first and sends to the reserved `--proof-id`), and an `llm`
-  grader looks at the PNG or the wall HTML. Logo cases also require the `<host>.logo.json` manifest with
-  `"source": "site"` and `"via": "local"`.
+- **File cases** (logo finder, white footer, logo wall, web AR embed, hero video, order-system hook): the prompt names
+  the output path. `file_exists` graders check the file was written, `regex` graders with
+  `target: {source: file, path: ...}` read its contents (valid SVG with a viewBox and no scripts, white fill, a
+  `<model-viewer>` element with a pinned version, `ios-src` and `ar`, a hook that reserves first and sends to the
+  reserved `--proof-id`), and an `llm` grader looks at the PNG or the wall HTML. Logo cases also require the
+  `<host>.logo.json` manifest with `"source": "site"` and `"via": "local"`.
+- **Real export cases** (web AR, hero video, STL check, proof check): `fixture.sh` puts real files in the workspace
+  first (a glTF 2.0 GLB and its USDZ, an H.264 MP4 at 1920 x 1080, a binary STL 80 mm wide, the hosted sample proof
+  sheet). The page must reference those files and no other model or video file, a `tool_used` grader requires the
+  skill's own tool to read them (`embed_snippet.py`, `stl_info.py`, `proof_preflight.py`), and `trace` graders require
+  what the tool measured (1920 x 1080 and 6 seconds, `glb` and `usdz` true, `width_matches: false`, the job number).
+  `tests/test_evals.py` runs the same tools on the same files and checks the graders against their output.
 - **Reply cases** (3D print, reel, intro, GIF, print-proof how-to, sample proof, send sheet): the exact link must be in
   the reply, built from the site asked for (`...?site=<host>` with `ref=skill-...` or `ref=assistant-app`), plus the
   settings or command that case needs (`1080 x 1920`, `--client "Alder House" --password harbor`, the API key steps).
-- **Negative cases**: no Skill call, and the reply must answer the question without mentioning Proofscene.
+- **Negative cases** (at least two per skill): no Skill call in either arm, and the reply must answer the question
+  without mentioning Proofscene.
 - `skill-fired` stays in every positive case as a with-only indicator. Under `--ablation with-without` it is reported
   but not scored.
 
@@ -24,10 +42,15 @@ Content graders need a literal path (globs work only in `file_exists`), so promp
 
 ## Running
 
+The suite needs a shell (`Bash`), and a shell needs an OS sandbox: Linux with `bubblewrap` and `socat`, or macOS.
+`--scaffold` runs the cases' `fixture.sh`; the hosted sample proof sheet and the logo cases' company homepages need the
+network, hence `WebFetch(domain:*)`:
+
 ```bash
-claude plugin eval . --runs 1 --model sonnet --allow-tools Bash Write Edit WebFetch --trust-plugin --no-publish --json results.json
+claude plugin eval . --trust-plugin --no-publish --scaffold --runs 3 --model sonnet --judge-model haiku \
+  --allow-tools Bash Write Edit WebFetch "WebFetch(domain:*)" --max-cost-usd 40 --json results.json
 ```
 
-`Bash` needs an OS sandbox backend. Linux, macOS and CI have one. Where the runner reports "no sandbox backend" (for
-example Windows with the sandbox feature off) drop `Bash` from `--allow-tools`: the reply cases and the cases an agent
-can finish by writing files itself still run, and the script-driven file cases then fail honestly.
+On GitHub, `.github/workflows/evals.yml` does exactly this on a manual start (Actions > evals > Run workflow: model,
+runs per case, a case glob and a cost ceiling) with the `ANTHROPIC_API_KEY` repository secret, and uploads the result,
+the HTML report and the traces (any file holding a credential is removed first).

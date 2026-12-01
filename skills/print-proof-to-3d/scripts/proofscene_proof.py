@@ -6,12 +6,15 @@ Commands:
   send      send a proof PDF (--file) or its address (--url); with --publish, wait for the reading and publish the link
   wait      follow a sent proof until it is read (queued, running, syncing -> ready or error)
   publish   publish a read proof on a new or reserved link, with an optional title, client name and password
-  reserve   reserve a link before the proof exists (order systems: a retry with the same --slug reuses the link)
+  reserve   reserve a link before the proof exists (order systems: a retry with the same --slug, title, client name
+            and product type reuses a link without a password)
   get       read one link by its id (prf_...) or its link code
   list      list the workspace's links, newest first
 
 Reads the API key from PROOFSCENE_API_KEY (the environment, else a .env file in the current folder) and sends it
-only to proofscene.com. Never prints the key.
+only to proofscene.com. Never prints or writes the key, nor anything shaped like a Proofscene key.
+Every follow-up command it prints is complete: "next_args" is the whole argument list (this Python, this script, the
+arguments), ready to run as it is; "next" is the same command as one line for the shell.
 Python 3.9+ standard library only.
 """
 import argparse
@@ -47,7 +50,7 @@ EXIT = {"ok": 0, "error": 1, "input": 2, "no_key": 3, "auth": 4, "verify": 5, "q
 
 EPILOG = """exit codes:
    0  done
-   1  network or unexpected error
+   1  network or unexpected error, or an answer that is not what the Proofscene API sends (bad_answer)
    2  bad arguments (a wait or timeout that is not a number of seconds above 0, an address Proofscene does not
       fetch), a missing file or not a PDF (checked before any upload)
    3  no key in PROOFSCENE_API_KEY (or .env): the JSON carries the how-it-works and demo links
@@ -58,9 +61,10 @@ EPILOG = """exit codes:
    8  the PDF is over 32 MB (checked before upload), or 413
    9  the reading failed, or the wait ran out of time
   10  the reading has warnings (send --publish or publish): show them to the person, and once they confirm run the
-      "next" command from the JSON (it adds --yes)
+      "next" command from the JSON (publish ... --yes)
   11  409 conflict (slug_taken, job_not_ready, publish_in_studio, link_attached, name_required, ...), or reserve
-      found the link code taken by a link with another title, client name or password ("differs")
+      found the link code taken by a link with another title, client name, product type or password, or by a link
+      with a password, which is never reused ("differs" and "fix")
   12  404 not found
   13  400, 411, 415 or 422 refused (the message says why)
   14  502 or 503: try again in a minute
@@ -111,6 +115,8 @@ MESSAGES = {
     "url_timeout": "The address took too long to give the file. Try again, or upload the file itself.",
     "engine_unreachable": "Reading could not start. Send the proof again in a minute.",
     "viewer_unavailable": "Publishing could not finish. Try again in a minute.",
+    "bad_answer": "Proofscene sent an answer that is not what its API sends (%s), so nothing was taken from it. Try "
+                  "again in a minute.",
 }
 
 STATUS_EXIT = {400: "refused", 401: "auth", 402: "quota", 403: "verify", 404: "not_found", 409: "conflict", 411: "refused",
@@ -123,6 +129,10 @@ class ApiError(Exception):
         self.status = status
         self.body = body if isinstance(body, dict) else {}
         self.code = str(self.body.get("error") or "http_%d" % status)
+
+
+class BadAnswer(Exception):
+    """A 2xx answer that is not what the API sends (not JSON, or without the job, link or field the command needs)."""
 
 
 # what an API key is made of: printable ASCII, no spaces (a key pasted with a line break would break the request
@@ -155,15 +165,52 @@ def load_key():
     return ""
 
 
+# a Proofscene API key: ps_ and live_ (or test_), then letters and digits (36 in a live key); its first 15 characters
+# are the key's "prefix"
+PROOFSCENE_KEY_RE = re.compile(r"ps_(?:live|test)_[A-Za-z0-9]*", re.I)
+KEY_REMOVED = "[key removed]"
+_SECRETS = []  # the key in use: removed from everything printed or written
+
+
+def is_proofscene_key(key):
+    """A Proofscene key (it starts with ps_): it goes to https://proofscene.com only, never to a test server."""
+    return "ps_" in (key or "").lower()
+
+
+def use_key(key):
+    """Remember the key in use, so redact() removes it (a key under 4 characters is not a key at all)."""
+    del _SECRETS[:]
+    if key and len(key) >= 4:
+        _SECRETS.append(key)
+    return key
+
+
+def redact(value):
+    """The value with the key in use, and anything shaped like a Proofscene key, replaced in every string, list and
+    dict (keys included): run on all the script prints, error messages too, and all it writes."""
+    if isinstance(value, str):
+        for secret in _SECRETS:
+            value = value.replace(secret, KEY_REMOVED)
+        return PROOFSCENE_KEY_RE.sub(KEY_REMOVED, value)
+    if isinstance(value, dict):
+        return {redact(k): redact(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact(v) for v in value]
+    return value
+
+
 _IGNORED_BASE_NOTED = []
 
 
-def api_base():
+def api_base(key=""):
     """The API address: https://proofscene.com. A local test server (http on 127.0.0.1 or localhost) is used only when
-    PROOFSCENE_TEST_SERVER=1 is set too; any other PROOFSCENE_API_BASE is ignored, so the key never goes elsewhere."""
+    PROOFSCENE_TEST_SERVER=1 is set too, and only with a test key: a Proofscene key (ps_...) always goes to
+    https://proofscene.com. Any other PROOFSCENE_API_BASE is ignored, so the key never goes elsewhere."""
     base = os.environ.get("PROOFSCENE_API_BASE", "").strip().rstrip("/")
     if not base or base == API_BASE:
         return API_BASE
+    if is_proofscene_key(key):
+        return _ignored_base()
     try:
         parts = urllib.parse.urlsplit(base)
         parts.port  # noqa: B018 (raises ValueError on a bad port)
@@ -173,9 +220,14 @@ def api_base():
             and parts.hostname in ("127.0.0.1", "localhost") and parts.path in ("", "/") and not parts.query
             and not parts.username):
         return base
+    return _ignored_base()
+
+
+def _ignored_base():
     if not _IGNORED_BASE_NOTED:
         _IGNORED_BASE_NOTED.append(True)
-        sys.stderr.write("proofscene_proof.py: PROOFSCENE_API_BASE is ignored; the key goes to %s only.\n" % API_BASE)
+        sys.stderr.write(redact("proofscene_proof.py: PROOFSCENE_API_BASE is ignored; the key goes to %s only.\n"
+                                % API_BASE))
     return API_BASE
 
 
@@ -207,7 +259,7 @@ class Client:
     def __init__(self, key, timeout):
         self.key = key
         self.timeout = timeout
-        self.base = api_base()
+        self.base = api_base(key)
 
     def call(self, method, path, body=None, content_type=None, query=None, timeout=None):
         url = self.base + path + ("?" + urllib.parse.urlencode(query) if query else "")
@@ -223,20 +275,52 @@ class Client:
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with API_OPENER.open(req, timeout=timeout or self.timeout) as res:
-                raw = res.read(4 * 1024 * 1024).decode("utf-8") or "{}"
-                return json.loads(raw)
+                raw = res.read(4 * 1024 * 1024)
         except urllib.error.HTTPError as e:
             try:
                 parsed = json.loads(e.read(65536).decode("utf-8") or "{}")
             except (ValueError, UnicodeDecodeError):
                 parsed = {}
             raise ApiError(e.code, parsed)
+        try:
+            answer = json.loads(raw.decode("utf-8") or "{}")
+        except ValueError:  # (UnicodeDecodeError is a ValueError too)
+            raise BadAnswer("not JSON")
+        if not isinstance(answer, dict):
+            raise BadAnswer("not a JSON object")
+        return answer
+
+
+# ---------------------------------------------------------------- what the API must answer
+
+def valid_proof(p):
+    """A link as the API sends it: an id and an http(s) address."""
+    return (isinstance(p, dict) and isinstance(p.get("id"), str) and bool(p["id"]) and isinstance(p.get("url"), str)
+            and p["url"].startswith(("https://", "http://")))
+
+
+def need_proof(answer):
+    """The answer's link (proof), or BadAnswer."""
+    if not valid_proof(answer.get("proof")):
+        raise BadAnswer("the answer has no link with an id and an address")
+    return answer["proof"]
+
+
+def need_job(answer):
+    """The answer's job, with its id (stj_...) and status, or BadAnswer."""
+    job = answer.get("job")
+    if not isinstance(job, dict) or not isinstance(job.get("id"), str) or not JOB_RE.match(job["id"]):
+        raise BadAnswer("the answer has no job id")
+    if not isinstance(job.get("status"), str) or not job["status"]:
+        raise BadAnswer("the job has no status")
+    return job
 
 
 # ---------------------------------------------------------------- output
 
 def emit(obj, code="ok"):
-    sys.stdout.write(json.dumps(obj, indent=2, ensure_ascii=True) + "\n")
+    # (the key, and anything shaped like a Proofscene key, never reaches the output, even when an answer carries it)
+    sys.stdout.write(json.dumps(redact(obj), indent=2, ensure_ascii=True) + "\n")
     return EXIT[code]
 
 
@@ -273,12 +357,12 @@ def job_out(j):
     return out
 
 
-def check_link(url, timeout):
+def check_link(url, timeout, base=None):
     """Open the published link (no key is sent) and say whether it opens and whether it asks for a password."""
     if not isinstance(url, str) or not url.startswith(("https://", "http://")):
         return {"opens": False, "reason": "no link"}
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
-    if api_base() == API_BASE and not (url.startswith("https://") and (host == "proofscene.com" or host.endswith(".proofscene.com"))):
+    if (base or api_base()) == API_BASE and not (url.startswith("https://") and (host == "proofscene.com" or host.endswith(".proofscene.com"))):
         return {"opens": None, "reason": "not checked: the link is not on proofscene.com; open it in a browser"}
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
     try:
@@ -308,8 +392,10 @@ def asks_password(page):
 
 def cmd_me(c, args):
     me = c.call("GET", "/api/v1/me")
-    company = me.get("company") or {}
-    key = me.get("key") or {}
+    company = me.get("company")
+    if not isinstance(company, dict):
+        raise BadAnswer("the answer has no workspace")
+    key = me.get("key") if isinstance(me.get("key"), dict) else {}
     out = {"company": {k: company.get(k) for k in ("slug", "name", "link_base", "plan", "name_required") if k in company},
            "key_name": key.get("name")}
     if company.get("name_required"):
@@ -368,8 +454,8 @@ def poll(c, job_id, timeout, interval):
             return last or {"id": job_id, "status": "unknown"}, True
         try:
             # no single request may run past the deadline
-            last = c.call("GET", "/api/v1/jobs/" + urllib.parse.quote(job_id, safe=""),
-                          timeout=max(0.1, min(c.timeout, left))).get("job") or {}
+            last = need_job(c.call("GET", "/api/v1/jobs/" + urllib.parse.quote(job_id, safe=""),
+                                   timeout=max(0.1, min(c.timeout, left))))
             answered, misses = True, 0
         except ApiError as e:
             if e.status < 500 or not answered or misses >= NETWORK_RETRIES:
@@ -411,10 +497,10 @@ def publish_body(args, proof_id=None):
 
 def do_publish(c, args, job_id, proof_id=None):
     res = c.call("POST", "/api/v1/jobs/%s/publish" % urllib.parse.quote(job_id, safe=""), body=publish_body(args, proof_id))
-    proof = proof_out(res.get("proof"))
+    proof = proof_out(need_proof(res))
     out = {"published": True, "job": job_id, "rev": res.get("rev"), "proof": proof}
-    if proof and not args.no_check:
-        out["check"] = check_link(proof.get("url"), c.timeout)
+    if not args.no_check:
+        out["check"] = check_link(proof.get("url"), c.timeout, c.base)
     return out
 
 
@@ -436,44 +522,80 @@ def publish_args(args, job_id):
     return argv
 
 
-def next_step(argv):
-    """The next command twice: as one line (quoted for a POSIX shell) and as an argument list to pass as it is."""
-    return {"next": " ".join(shlex.quote(a) for a in argv), "next_args": argv}
+# a word PowerShell passes on as it is, without quotes: it starts with a letter (after an option's dashes), so it is
+# never read as a number (10MB, 1e5), and holds no $ ` ' " , ; & | < > ( ) { } @ # or spaces
+_PS_WORD_RE = re.compile(r"^-{0,2}[A-Za-z_][A-Za-z0-9_./:\\=-]*$")
+
+
+def _ps_quote(arg):
+    """One argument for PowerShell: as it is when plain, else in single quotes, where nothing is expanded ($ and `
+    stay as they are) and a single quote (PowerShell also counts the curly ones) is written twice."""
+    if _PS_WORD_RE.match(arg):
+        return arg
+    return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", arg) + "'"
+
+
+def shell_line(argv, keep=()):
+    """The command as one line for the shell this script ran in: PowerShell on Windows (& runs the program), sh, bash
+    or zsh elsewhere and in Git Bash. Values in keep (placeholders such as <proof.pdf>) are left unquoted."""
+    if os.name == "nt" and not os.environ.get("MSYSTEM"):
+        return "& " + " ".join(a if a in keep else _ps_quote(a) for a in argv)
+    return " ".join(a if a in keep else shlex.quote(a) for a in argv)
+
+
+def command(argv, keep=()):
+    """A command of this script, complete: this Python, this script by its full path, then argv. Returned as the
+    argument list (run it as it is: subprocess.run(args)) and as one line for the shell."""
+    full = [sys.executable or "python3", os.path.abspath(__file__)] + [str(a) for a in argv]
+    return full, shell_line(full, keep)
+
+
+def next_step(argv, name="next"):
+    """{"next": the one-line command, "next_args": the same command as a complete argument list}."""
+    full, line = command(argv)
+    return {name: line, name + "_args": full}
 
 
 def finish_reading(c, args, job):
-    """Wait for the reading, show it, and publish when asked (warnings need --yes first)."""
+    """Wait for the reading and show it. With send --publish, publish a reading without warnings; a reading with
+    warnings is never published here: it is shown, and the next command (publish ... --yes) runs once the person
+    confirmed it."""
     job_id = job["id"]
+    wait_again = next_step(["wait", job_id])
     try:
         job, timed_out = poll(c, job_id, args.wait_timeout, args.interval)
     except WaitInterrupted as e:
-        return emit({"error": "network", "job": {"id": e.job_id}, "message": "Lost the connection to proofscene.com "
-                     "while following the reading (%s). The proof is still being read there; when the connection is "
-                     "back, run: wait %s" % (e, e.job_id)}, "error")
+        return emit(dict({"error": "network", "job": {"id": e.job_id}, "message": "Lost the connection to "
+                          "proofscene.com while following the reading (%s). The proof is still being read there; when "
+                          "the connection is back, run: wait %s" % (e, e.job_id)}, **wait_again), "error")
     except ApiError as e:
         if e.status < 500:
             raise
         # Proofscene kept answering 5xx while the reading was followed: the proof is not lost, so never send it again
-        return emit({"error": e.code, "status": e.status, "job": {"id": job_id}, "message": "Proofscene could not "
-                     "answer while the reading was followed. Run this in a minute: wait %s" % job_id}, "server")
+        return emit(dict({"error": e.code, "status": e.status, "job": {"id": job_id}, "message": "Proofscene could "
+                          "not answer while the reading was followed. Run this in a minute: wait %s" % job_id},
+                         **wait_again), "server")
+    except BadAnswer as e:
+        return emit(dict({"error": "bad_answer", "job": {"id": job_id}, "message": MESSAGES["bad_answer"] % e +
+                          " The proof is still being read there: wait %s" % job_id}, **wait_again), "error")
     shown = job_out(job)
     if timed_out:
-        return emit({"error": "wait_timeout", "job": shown, "message": "Still being read after %d s. Run: wait %s"
-                     % (args.wait_timeout, job.get("id"))}, "failed")
+        return emit(dict({"error": "wait_timeout", "job": shown, "message": "Still being read after %d s. Run: wait %s"
+                          % (args.wait_timeout, job_id)}, **wait_again), "failed")
     if job.get("status") == "error":
-        problem = job.get("problem") or {}
-        msg = " ".join(x for x in (problem.get("message"), problem.get("fix")) if x) or "The proof could not be read."
-        return emit({"error": "reading_failed", "job": shown, "message": msg}, "failed")
+        problem = job.get("problem") if isinstance(job.get("problem"), dict) else {}
+        msg = " ".join(x for x in (problem.get("message"), problem.get("fix")) if isinstance(x, str) and x)
+        return emit({"error": "reading_failed", "job": shown, "message": msg or "The proof could not be read."}, "failed")
     if not args.publish:
-        return emit(dict({"job": shown}, **next_step(publish_args(args, job.get("id") or job_id))))
-    if job.get("published") and isinstance(job.get("proof"), dict):
-        return emit({"published": True, "job": job.get("id"), "proof": proof_out(job["proof"])})
-    if job.get("warnings") and not args.yes:
+        return emit(dict({"job": shown}, **next_step(publish_args(args, job_id))))
+    if job.get("published") and valid_proof(job.get("proof")):
+        return emit({"published": True, "job": job_id, "proof": proof_out(job["proof"])})
+    if job.get("warnings"):
         out = {"needs_confirmation": True, "job": shown, "message": "The reading has warnings. Show them to the "
                "person, and publish only after they confirm, with the next command: it keeps the link code, title, "
                "client name and password of this send, and adds --yes."}
-        return emit(dict(out, **next_step(publish_args(args, job.get("id") or job_id) + ["--yes"])), "confirm")
-    return emit(do_publish(c, args, job["id"], args.proof_id))
+        return emit(dict(out, **next_step(publish_args(args, job_id) + ["--yes"])), "confirm")
+    return emit(do_publish(c, args, job_id, args.proof_id))
 
 
 def cmd_send(c, args):
@@ -508,17 +630,16 @@ def cmd_send(c, args):
         if e.code == "link_attached" and args.proof_id:
             # a retry for a reserved link that already has its proof: report that link, make nothing new
             try:
-                proof = c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(args.proof_id, safe="")).get("proof")
-            except ApiError:
+                proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(args.proof_id, safe="")))
+            except (ApiError, BadAnswer):
                 proof = None
             return emit({"already_attached": True, "proof": proof_out(proof), "message": MESSAGES["link_attached"]})
         return fail(e)
-    job = res.get("job") or {}
+    job = need_job(res)
     if not args.publish and not args.wait:
         # two steps: wait, then publish with every link option given here
-        then = next_step(publish_args(args, job.get("id")))
-        return emit(dict({"job": job_out(job), "then": then["next"], "then_args": then["next_args"]},
-                         **next_step(["wait", str(job.get("id"))])))
+        return emit(dict({"job": job_out(job)}, **dict(next_step(["wait", job["id"]]),
+                                                       **next_step(publish_args(args, job["id"]), "then"))))
     return finish_reading(c, args, job)
 
 
@@ -564,7 +685,7 @@ def cmd_publish(c, args):
     if args.password is not None and len(args.password) < 4:
         return emit({"error": "weak_password", "message": MESSAGES["weak_password"]}, "input")
     # read the job first: warnings are shown and confirmed before anything goes live
-    job = c.call("GET", "/api/v1/jobs/" + urllib.parse.quote(args.job, safe="")).get("job") or {}
+    job = need_job(c.call("GET", "/api/v1/jobs/" + urllib.parse.quote(args.job, safe="")))
     if job.get("warnings") and not args.yes:
         out = {"needs_confirmation": True, "job": job_out(job), "message": "The reading has warnings. Show them to the "
                "person, and publish only after they confirm, with the next command (it adds --yes)."}
@@ -581,55 +702,76 @@ def cmd_reserve(c, args):
                               ("product_type", args.product_type), ("password", args.password)) if v}
     try:
         res = c.call("POST", "/api/v1/proofs", body=body)
-        return emit({"reserved": True, "reused": False, "proof": proof_out(res.get("proof"))})
     except ApiError as e:
         if e.code == "slug_taken" and args.slug and not args.no_reuse:
-            proof = c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(args.slug, safe="")).get("proof")
-            return reuse(args, proof_out(proof) or {})
+            proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(args.slug, safe="")))
+            return reuse(args, proof_out(proof))
         return fail(e)
+    return emit({"reserved": True, "reused": False, "proof": proof_out(need_proof(res))})
+
+
+def _same_text(value, stored, cap):
+    """The request's value and the link's, compared as the API stores them (trimmed, cut to cap, empty = none)."""
+    def norm(v):
+        return v.strip()[:cap] if isinstance(v, str) else ""
+    return norm(value) == norm(stored)
 
 
 def reuse(args, proof):
-    """A taken --slug is reused only when the link is the one this request describes: the same title, client name
-    and password protection (a retry of the same reserve). Anything else stops (exit 11), so a link code is never
-    shared across orders or clients by accident.
+    """A taken --slug is reused only when the link is the one this request describes: the same title, client name and
+    product type, and no password (a retry of the same reserve). A link with a password is never reused, because its
+    password cannot be compared with the request's. Anything else stops (exit 11), so a link code is never shared
+    across orders, products or clients by accident.
 
     The API has no route to change a link before its proof is published; title, client name and password are set
     when the proof is published onto the link (publish or send --publish with --proof-id).
     """
-    differs = []
-    if (args.title or "") != (proof.get("title") or ""):
-        differs.append("title")
-    if (args.client or "") != (proof.get("client_name") or ""):
-        differs.append("client")
-    if bool(args.password) != bool(proof.get("protected")):
+    differs = [name for name, field, cap in (("title", "title", 120), ("client", "client_name", 120),
+                                             ("product_type", "product_type", 60))
+               if not _same_text(getattr(args, name, None), proof.get(field), cap)]
+    protected = proof.get("protected") is not False  # (a link that does not say it is open counts as protected)
+    if protected or args.password:
         differs.append("password")
     if not differs:
         return emit({"reserved": True, "reused": True, "proof": proof,
                      "message": "A link with this code already exists for this same request, so it was reused (no "
                                 "second link)."})
-    out = {"reserved": False, "reused": False, "proof": proof}
-    fix = ["send", "--file", "<proof.pdf>", "--proof-id", proof.get("id") or "<prf_...>", "--publish"]
-    for flag, name in (("--title", "title"), ("--client", "client"), ("--password", "password")):
-        if getattr(args, name, None):
-            fix += [flag, getattr(args, name)]
-    names = [{"title": "title", "client": "client name", "password": "password"}[d] for d in differs]
+    out = {"reserved": False, "reused": False, "proof": proof, "error": "link_differs", "differs": differs}
+    names = [{"title": "title", "client": "client name", "product_type": "product type", "password": "password"}[d]
+             for d in differs]
     listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-    out.update({"error": "link_differs", "differs": differs,
-                "message": "A link with this code already exists and its %s %s not match this request, so it was "
-                           "not reused and nothing was changed. If it is the same order, the fix command sets this "
-                           "request's settings when the proof is published onto it (--proof-id %s); for another "
-                           "order, reserve a new link code." % (listed, "does" if len(names) == 1 else "do",
-                                                                proof.get("id")),
-                "fix": " ".join(a if a.startswith("<") else shlex.quote(a) for a in fix), "fix_args": fix})
+    if protected:
+        get_args, get_line = command(["get", proof["id"]])
+        out.update({"message": "A link with this code already exists and has a password. A link with a password is "
+                               "never reused, because its password cannot be compared with this request, so nothing "
+                               "was reused and nothing was changed.",
+                    "fix": "Reserve with another --slug, or read the existing link as it is with get: " + get_line,
+                    "fix_args": get_args})
+    elif "product_type" in differs:
+        out.update({"message": "A link with this code already exists and its %s %s not match this request (it is for "
+                               "another product type), so it was not reused and nothing was changed."
+                               % (listed, "does" if len(names) == 1 else "do"),
+                    "fix": "Reserve this product with another --slug (a new link code)."})
+    else:
+        fix = ["send", "--file", "<proof.pdf>", "--proof-id", proof["id"], "--publish"]
+        for flag, name in (("--title", "title"), ("--client", "client"), ("--password", "password")):
+            if getattr(args, name, None):
+                fix += [flag, getattr(args, name)]
+        fix_args, fix_line = command(fix, keep=("<proof.pdf>",))
+        out.update({"message": "A link with this code already exists and its %s %s not match this request, so it was "
+                               "not reused and nothing was changed. If it is the same order, the fix command sets this "
+                               "request's settings when the proof is published onto it (--proof-id %s); for another "
+                               "order, reserve a new link code." % (listed, "does" if len(names) == 1 else "do",
+                                                                    proof["id"]),
+                    "fix": fix_line, "fix_args": fix_args})
     return emit(out, "conflict")
 
 
 def cmd_get(c, args):
     res = c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(args.proof, safe=""))
-    out = {"proof": proof_out(res.get("proof"))}
-    if args.check and out["proof"]:
-        out["check"] = check_link(out["proof"].get("url"), c.timeout)
+    out = {"proof": proof_out(need_proof(res))}
+    if args.check:
+        out["check"] = check_link(out["proof"].get("url"), c.timeout, c.base)
     return emit(out)
 
 
@@ -638,7 +780,12 @@ def cmd_list(c, args):
     if args.before:
         query["before"] = args.before
     res = c.call("GET", "/api/v1/proofs", query=query)
-    return emit({"proofs": [proof_out(p) for p in res.get("proofs") or []], "next": res.get("next")})
+    proofs, more = res.get("proofs"), res.get("next")
+    if not isinstance(proofs, list) or not all(valid_proof(p) for p in proofs):
+        raise BadAnswer("the answer has no list of links")
+    if more is not None and not isinstance(more, str):
+        raise BadAnswer("the next page is not a text value")
+    return emit({"proofs": [proof_out(p) for p in proofs], "next": more})
 
 
 def seconds(limit):
@@ -686,7 +833,7 @@ def build_parser():
     s.add_argument("--proof-id", help="put the proof on a link reserved before (prf_...)")
     s.add_argument("--publish", action="store_true", help="wait for the reading, then publish the link")
     s.add_argument("--wait", action="store_true", help="wait for the reading and show it, without publishing")
-    s.add_argument("--yes", action="store_true", help="publish even when the reading has warnings (after the person confirmed)")
+    # (no --yes here: a reading with warnings is shown first, and its "next" command publishes it once confirmed)
     s.add_argument("--no-check", action="store_true", help="do not open the published link to check it")
     link_fields(s)
     waiting(s)
@@ -723,7 +870,7 @@ COMMANDS = {"me": cmd_me, "send": cmd_send, "wait": cmd_wait, "publish": cmd_pub
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    key = load_key()
+    key = use_key(load_key())
     if not key:
         return emit({"error": "no_key", "message": MESSAGES["no_key"],
                      "links": {"how_it_works": "https://proofscene.com/how-it-works/?ref=" + REF,
@@ -738,6 +885,8 @@ def main(argv=None):
         return COMMANDS[args.command](client, args)
     except ApiError as e:
         return fail(e)
+    except BadAnswer as e:
+        return emit({"error": "bad_answer", "message": MESSAGES["bad_answer"] % e}, "error")
     except NETWORK_ERRORS + (ValueError,) as e:
         reason = str(getattr(e, "reason", e)).replace(key, "<key>")
         return emit({"error": "network", "message": "Could not reach proofscene.com: %s" % reason}, "error")

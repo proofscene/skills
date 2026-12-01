@@ -11,7 +11,7 @@ import pytest
 from conftest import ROOT, FIXTURES
 
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "results", "dist"}
-TEXT_EXT = {".md", ".py", ".json", ".yaml", ".yml", ".txt", ".toml", ".cfg", ".ini", ".gitignore", ".svg", ""}
+TEXT_EXT = {".md", ".py", ".json", ".yaml", ".yml", ".txt", ".toml", ".cfg", ".ini", ".gitignore", ".svg", ".sh", ""}
 SAMPLE_PDF = "https://proofscene.com/proofkit/sheets/alder-house-cherry-card.pdf"
 
 

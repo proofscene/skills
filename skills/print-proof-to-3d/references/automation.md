@@ -62,15 +62,18 @@ Two **HTTP Request** nodes with a Header Auth credential (`Authorization` = `Bea
 ## Order and MIS systems (code)
 
 ```bash
-# 1. reserve when the order is entered
-python3 scripts/proofscene_proof.py reserve --slug ORDER-1042 --title "Order 1042 key cards" --client "Harbor Hotel"
-# 2. send when prepress exports the proof (safe to retry with the same proof id)
-python3 scripts/proofscene_proof.py send --file exports/ORDER-1042.pdf --proof-id prf_8c1e2f9a7b --publish
+# 1. reserve when the order is entered (a retry with the same values reuses the link)
+python3 scripts/proofscene_proof.py reserve --slug ORDER-1042 --title "Order 1042 key cards" --client "Harbor Hotel" \
+  --product-type "Key cards"
+# 2. send when prepress exports the proof (safe to retry with the same proof id); the password goes on here
+python3 scripts/proofscene_proof.py send --file exports/ORDER-1042.pdf --proof-id prf_8c1e2f9a7b --publish \
+  --password harbor
 ```
 
 A proof that reads cleanly goes live on the reserved link. When the reading has warnings, the script stops with exit
 code 10 and prints them with a `next` command: route the warnings to the person who approves proofs (an email, a
-ticket, a dashboard task), and run that command, which adds `--yes`, once they confirm.
+ticket, a dashboard task), and run that command, which adds `--yes`, once they confirm. `next_args` holds the same
+command as a complete argument list (Python, the script, the arguments), ready for `subprocess.run(next_args)`.
 
 ## AI assistants
 

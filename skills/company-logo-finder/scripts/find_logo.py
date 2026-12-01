@@ -235,6 +235,40 @@ def load_key():
     return ""
 
 
+# a Proofscene API key: ps_ and live_ (or test_), then letters and digits (36 in a live key); its first 15 characters
+# are the key's "prefix"
+PROOFSCENE_KEY_RE = re.compile(r"ps_(?:live|test)_[A-Za-z0-9]*", re.I)
+KEY_REMOVED = "[key removed]"
+_SECRETS = []  # the key in use: removed from everything printed or written
+
+
+def is_proofscene_key(key):
+    """A Proofscene key (it starts with ps_): it goes to https://proofscene.com only, never to a test server."""
+    return "ps_" in (key or "").lower()
+
+
+def use_key(key):
+    """Remember the key in use, so redact() removes it (a key under 4 characters is not a key at all)."""
+    del _SECRETS[:]
+    if key and len(key) >= 4:
+        _SECRETS.append(key)
+    return key
+
+
+def redact(value):
+    """The value with the key in use, and anything shaped like a Proofscene key, replaced in every string, list and
+    dict (keys included): run on all the script prints, error messages too, and all it writes."""
+    if isinstance(value, str):
+        for secret in _SECRETS:
+            value = value.replace(secret, KEY_REMOVED)
+        return PROOFSCENE_KEY_RE.sub(KEY_REMOVED, value)
+    if isinstance(value, dict):
+        return {redact(k): redact(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact(v) for v in value]
+    return value
+
+
 # ---------------------------------------------------------------- the key fence and the test server
 
 _WARNED = set()
@@ -243,7 +277,7 @@ _WARNED = set()
 def _warn_once(name, text):
     if name not in _WARNED:
         _WARNED.add(name)
-        sys.stderr.write("find_logo.py: %s\n" % text)
+        sys.stderr.write(redact("find_logo.py: %s\n" % text))
 
 
 def _local_http(url):
@@ -268,11 +302,16 @@ def test_mode():
                                 for n in ("PROOFSCENE_API_BASE", "PROOFSCENE_TEST_SITE"))
 
 
-def api_base():
+def api_base(key=""):
     """https://proofscene.com, or a local test server when PROOFSCENE_TEST_SERVER=1 and PROOFSCENE_API_BASE is
-    http://127.0.0.1 or http://localhost. Any other PROOFSCENE_API_BASE is ignored (one line on stderr says so)."""
+    http://127.0.0.1 or http://localhost, and only with a test key: a Proofscene key (ps_...) always goes to
+    https://proofscene.com. Any other PROOFSCENE_API_BASE is ignored (one line on stderr says so)."""
     base = os.environ.get("PROOFSCENE_API_BASE", "").strip().rstrip("/")
     if not base or base == API_BASE:
+        return API_BASE
+    if is_proofscene_key(key):
+        _warn_once("base", "PROOFSCENE_API_BASE is ignored for a Proofscene key; it goes to https://proofscene.com "
+                           "only.")
         return API_BASE
     if _test_flag() and _local_http(base):
         return base
@@ -301,13 +340,14 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if _origin(newurl) != _origin(req.full_url):
+            here = urllib.parse.urlsplit(req.full_url)
             raise RedirectRefused("the API answered with a redirect to another address, which was refused (the key "
-                                  "is sent to %s only)" % api_base())
+                                  "is sent to %s://%s only)" % (here.scheme, here.netloc))
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def api_get(path, key, timeout):
-    req = urllib.request.Request(api_base() + path, headers={
+    req = urllib.request.Request(api_base(key) + path, headers={
         "Authorization": "Bearer " + key, "Accept": "application/json", "User-Agent": USER_AGENT})
     opener = urllib.request.build_opener(_SameOriginRedirects())
     try:
@@ -802,25 +842,74 @@ def png_transparency(info):
     return False, "the PNG has no transparency (no alpha channel and no tRNS chunk)"
 
 
-def png_light(info):
-    """True when the visible pixels of an 8-bit RGBA or gray-alpha PNG are white or near white (a logo drawn for dark
-    backgrounds), False when they are not, None when the picture is not read that far (other formats, over 1 MP)."""
-    color = info["color_type"]
-    if color not in (4, 6) or info["bit_depth"] != 8 or info["raw"] is None or info["width"] * info["height"] > 1000000:
-        return None
-    total = count = 0.0
-    for row in _png_rows(info, list(range(_PNG_CHANNELS[color]))):
+def _png_pixels(info, width, height, start):
+    """Each row of one pass of an 8-bit RGBA, gray-alpha or palette PNG as a list of (visible, white) per pixel.
+    Visible: alpha at 128 or more; white: every channel at 200 or more."""
+    color, depth = info["color_type"], info["bit_depth"]
+    if color == 3:
+        plte, trns = info["plte"], info.get("trns") or b""
+        table = [((trns[i] if i < len(trns) else 255) >= 128, min(plte[3 * i:3 * i + 3]) >= 200)
+                 for i in range(len(plte) // 3)]
+        # each byte filters on its own below 8 bits a pixel, as PNG does
+        for row in _unfilter_rows(info["raw"], (width * depth + 7) // 8, height, 1, [0], start):
+            line, out = row[0], []
+            for x in range(width):
+                bit = x * depth
+                idx = line[bit // 8] if depth == 8 else (line[bit // 8] >> (8 - depth - bit % 8)) & ((1 << depth) - 1)
+                out.append(table[idx] if idx < len(table) else (False, False))
+            yield out
+        return
+    bpp = _PNG_CHANNELS[color]
+    for row in _unfilter_rows(info["raw"], width, height, bpp, list(range(bpp)), start):
         if color == 6:
-            for r, g, b, a in zip(row[0], row[1], row[2], row[3]):
-                if a >= 128:
-                    total += 0.2126 * r + 0.7152 * g + 0.0722 * b
-                    count += 1
+            yield [(a >= 128, min(r, g, b) >= 200) for r, g, b, a in zip(row[0], row[1], row[2], row[3])]
         else:
-            for v, a in zip(row[0], row[1]):
-                if a >= 128:
-                    total += v
-                    count += 1
-    return bool(count) and total / count >= 225
+            yield [(a >= 128, v >= 200) for v, a in zip(row[0], row[1])]
+
+
+def _png_codes(info):
+    """The whole picture as rows of codes, every pass put back in place: 0 not shown, 1 white, 2 another color."""
+    grid = [bytearray(info["width"]) for _ in range(info["height"])]
+    for x0, y0, dx, dy, pw, ph, _, start in info["passes"]:
+        for r, pixels in enumerate(_png_pixels(info, pw, ph, start)):
+            row = grid[y0 + r * dy]
+            for i, (visible, white) in enumerate(pixels):
+                row[x0 + i * dx] = 0 if not visible else 1 if white else 2
+    return [bytes(row) for row in grid]
+
+
+def png_light(info):
+    """True when most visible pixels of an 8-bit RGBA, gray-alpha or palette PNG are white or near white (a logo drawn
+    for dark backgrounds, also with a colored mark beside white letters: slack.com), False when they are not (also a
+    white tile or disc with the logo drawn on it in color), None when the picture is not read that far (other formats,
+    over 2 MP)."""
+    readable = info["color_type"] in (4, 6) and info["bit_depth"] == 8 or info["color_type"] == 3 and info.get("plte")
+    if info["raw"] is None or info["width"] * info["height"] > 2000000 or not readable:
+        return None
+    rows = _png_codes(info)
+    white = sum(r.count(1) for r in rows)
+    colored = sum(r.count(2) for r in rows)
+    if not white or white < colored:
+        return False
+    if colored < 0.15 * (white + colored):
+        return True
+    # color drawn inside white on all four sides is a logo on a white tile or disc (corriere.it's app icon)
+    width = len(rows[0]) if rows else 0
+    top, bottom = [len(rows)] * width, [-1] * width
+    for y, r in enumerate(rows):
+        x = r.find(1)
+        while x != -1:
+            top[x] = min(top[x], y)
+            bottom[x] = y
+            x = r.find(1, x + 1)
+    inside = 0
+    for y, r in enumerate(rows):
+        left, right = r.find(1), r.rfind(1)
+        x = r.find(2)
+        while x != -1:
+            inside += left < x < right and top[x] < y < bottom[x]
+            x = r.find(2, x + 1)
+    return inside * 2 < colored
 
 
 def clean_svg(data):
@@ -836,25 +925,217 @@ def clean_svg(data):
 
 
 _HEX_RE = re.compile(r"#([0-9a-f]{3}|[0-9a-f]{6})\b")
+_SHAPES = {"path", "rect", "circle", "ellipse", "polygon", "polyline", "line", "text", "use", "image"}
+_NOT_DRAWN = {"defs", "symbol", "clippath", "mask", "pattern", "lineargradient", "radialgradient", "filter", "marker",
+              "style", "title", "desc", "metadata"}
+_NEAR_WHITE = {"white", "snow", "ivory", "ghostwhite", "whitesmoke", "floralwhite", "seashell", "mintcream", "azure",
+               "aliceblue", "honeydew", "linen", "oldlace", "lavenderblush", "beige", "cornsilk", "gainsboro"}
+
+
+def _style_rules(root):
+    """Paint set by a <style> element for a class or an id (.st0{fill:#fff})."""
+    rules = {}
+    for el in root.iter():
+        if svg_sanitize._split(el.tag)[1] != "style" or not el.text:
+            continue
+        for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", el.text):
+            decls = {}
+            for decl in body.split(";"):
+                k, _, v = decl.partition(":")
+                if v.strip():
+                    decls[k.strip().lower()] = v.strip()
+            for sel in selectors.split(","):
+                sel = sel.strip()
+                if re.fullmatch(r"[.#][\w-]+", sel):
+                    rules.setdefault(sel, {}).update(decls)
+    return rules
+
+
+_PATH_RE = re.compile(r"([MmLlHhVvCcSsQqTtAaZz])|([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)")
+_PATH_ARGS = {"m": 2, "l": 2, "h": 1, "v": 1, "c": 6, "s": 4, "q": 4, "t": 2, "a": 7, "z": 0}
+
+
+def _box(xs, ys):
+    return (min(xs), min(ys), max(xs), max(ys)) if xs and ys else None
+
+
+def _path_box(d):
+    """The box around a path's points (control points included): (x0, y0, x1, y1), or None."""
+    tokens = _PATH_RE.findall(d or "")
+    xs, ys = [], []
+    x = y = sx = sy = 0.0
+    cmd, i = None, 0
+    while i < len(tokens):
+        letter, number = tokens[i]
+        if letter:
+            cmd, i = letter, i + 1
+            if letter in "Zz":
+                x, y = sx, sy
+            continue
+        if cmd is None:
+            break
+        lc, rel = cmd.lower(), cmd.islower()
+        k = _PATH_ARGS[lc]
+        args = [float(n) for c, n in tokens[i:i + k] if not c]
+        if k == 0 or len(args) < k:
+            break
+        i += k
+        if lc == "h":
+            x = x + args[0] if rel else args[0]
+        elif lc == "v":
+            y = y + args[0] if rel else args[0]
+        elif lc == "a":
+            x, y = (x + args[5], y + args[6]) if rel else (args[5], args[6])
+        else:
+            pts = [(x + args[j], y + args[j + 1]) if rel else (args[j], args[j + 1]) for j in range(0, k, 2)]
+            xs += [p[0] for p in pts[:-1]]
+            ys += [p[1] for p in pts[:-1]]
+            x, y = pts[-1]
+        if lc == "m":
+            sx, sy = x, y
+            cmd = "l" if rel else "L"  # more pairs after a move are lines
+        xs.append(x)
+        ys.append(y)
+    return _box(xs, ys)
+
+
+def _shape_box(el, name):
+    """The box around one shape, roughly (transforms are not applied): (x0, y0, x1, y1), or None."""
+    def num(k):
+        try:
+            return abs(float(re.sub(r"[a-z%]+$", "", (el.get(k) or "0").strip().lower()) or 0))
+        except ValueError:
+            return 0.0
+    if name == "path":
+        return _path_box(el.get("d"))
+    if name in ("polygon", "polyline"):
+        values = [float(v) for v in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", el.get("points") or "")]
+        return _box(values[0::2], values[1::2])
+    if name == "rect":
+        return (num("x"), num("y"), num("x") + num("width"), num("y") + num("height"))
+    if name in ("circle", "ellipse"):
+        rx, ry = (num("r"), num("r")) if name == "circle" else (num("rx"), num("ry"))
+        return (num("cx") - rx, num("cy") - ry, num("cx") + rx, num("cy") + ry)
+    if name == "text":
+        size = max(num("font-size"), 16)
+        letters = max(len("".join(el.itertext()).strip()), 1)
+        return (num("x"), num("y") - size, num("x") + size * 0.6 * letters, num("y"))
+    return None
+
+
+def _area(box):
+    return (box[2] - box[0]) * (box[3] - box[1]) if box else 0.0
+
+
+def _paints(root):
+    """(color, weight, box, simple) for each fill and stroke the SVG draws, in drawing order, with the paint it inherits
+    (through <use> too); the weight is the area of the box around the shape, so a wordmark's letters outweigh a small
+    mark beside them and a colored square outweighs the white letter on it."""
+    rules, out = _style_rules(root), []
+    ids = {el.get("id"): el for el in root.iter() if el.get("id")}
+
+    def props(el):
+        d = {k: el.get(k).strip() for k in ("fill", "stroke", "color", "fill-opacity", "opacity", "display",
+                                              "visibility") if el.get(k) is not None}
+        for name in (el.get("class") or "").split():
+            d.update(rules.get("." + name, {}))
+        if el.get("id"):
+            d.update(rules.get("#" + el.get("id"), {}))
+        for decl in (el.get("style") or "").split(";"):
+            k, _, v = decl.partition(":")
+            if v.strip():
+                d[k.strip().lower()] = v.strip()
+        return d
+
+    def walk(el, fill, stroke, depth, through_use=False, color="#000"):
+        name = svg_sanitize._split(el.tag)[1].lower()
+        if depth > 40 or (name in _NOT_DRAWN and not (through_use and name == "symbol")):
+            return
+        d = props(el)
+        if d.get("display") == "none" or d.get("visibility") == "hidden" or d.get("opacity") in ("0", "0.0"):
+            return
+        color = color if d.get("color", "inherit").lower() in ("inherit", "currentcolor") else d["color"]
+        fill = fill if d.get("fill", "inherit") == "inherit" else d["fill"]
+        stroke = stroke if d.get("stroke", "inherit") == "inherit" else d["stroke"]
+        # (onlineprinters.de's wordmark: fill="currentColor" inside color="#fff")
+        fill = color if fill.lower() == "currentcolor" else fill
+        stroke = color if stroke.lower() == "currentcolor" else stroke
+        if name == "use":
+            ref = (el.get("href") or el.get("{%s}href" % svg_sanitize.XLINK_NS) or "").strip()
+            if ref.startswith("#") and ids.get(ref[1:]) is not None:
+                walk(ids[ref[1:]], fill, stroke, depth + 10, through_use=True, color=color)
+            return
+        if name in _SHAPES:
+            box = _shape_box(el, name)
+            weight = max(_area(box), 1.0)
+            # a rectangle, a circle or a path of a few strokes (a tile, a badge, a cube's face), not letters
+            simple = name in ("rect", "circle", "ellipse") or (
+                name in ("path", "polygon") and len(re.findall(r"[A-Za-z]", el.get("d") or "") or
+                                                    re.findall(r"[\d.]+[\s,]+[\d.]+", el.get("points") or "")) <= 12)
+            if fill.lower() not in ("none", "transparent") and d.get("fill-opacity") not in ("0", "0.0"):
+                out.append((fill, weight, box, simple))
+            if stroke.lower() not in ("none", "transparent"):
+                out.append((stroke, weight * 0.15, box, simple))
+        for child in el:
+            walk(child, fill, stroke, depth + 1, color=color)
+
+    walk(root, "#000", "none", 0)
+    return out
+
+
+def _is_white(color):
+    """White or near white (every channel at 200 or more): #fff, #e2e4e6, rgb(250,250,250), white."""
+    c = (color or "").strip().lower()
+    if c in _NEAR_WHITE:
+        return True
+    m = re.fullmatch(r"#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})", c)
+    if m:
+        h = m.group(1)
+        h = "".join(ch * 2 for ch in h[:3]) if len(h) in (3, 4) else h[:6]
+        return min(int(h[i:i + 2], 16) for i in (0, 2, 4)) >= 200
+    m = re.fullmatch(r"rgba?\(([^)]*)\)", c)
+    if m:
+        parts = re.split(r"[\s,/]+", m.group(1).strip())[:3]
+        try:
+            values = [float(p[:-1]) * 2.55 if p.endswith("%") else float(p) for p in parts]
+        except ValueError:
+            return False
+        return len(values) == 3 and min(values) >= 200
+    return False
 
 
 def _svg_is_light(clean):
-    """Drawn for a dark background: every color the SVG paints with is white or near white."""
-    text = clean.decode("utf-8", "replace").lower()
-    paints = re.findall(r"(?:fill|stroke|stop-color)\s*[=:]\s*\"?\s*([^;\"}\s]+)", text)
-    colors = []
-    for value in paints:
-        if value in ("none", "transparent", "inherit") or value.startswith("url("):
+    """Drawn for a dark background: most of what the SVG paints is white or near white (slack.com's white wordmark
+    beside its colored mark, a white logo with one red letter)."""
+    try:
+        root = ET.fromstring(clean)
+    except ET.ParseError:
+        return False
+    paints = _paints(root)
+    white = other = 0.0
+    for i, (color, weight, box, simple) in enumerate(paints):
+        if not _is_white(color):
+            other += weight
             continue
-        if value == "white":
-            value = "#ffffff"
-        m = _HEX_RE.fullmatch(value)
-        if not m:
-            return False
-        h = m.group(1)
-        h = "".join(c * 2 for c in h) if len(h) == 3 else h
-        colors.append(tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)))
-    return bool(colors) and all(0.2126 * r + 0.7152 * g + 0.0722 * b >= 230 for r, g, b in colors)
+        if box is None:
+            white += weight
+            continue
+        # white drawn on a colored shape is ink on a badge (ford.com's oval, calendly.com's square); a white shape
+        # with color drawn over most of it, or a plain white shape with color drawn on it, is a tile or a face behind
+        # the logo (dropbox.com's app icon, notion.com's cube); white letters around a red O are neither (nos.nl)
+        on_badge = any(b and not _is_white(c) and _overlap(box, b) >= 0.5 * max(_area(box), 1e-9)
+                       for c, _, b, _ in paints[:i])
+        behind = any(b and not _is_white(c) and (_overlap(box, b) >= 0.5 * max(_area(box), 1e-9) or
+                                                 (simple and _overlap(box, b) >= 0.5 * max(_area(b), 1e-9)))
+                     for c, _, b, _ in paints[i + 1:])
+        if not (on_badge or behind):
+            white += weight
+    return white > 0 and white >= other
+
+
+def _overlap(a, b):
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0.0
 
 
 def check_file(data, ext):
@@ -1071,19 +1352,26 @@ _ICON_RE = re.compile(r"(?<![a-z])(?:icon|menu|search|cart|close|hamburger|burge
                       r"avatar|bag|toggle|play|pause|social|facebook|twitter|instagram|linkedin|youtube|tiktok|"
                       r"github|pinterest|globe|language|locale|flag|external|download|spinner|loading|check|star)"
                       r"(?![a-z])")
-# a control that only borrows the word (hp.com's search button: class "wpr-search-icon-logo")
-_CONTROL_RE = re.compile(r"(?<![a-z])(?:menu|search|cart|close|hamburger|burger|arrow|chevron|caret|account|user|"
+# a control that only borrows the word (hp.com's search button: class "wpr-search-icon-logo"); a menu is not one,
+# since WordPress and Elementor call the site logo menu-logo and mobile-menu-logo
+_CONTROL_RE = re.compile(r"(?<![a-z])(?:search|cart|close|hamburger|burger|arrow|chevron|caret|account|user|"
                          r"avatar|bag|toggle|play|pause|globe|language|locale|flag|download|spinner|loading|clear)"
                          r"(?![a-z])")
-# a link around a whole card or tile (getharvest.com's feature cards link to "/") is not the logo's home link
+# a link around a whole card or tile (getharvest.com's feature cards link to "/") is not the logo's home link; read
+# from the link's class and id only (a card company's home link says "Acme Cards home")
 _CARD_RE = re.compile(r"(?<![a-z])(?:card|tile|teaser|promo|feature)s?(?![a-z])")
-# a logo, home-link or company-name hint counts for the SVG only within this many levels below it
+# a logo, home-link or label hint counts for the picture only within this many levels below it
 NEAR = 4
 _HEADER_RE = re.compile(r"(?<![a-z])(?:header|navbar|masthead|topbar|top-bar|site-nav|global-nav|main-nav)")
-MAX_INLINE_SVGS = 120
+# every SVG on the page is read (a logo's <symbol> can sit in a sprite at the end of a long page: spiegel.de)
+MAX_INLINE_SVGS = 1000
 MAX_SVG_CHARS = 512 * 1024
+MAX_PAGE_CSS = 512 * 1024
 _SVG_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _ATTR_NAME_RE = re.compile(r"^[a-z_][a-z0-9_.-]*(?::[a-z_][a-z0-9_.-]*)?$")
+# a class or file name that says the picture is drawn for dark backgrounds (logo-white.svg, c-slacklogo--white)
+_LIGHT_HINT_RE = re.compile(r"(?<![a-z])(?:white|light|inverse|inverted|invert|reverse|reversed|negative|knockout|"
+                            r"blanc|blanco|bianco|weiss|wit)(?![a-z])")
 
 
 def _bare_host(host):
@@ -1096,49 +1384,118 @@ def _squash(text):
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 
+def _words(text):
+    """The words of a label or file name, in any language: 'Logo Startseite', 'promo_logo_apple_watch'."""
+    return re.findall(r"[^\W_]+", (text or "").lower())
+
+
 _NOT_NAMES = {"home", "logo", "menu", "page", "main", "site", "shop", "store", "back", "link", "image", "icon",
               "brand", "the", "official", "welcome"}
-# words a label can hold and still name nothing ("Logo", "Go to homepage", "Main logo, white")
-_PLAIN_WORDS = _NOT_NAMES | {"logos", "logotype", "wordmark", "mark", "symbol", "homepage", "go", "to", "of", "our",
-                             "a", "an", "and", "for", "img", "svg", "png", "picture", "header", "nav", "navigation",
-                             "top", "company", "return", "front", "small", "large", "dark", "light", "white", "black",
-                             "color", "colour", "default", "primary", "desktop", "mobile", "full", "alt", "button"}
-_LOGO_WORDS = {"logo", "logos", "logotype", "wordmark"}
+# words a label or file name can hold and still name no one: what the picture is, where it sits and how it is drawn
+# ("Footer logo", "Logo Startseite", "Logo retina", "logo_white_2x"), in the languages company sites use most, and
+# the legal words after a company's name
+_PLAIN_WORDS = _NOT_NAMES | {
+    "logos", "logotype", "logotipo", "logotyp", "wordmark", "mark", "symbol", "homepage", "go", "to", "of", "our", "a",
+    "an", "and", "for", "my", "your", "is", "in", "on", "at", "with", "by", "from", "this", "here", "click", "visit",
+    "view", "open", "img", "svg", "png", "picture", "graphic", "version", "header", "footer", "nav", "navbar",
+    "navigation", "masthead", "top", "sticky", "fixed", "scroll", "scrolled", "company", "return", "front", "small",
+    "large", "mini", "dark", "light", "white", "black", "grey", "gray", "color", "colour", "colored", "coloured",
+    "default", "primary", "secondary", "alternate", "alternative", "alt", "standard", "original", "new", "desktop",
+    "mobile", "tablet", "full", "button", "retina", "hd", "hidpi", "hires", "transparent", "rgb", "cmyk", "vector",
+    "web", "website", "favicon", "horizontal", "horiz", "vertical", "stacked", "square", "round", "circle", "badge",
+    "lockup", "signature", "text", "tagline", "positive", "negative", "reverse", "reversed", "inverse", "inverted",
+    "invert", "mono", "monochrome", "solid", "outline",
+    "startseite", "accueil", "inicio", "inizio", "pagina", "página", "principal", "hauptseite", "zur", "zum",
+    "zurück", "vers", "retour", "volver", "torna", "terug", "la", "le", "les", "de", "du", "des", "der", "die",
+    "das", "dem", "den", "el", "los", "las", "il", "lo", "het", "een", "van", "naar", "und", "et", "y", "en",
+    "entreprise", "empresa", "azienda", "unternehmen", "firma", "bedrijf", "marque", "marca", "marke", "blanc",
+    "blanco", "bianco", "weiss", "weiß", "wit", "noir", "negro", "nero", "schwarz", "zwart", "couleur", "farbe",
+    "von", "vom", "di", "da", "del", "della", "voor", "pour", "para", "per",
+    "inc", "llc", "ltd", "limited", "gmbh", "ag", "sa", "sas", "sarl", "spa", "srl", "bv", "nv", "plc", "co", "corp",
+    "corporation", "group", "groupe", "gruppe", "grupo", "holding", "holdings", "brands", "trademark", "registered",
+    "tm"}
+_LOGO_WORDS = {"logo", "logos", "logotype", "logotipo", "logotyp", "wordmark"}
 # this many different pictures that each qualify only by a "logo" class are a logo wall (customers, partners)
 WALL_SIZE = 3
-# a file name a company gives its own logo variants (logo-dark.svg, site-logo_white.png, logo2.png): never a wall
-_OWN_FILE_RE = re.compile(r"^(?:site|main|header|brand|company|nav|footer)?[-_]?logo(?:[-_.]?(?:dark|light|white|black|"
-                          r"colou?r|mono|mark|full|small|large|icon|horizontal|vertical|stacked|primary|secondary|"
-                          r"inverse|inverted|reversed|\d+(?:x\d*)?))*\.(?:svg|png|webp|avif|gif|jpe?g)$")
+# a file name a company gives its own logo variants (logo-dark.svg, site-logo_white.png, logo2.png, the bundler's
+# logo.3f2a1b.svg): never a wall
+_OWN_FILE_RE = re.compile(r"^(?:site|main|header|brand|company|nav|footer|mobile|sticky)?[-_]?logo(?:[-_.]?(?:dark|"
+                          r"light|white|black|colou?r|mono|mark|full|small|large|icon|horizontal|vertical|stacked|"
+                          r"primary|secondary|inverse|inverted|reversed|footer|header|mobile|sticky|retina|"
+                          r"[0-9a-f]{6,}|\d+(?:x\d*)?))*\.(?:svg|png|webp|avif|gif|jpe?g)$")
+# the class a site gives its own logo in another place (footer-logo, mobile-logo, custom-logo, c-header__logo): never
+# a wall
+_OWN_CLASS_RE = re.compile(r"(?:^|[-_])(?:site|main|header|brand|company|nav|navbar|footer|mobile|sticky|desktop|"
+                           r"primary|default|custom|menu)[-_]{1,2}logo(?:$|[-_])|"
+                           r"^logo(?:[-_]{1,2}(?:dark|light|white|black|colou?r|mono|mark|full|small|large|icon|"
+                           r"horizontal|vertical|stacked|primary|secondary|inverse|inverted|reversed|footer|header|"
+                           r"mobile|sticky|desktop))+$")
 
 
 def _names(text, brand):
     """The text names the company: it holds the brand word (acme-rockets.com: 'Acme Rockets'), or opens with a
-    word of four letters or more that the brand word starts with (tartinebakery.com: 'Tartine Home')."""
-    brand = _squash(brand)
-    if not brand:
+    word of four letters or more that a one-word brand starts with (tartinebakery.com: 'Tartine Home'). A short name
+    (hp, ge, at&t) is a whole word, never letters inside another word ('Dropbox', 'Change')."""
+    squashed = _squash(brand)
+    if not squashed:
         return False
-    words = re.findall(r"[a-z0-9]+", (text or "").lower())
-    if len(brand) < 4:
-        # a short name (hp, ge, x) is a whole word, never letters inside another word ("Dropbox", "Change")
-        return brand in words
-    if brand in _squash(text):
+    words = _words(text)
+    if len(squashed) < 4:
+        # also a short name written with its punctuation: 'AT&T logo', 'H&M'
+        return squashed in words or squashed in {_squash(w) for w in (text or "").lower().split()}
+    if squashed in _squash(text):
         return True
-    return bool(words) and len(words[0]) >= 4 and words[0] not in _NOT_NAMES and brand.startswith(words[0])
+    if re.search(r"\s", (brand or "").strip()):
+        # a name of several words (og:site_name, the page title) is named whole: 'Financial Times' is not
+        # 'Financial infrastructure'
+        return False
+    first = _squash(words[0]) if words else ""
+    return len(first) >= 4 and first not in _NOT_NAMES and squashed.startswith(first)
+
+
+def _names_any(text, names):
+    return any(_names(text, n) for n in names)
+
+
+def _class_names(cls, names):
+    """A class or id that is exactly the company's name (<svg class="acme-rockets"> on acme-rockets.com); a longer
+    one (zapier.com's zapier-marketing-ui-image) names the style sheet, not the picture."""
+    tokens = {_squash(t) for t in (cls or "").split()}
+    return any(_squash(n) in tokens for n in names if len(_squash(n)) >= 2)
 
 
 def _logo_hint(hint):
-    """A class, id or label word marks a logo: "site-logo", "headerLogo", but not "wpr-search-icon-logo"."""
+    """A class, id or label word marks a logo: "site-logo", "headerLogo", "menu-logo", but not
+    "wpr-search-icon-logo"."""
     return any(_LOGO_RE.search(word) and not _CONTROL_RE.search(word) for word in (hint or "").lower().split())
 
 
-def _names_other(label, names):
-    """The label calls the picture another name's logo: 'airbnb logo' on figma.com. A bare name ('Harvest' on
-    getharvest.com, 'Startseite') is not enough: it can be the company's own name in a form the page does not spell."""
-    words = re.findall(r"[a-z0-9]+", (label or "").lower())
-    if not _LOGO_WORDS & set(words) or any(_names(label, n) for n in names):
+def _names_other(label, names, allowed=frozenset()):
+    """The label calls the picture another name's logo: 'airbnb logo' on figma.com, 'Time Doctor logo' on a page
+    titled 'Acme | Time tracking'. A bare name ('Harvest' on getharvest.com, 'Startseite') is not enough, and words
+    that say only what or where the logo is ('Footer logo', 'Logo Startseite', 'Logo retina') or that the page's own
+    names and title use name no one else."""
+    words = _words(label)
+    says_logo = any(re.fullmatch(r"(?:logos?|logotype|logotipo|logotyp|wordmark)\d*", w) for w in words)
+    if not says_logo or _names_any(label, names):
         return False
-    return any(w not in _PLAIN_WORDS and not w.isdigit() for w in words)
+    return any(w not in _PLAIN_WORDS and w not in allowed and not any(c.isdigit() for c in w) for w in words)
+
+
+def _file_names_other(url, names, allowed):
+    """A logo file named for another company: VertiStudio_logo1.png."""
+    try:
+        path = urllib.parse.urlsplit(str(url or "")).path
+    except ValueError:
+        return False
+    return _names_other(urllib.parse.unquote(path.rsplit("/", 1)[-1].rsplit(".", 1)[0]), names, allowed)
+
+
+def _extra_words(text, allowed):
+    """Words beyond the company's names, its page title and plain words: 'Watch Series' in
+    promo_logo_apple_watch_series_12 on apple.com, 'Vernova' in 'GE Vernova' on ge.com."""
+    return [w for w in _words(text) if len(w) > 1 and w not in allowed and w not in _PLAIN_WORDS
+            and not any(c.isdigit() for c in w)]
 
 
 def _same_site(host_a, host_b):
@@ -1155,70 +1512,91 @@ def brand_word(host):
 
 
 class _PageParser(html.parser.HTMLParser):
-    """Reads a homepage for logo candidates: inline SVGs (with where they sit), header pictures, icon links, meta
-    tags and JSON-LD. The page is data; nothing in it is followed as an instruction."""
+    """Reads a homepage for logo candidates: inline SVGs (with where they sit), pictures, icon links, meta tags,
+    JSON-LD and the page's own CSS variables. The page is data; nothing in it is followed as an instruction."""
 
     def __init__(self, page_url, brand):
         super().__init__(convert_charrefs=True)
         self.page_url = page_url
         self.brand = _squash(brand)
         self.stack = []
-        self.svgs, self.icons, self.imgs, self.metas, self.jsonld = [], [], [], {}, []
-        self.base, self.title = None, ""
+        self.svgs, self.icons, self.imgs, self.metas, self.jsonld, self.scripts = [], [], [], {}, [], []
+        self.base, self.title, self.css = None, "", ""
         self._svg = None
         self._raw = None
         self._buf = []
+        self._picture = None
+        self._links = 0
 
     # context: where an element sits
     def _ctx(self):
         if self.stack:
             return self.stack[-1][1]
-        return {"header": False, "footer": False, "logo": 0, "home": 0, "brand": 0, "wall": False, "offsite": False}
+        return {"header": False, "footer": False, "logo": 0, "logo_word": "", "home": 0, "home_id": 0, "wall": False,
+                "offsite": False, "alabel": "", "alabel_near": 0}
+
+    def _own_host(self, host):
+        """The page's own site, or another site of the same company (acme.co.uk's header links to acme.com/uk/)."""
+        page_host = urllib.parse.urlsplit(self.page_url).hostname
+        host = _bare_host(host)
+        return bool(host) and (_same_site(host, page_host) or
+                               (bool(self.brand) and _squash(brand_word(host)) == self.brand))
+
+    def _target(self, href):
+        try:
+            return urllib.parse.urlsplit(urllib.parse.urljoin(self.page_url, (href or "").strip()))
+        except ValueError:
+            return None
 
     def _is_home(self, href):
-        if not href:
+        target = self._target(href) if href else None
+        # (a link to an anchor on the homepage, "/#prequalify" on ford.com, is not the home link; "#/" is, on a
+        # site that routes by the anchor)
+        if target is None or target.scheme not in ("http", "https") or target.query or target.fragment not in ("", "/"):
             return False
-        try:
-            target = urllib.parse.urlsplit(urllib.parse.urljoin(self.page_url, href.strip()))
-        except ValueError:
-            return False
-        if target.scheme not in ("http", "https") or target.query:
-            return False
-        if _bare_host(target.hostname) != _bare_host(urllib.parse.urlsplit(self.page_url).hostname):
+        if not self._own_host(target.hostname):
             return False
         return re.fullmatch(r"/?(?:[a-z]{2}(?:[-_][a-z]{2,4})?/?)?", target.path or "/", re.I) is not None
+
+    def _is_offsite(self, href):
+        """A link to an unrelated website (a partner's, a customer's): what it wraps is theirs."""
+        target = self._target(href)
+        return (target is not None and target.scheme in ("http", "https") and bool(target.hostname)
+                and not self._own_host(target.hostname))
 
     def _child_ctx(self, tag, attrs):
         d = dict(attrs)
         hint = " ".join((v or "") for k, v in attrs if k in _HINT_ATTRS).lower()
-        label = " ".join((v or "") for k, v in attrs if k in _LABEL_ATTRS)
+        cls = " ".join((v or "") for k, v in attrs if k in ("class", "id")).lower()
+        label = " ".join((v or "") for k, v in attrs if k in _LABEL_ATTRS).strip()
         ctx = dict(self._ctx())
-        for near in ("logo", "home", "brand"):
+        for near in ("logo", "home", "alabel_near"):
             ctx[near] = max(0, ctx[near] - 1)
+        if not ctx["home"]:
+            ctx["home_id"] = 0
+        if not ctx["logo"]:
+            ctx["logo_word"] = ""
+        if not ctx["alabel_near"]:
+            ctx["alabel"] = ""
         if tag in ("header", "nav") or d.get("role") in ("banner", "navigation") or _HEADER_RE.search(hint):
             ctx["header"] = True
         if tag == "footer" or d.get("role") == "contentinfo" or "footer" in hint:
             ctx["footer"] = True
         if _WALL_RE.search(hint):
             ctx["wall"] = True
-        if _logo_hint(hint):
+        if _logo_hint(hint) and tag not in ("html", "body"):
+            # (WordPress puts wp-custom-logo on <body>: it says the site has a logo, not where)
             ctx["logo"] = NEAR
-        if _names(label, self.brand):
-            ctx["brand"] = NEAR
-        if tag == "a" and self._is_home(d.get("href")) and not _CARD_RE.search(hint):
-            ctx["home"] = NEAR
-        if tag == "a" and self._is_offsite(d.get("href")):
-            ctx["offsite"] = True
-        return ctx, hint
-
-    def _is_offsite(self, href):
-        """A link to another website (a partner's, a customer's): what it wraps is theirs."""
-        try:
-            target = urllib.parse.urlsplit(urllib.parse.urljoin(self.page_url, (href or "").strip()))
-        except ValueError:
-            return False
-        page_host = urllib.parse.urlsplit(self.page_url).hostname
-        return target.scheme in ("http", "https") and bool(target.hostname) and not _same_site(target.hostname, page_host)
+            ctx["logo_word"] = next((w for w in cls.split() if _LOGO_RE.search(w)), "")
+        if label:
+            ctx["alabel"], ctx["alabel_near"] = label, NEAR
+        if tag == "a":
+            if self._is_home(d.get("href")) and not _CARD_RE.search(cls):
+                self._links += 1
+                ctx["home"], ctx["home_id"] = NEAR, self._links
+            elif self._is_offsite(d.get("href")):
+                ctx["offsite"] = True
+        return ctx, hint, cls, label
 
     # inline SVG capture: rebuilt as XML, then cleaned by svg_sanitize
     def _svg_add(self, text):
@@ -1242,6 +1620,9 @@ class _PageParser(html.parser.HTMLParser):
                 continue
             seen.add(k)
             out.append(' %s="%s"' % (k, html.escape(v or "", quote=True)))
+            if name == "use" and k in ("href", "xlink:href") and v and not v.strip().startswith("#"):
+                # a symbol in another file (tchibo.de: /static/svgs/tchibo.svg#svg), read later from that file
+                cap.setdefault("ext_use", v.strip())
         self._svg_add("<%s%s%s>" % (name, "".join(out), "/" if closed else ""))
         if not closed:
             cap["stack"].append(name)
@@ -1270,29 +1651,43 @@ class _PageParser(html.parser.HTMLParser):
             del cap["parts"]
             self.svgs.append(cap)
 
+    def _add_img(self, src, ctx, hint, cls, label, drawn=None):
+        file = "" if src.startswith("data:") else src.lower().split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1]
+        if any(img["src"] == src for img in self.imgs[-4:]):
+            return
+        self.imgs.append({"src": src, "ctx": ctx, "hint": hint + " " + file, "cls": cls, "label": label,
+                          "file": file, "order": len(self.imgs), "drawn": drawn})
+
     def handle_starttag(self, tag, attrs):
         if self._svg is not None:
             self._svg_open(tag, attrs, closed=False)
             return
-        ctx, hint = self._child_ctx(tag, attrs)
+        ctx, hint, cls, label = self._child_ctx(tag, attrs)
         d = {k: (v or "") for k, v in attrs}
         if tag == "svg":
-            self._svg = {"parts": [], "stack": [], "ctx": ctx, "hint": hint, "title": "", "in_title": False,
-                         "size": 0, "too_big": False, "order": len(self.svgs),
-                         "label": " ".join(d.get(k, "") for k in _LABEL_ATTRS)}
+            self._svg = {"parts": [], "stack": [], "ctx": ctx, "hint": hint, "cls": cls, "title": "",
+                         "in_title": False, "size": 0, "too_big": False, "order": len(self.svgs),
+                         "label": " ".join(d.get(k, "") for k in _LABEL_ATTRS),
+                         "drawn": (d.get("width"), d.get("height")), "vb": d.get("viewbox")}
             self._svg_open(tag, attrs, closed=False, root=True)
             return
         if tag == "img":
-            # a lazy-loaded picture keeps its real address in data-src or srcset and a placeholder in src
-            sources = [d.get("src", "").strip(), d.get("data-src", "").strip(),
-                       (d.get("srcset") or d.get("data-srcset") or "").strip().split(" ")[0]]
-            real = [u for u in sources if u and not u.startswith("data:")]
-            src = (real or [u for u in sources if u] or [None])[0]
-            if src:
-                file = "" if src.startswith("data:") else src.lower().split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1]
-                self.imgs.append({"src": src, "ctx": ctx, "hint": hint + " " + file,
-                                  "label": " ".join(d.get(k, "") for k in _LABEL_ATTRS), "file": file,
-                                  "order": len(self.imgs)})
+            # a lazy-loaded picture keeps its real address in a data- attribute and a placeholder in src (a data:
+            # pixel, /assets/placeholder.gif): the data- attributes are read first
+            sources = [d.get(k, "").strip() for k in ("data-src", "data-lazy-src", "data-original", "data-srcset",
+                                                        "data-lazy-srcset", "srcset", "src")]
+            urls = [s.split()[0].rstrip(",") for s in sources if s]
+            real = [u for u in urls if not u.startswith("data:")]
+            label = " ".join(d.get(k, "") for k in _LABEL_ATTRS)
+            # the <source> files of a <picture> (an SVG beside the PNG fallback) are the same picture
+            for src in (self._picture or []) + (real or urls)[:1]:
+                self._add_img(src, ctx, hint, cls, label, (d.get("width"), d.get("height")))
+        elif tag == "picture":
+            self._picture = []
+        elif tag == "source" and self._picture is not None:
+            srcset = (d.get("data-srcset") or d.get("srcset") or "").strip()
+            if srcset and not srcset.startswith("data:"):
+                self._picture.append(srcset.split()[0].rstrip(","))
         elif tag == "link":
             rels = set(d.get("rel", "").lower().split())
             if rels & {"icon", "apple-touch-icon", "apple-touch-icon-precomposed", "mask-icon"} and d.get("href"):
@@ -1306,8 +1701,12 @@ class _PageParser(html.parser.HTMLParser):
             self.base = urllib.parse.urljoin(self.page_url, d["href"])
         elif tag == "script" and "ld+json" in d.get("type", "").lower():
             self._raw, self._buf = "jsonld", []
+        elif tag == "script" and not d.get("src"):
+            self._raw, self._buf = "script", []
         elif tag == "title" and not self.title:
             self._raw, self._buf = "title", []
+        elif tag == "style":
+            self._raw, self._buf = "style", []
         if tag not in _VOID:
             self.stack.append((tag, ctx))
 
@@ -1327,9 +1726,19 @@ class _PageParser(html.parser.HTMLParser):
             if len(self.jsonld) < 20:
                 self.jsonld.append("".join(self._buf)[:1024 * 1024])
             self._raw = None
+        elif self._raw == "script" and tag == "script":
+            text = "".join(self._buf)
+            if "ogo" in text and len(self.scripts) < 200:
+                self.scripts.append(text[:1024 * 1024])
+            self._raw = None
         elif self._raw == "title" and tag == "title":
             self.title = " ".join("".join(self._buf).split())[:300]
             self._raw = None
+        elif self._raw == "style" and tag == "style":
+            self.css += "".join(self._buf)[:max(0, MAX_PAGE_CSS - len(self.css))]
+            self._raw = None
+        if tag == "picture":
+            self._picture = None
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
                 del self.stack[i:]
@@ -1351,45 +1760,115 @@ class _PageParser(html.parser.HTMLParser):
                 self._finish_svg()
 
 
-def _strength(ctx, hint, text, names):
-    """(logo, named, weak) for a picture on the page; weak = it qualifies only by a "logo" class or file name.
-
-    Only words people read name the company (alt, aria-label, title, the file name): a class such as
-    zapier-marketing-ui-image on zapier.com names the style sheet, not the picture."""
-    logo = bool(ctx["logo"] or _logo_hint(hint + " " + text))
-    named = bool(ctx["brand"] or any(_names(text, n) for n in names))
-    return logo, named, logo and not (named or ctx["home"] or ctx["header"])
-
-
-def _svg_strength(cap, names):
-    return _strength(cap["ctx"], cap["hint"], cap.get("label", "") + " " + cap["title"], names)
-
-
-def _elsewhere(ctx, label, names):
-    """A picture in a logo wall; one inside a link to another website (ge.com links GE Vernova's logo to
-    gevernova.com); or one labelled as another company's logo away from the header and the home link."""
-    if ctx["wall"]:
-        return True
-    if ctx.get("offsite"):
-        return True
-    return not ctx["home"] and not ctx["header"] and _names_other(label, names)
+def _page_names(parser, brand):
+    """The company's names: the domain's word, og:site_name, the JSON-LD Organization's name, application-name, and
+    the page title's parts that name the company ("Harvest | Time tracking" on getharvest.com gives Harvest, never
+    the tagline)."""
+    names = [brand] + [n.strip() for n in (parser.metas.get("og:site_name"), _jsonld_name(parser.jsonld),
+                                           parser.metas.get("application-name")) if n and n.strip()]
+    for part in re.split(r"\s+[|–—:·•-]\s+", parser.title or "")[:3]:
+        part = part.strip()
+        squashed = _squash(part)
+        if not squashed or squashed in _PLAIN_WORDS:
+            continue
+        if any(_squash(n) in squashed or (len(squashed) >= 4 and squashed in _squash(n)) for n in names) or \
+                _names(part, brand):
+            names.append(part)
+    return names
 
 
-def _svg_score(cap, names):
-    ctx = cap["ctx"]
-    label = (cap.get("label", "") + " " + cap["title"]).strip()
-    if _elsewhere(ctx, label, names):
-        return 0
-    logo, named, _ = _svg_strength(cap, names)
-    score = 0
-    score += 40 if ctx["home"] else 0
-    score += 40 if logo else 0
-    score += 30 if named else 0
-    score += 20 if ctx["header"] else 0
-    score -= 15 if ctx["footer"] else 0
-    if _ICON_RE.search(cap["hint"]) and not logo and not named:
+def _allowed_words(parser, names):
+    """Words the page uses for the company itself (its names and its whole title): not a product's or another
+    company's name."""
+    allowed = set(_LOGO_WORDS)
+    for text in names + [parser.title or ""]:
+        allowed.update(_words(text))
+    squashed = [_squash(n) for n in names]
+    return _Allowed(allowed, squashed)
+
+
+class _Allowed(set):
+    """The allowed words, plus any word of four letters or more inside one of the names ('harvest' in getharvest)."""
+
+    def __init__(self, words, squashed):
+        super().__init__(words)
+        self.squashed = squashed
+
+    def __contains__(self, word):
+        return set.__contains__(self, word) or (len(word) >= 4 and any(_squash(word) in s for s in self.squashed))
+
+
+def _assess(pic, names, allowed):
+    """Where one picture on the page stands: {tier, score, weak, logo, named, home, header}.
+
+    tier 0: clear evidence it is not the company's: it sits in a customer or partner section, inside a link to an
+    unrelated website, or is labelled as another company's logo, away from the home link (and the header). Never saved.
+    tier 1: the company's, ranked by score.
+    tier 2: more likely a product's or a sister company's mark (GE Vernova on ge.com, Apple Watch on apple.com), or
+    another company's in the header: tried only when nothing in tier 1 passes the checks.
+    weak = it qualifies only by a "logo" class or file name (logo walls are counted from these)."""
+    ctx, label, file = pic["ctx"], (pic.get("label") or "").strip(), pic.get("file", "")
+    home, header = ctx["home"] > 0, ctx["header"]
+    text = (label + " " + file).strip()
+    anc = ctx["alabel"] if ctx["alabel_near"] else ""
+    # a link's label names the picture only when it names the company and nothing else ("Acme home", not
+    # "Découvrir Microsoft 365" around a menu illustration on microsoft.com)
+    # a file name names it only as a logo file or with nothing but plain words beside the name (acme-white.svg,
+    # acme-logo-nav.png), not a product photo's (01-michepoilane_1_9kg.png on poilane.com)
+    stem = file.rsplit(".", 1)[0]
+    named = (_names_any(label, names) or _class_names(pic.get("cls"), names) or
+             (bool(stem) and _names_any(stem, names) and (bool(_LOGO_RE.search(stem)) or not _extra_words(stem, allowed))) or
+             (bool(anc) and _names_any(anc, names) and not _extra_words(anc, allowed)))
+    logo = ctx["logo"] > 0 or _logo_hint(pic["hint"] + " " + file)
+    out = {"tier": 1, "logo": logo, "named": named, "home": home, "header": header, "score": 0, "weak": False,
+           "lower": 0}
+    if not home and (ctx["wall"] or (not header and (ctx["offsite"] or _names_other(label, names, allowed)))):
+        out["tier"] = 0
+        return out
+    if not home and not header:
+        # the company's name with more words: a product or a sister company
+        if any(_extra_words(t, allowed) for t in (text, anc) if t and _names_any(t, names)):
+            out["tier"] = 2
+    elif not home and (ctx["offsite"] or _names_other(label, names, allowed) or
+                       (_names_any(label, names) and _extra_words(label, allowed))):
+        out["tier"] = 2
+    score = (40 if home else 0) + (40 if logo else 0) + (30 if named else 0) + (20 if header else 0)
+    # an icon: its class says so, or it is drawn 16 px or smaller (the chevron in spiegel.de's shop link); a link's
+    # label naming the company does not make it the logo
+    size = [svg_sanitize.parse_length(v) for v in pic.get("drawn") or ()]
+    tiny = len(size) == 2 and all(size) and max(size) <= 16
+    if (_ICON_RE.search(pic["hint"]) or tiny) and not logo and not (named and not tiny):
         score -= 40
-    return score
+    out["score"] = score
+    # applied to the rank, never to the floors: a logo in the footer goes after the header's, and a white version
+    # after the dark one of the same logo
+    out["lower"] = (15 if ctx["footer"] else 0) + (5 if _LIGHT_HINT_RE.search((pic.get("cls") or "") + " " + file) else 0)
+    # between equals, the wordmark before the square mark (printful.com's printful_logo.svg before logo-icon.svg)
+    named_as = ((pic.get("cls") or "") + " " + file).lower()
+    shape = _aspect(pic.get("drawn"), pic.get("vb"))
+    if re.search(r"wordmark|lockup|horizontal", named_as) or (shape and shape >= 2):
+        out["lower"] -= 3
+    elif re.search(r"(?<!word)mark|icon|symbol|glyph|favicon", named_as) or (shape and shape <= 1.3):
+        out["lower"] += 3
+    out["weak"] = logo and not (named or home or header)
+    return out
+
+
+def _aspect(drawn, view_box=None):
+    """Width over height from a viewBox or from width and height attributes, else None."""
+    box = svg_sanitize.parse_viewbox(view_box) if view_box else None
+    if box:
+        return box[2] / box[3]
+    size = [svg_sanitize.parse_length(v) for v in drawn or ()]
+    return size[0] / size[1] if len(size) == 2 and all(size) else None
+
+
+def _own_variant(pic):
+    """The company's own logo in another place or color (footer-logo, logo-white.svg, logo.3f2a1b.svg)."""
+    if pic.get("file") and _OWN_FILE_RE.match(pic["file"]):
+        return True
+    words = (pic.get("cls") or "").split() + [pic["ctx"].get("logo_word") or ""]
+    return any(_OWN_CLASS_RE.search(w) for w in words if w)
 
 
 def _kind_of(url, type_attr=""):
@@ -1409,7 +1888,8 @@ def _kind_of(url, type_attr=""):
 
 
 def _jsonld_logos(node, depth=0):
-    """Logo addresses named in JSON-LD (an Organization's logo, a publisher's logo, any node's logo)."""
+    """(address, the node's name) of each logo named in JSON-LD (an Organization's logo, a publisher's logo, any
+    node's logo)."""
     if depth > 8:
         return
     if isinstance(node, list):
@@ -1419,17 +1899,57 @@ def _jsonld_logos(node, depth=0):
     if not isinstance(node, dict):
         return
     logo = node.get("logo")
+    name = node.get("name") if isinstance(node.get("name"), str) else None
     for value in (logo if isinstance(logo, list) else [logo]):
         if isinstance(value, str):
-            yield value
+            yield value, name
         elif isinstance(value, dict):
             for k in ("url", "contentUrl", "@id"):
                 if isinstance(value.get(k), str) and value[k].startswith(("http", "/", "data:image/")):
-                    yield value[k]
+                    yield value[k], name
                     break
     for k, value in node.items():
         if k != "logo" and isinstance(value, (dict, list)):
             yield from _jsonld_logos(value, depth + 1)
+
+
+# a site's own logo setting in a script: "logo", "site_logo", "logoSvg", "header_logo_url" (not partnerLogos)
+_SCRIPT_LOGO_RE = re.compile(r'"((?:site|header|brand|main|nav|company|store|shop)?[_-]?logo(?:[_-]?(?:svg|url|src|'
+                             r'image|img|asset|desktop|default|path))?)"\s*:\s*(\{[^{}]{0,600}\}|"(?:[^"\\]|\\.){1,262144}")',
+                             re.I)
+
+
+# folder names that say nothing about whose file it is
+_PATH_WORDS = {"assets", "asset", "images", "image", "img", "static", "uploads", "upload", "media", "files", "file",
+               "content", "dam", "cdn", "public", "dist", "build", "wp", "themes", "theme", "common", "shared",
+               "resources", "icons", "brand", "branding", "logos", "global", "site", "web", "www"}
+
+
+def _script_logos(scripts):
+    """(key, logo address or inline SVG) that a page's scripts set as a logo, in page order."""
+    out = []
+    for text in scripts:
+        for m in _SCRIPT_LOGO_RE.finditer(text):
+            value = m.group(2)
+            if value.startswith("{"):
+                inner = re.search(r'"(?:url|src|asset|href|file)"\s*:\s*("(?:[^"\\]|\\.){1,4096}")', value)
+                if not inner:
+                    continue
+                value = inner.group(1)
+            try:
+                value = json.loads(value)
+            except ValueError:
+                continue
+            if not isinstance(value, str):
+                continue
+            value = value.strip()
+            path = urllib.parse.urlsplit(value).path.lower() if not value.startswith("<") else ""
+            if value.startswith("<svg") or (value.startswith(("https://", "http://", "//", "/")) and
+                                            path.endswith((".svg", ".png"))):
+                out.append((m.group(1), value))
+            if len(out) >= 20:
+                return out
+    return out
 
 
 def _jsonld_name(blocks):
@@ -1501,17 +2021,31 @@ def _resolve_refs(root, ids):
     # a logo drawn by one <use> of a <symbol> the same size as the logo (hp.com): draw the symbol's shapes in place,
     # so tools that cannot follow a <use> to a <symbol> (ImageMagick, some design apps) still draw it
     xlink = "{%s}href" % svg_sanitize.XLINK_NS
+    # (an SVG sized by width and height only has the box 0 0 width height: ford.com's 80 x 30 logo)
+    size = [svg_sanitize.parse_length(root.get(k)) for k in ("width", "height")]
+    own_box = "0 0 %g %g" % tuple(size) if all(size) else ""
     flattened = set()
     for i, el in enumerate(list(root)):
-        if svg_sanitize._split(el.tag)[1] != "use" or set(el.attrib) - {"href", xlink}:
+        # (a framework's data- attributes on the <use> change nothing it draws: tchibo.de)
+        placing = {k for k in el.attrib if not k.startswith(("data-", "aria-")) and k not in ("class", "role")}
+        if svg_sanitize._split(el.tag)[1] != "use" or placing - {"href", xlink}:
             continue
         ref = (el.get("href") or el.get(xlink) or "").strip()
         target = ids.get(ref[1:]) if ref.startswith("#") else None
-        if target is None or svg_sanitize._split(target.tag)[1] != "symbol" or \
-                (_view_box(target) or "").split() != (_view_box(root) or "").split():
+        if target is None or svg_sanitize._split(target.tag)[1] != "symbol":
             continue
-        group = ET.Element("{%s}g" % svg_sanitize.SVG_NS,
-                           {k: v for k, v in target.attrib.items() if k not in ("id", "viewBox", "viewbox")})
+        if (_view_box(target) or "").split() == (_view_box(root) or own_box).split():
+            group = ET.Element("{%s}g" % svg_sanitize.SVG_NS,
+                               {k: v for k, v in target.attrib.items() if k not in ("id", "viewBox", "viewbox")})
+        elif svg_sanitize.parse_viewbox(_view_box(target)):
+            # a symbol with a box of its own fills the logo's box, as <use> draws it (tchibo.de: 80 x 24 in 84 x 24)
+            group = ET.Element("{%s}svg" % svg_sanitize.SVG_NS,
+                               {k: v for k, v in target.attrib.items() if k not in ("id", "viewbox")})
+            group.set("viewBox", _view_box(target))
+            group.set("width", "100%")
+            group.set("height", "100%")
+        else:
+            continue
         group.extend(copy.deepcopy(child) for child in target)
         root.remove(el)
         root.insert(i, group)
@@ -1557,13 +2091,89 @@ def _decode_page(data, charset):
         return data.decode("utf-8", errors="replace")
 
 
+_CSS_VAR_RE = re.compile(r"(--[\w-]+)\s*:\s*([^;{}]+)")
+_VAR_RE = re.compile(r"var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*(?:\([^()]*\))?))?\s*\)")
+_COLOR_VALUE_RE = re.compile(r"^(?:#[0-9a-f]{3,8}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%/+-]+\)|[a-z]+)$", re.I)
+_PAINT_ATTRS = ("fill", "stroke", "stop-color", "color", "flood-color", "lighting-color", "style")
+
+
+def _css_vars(css):
+    """The page's CSS custom properties that hold a color (--brand: #635bff), the first value of each."""
+    out = {}
+    for name, value in _CSS_VAR_RE.findall(css or ""):
+        out.setdefault(name, value.strip())
+    return out
+
+
+def _fix_paint(root, css_vars):
+    """Colors a logo takes from the page: var(--x) becomes the page's own value of --x (a color only), else its
+    fallback, else currentColor; an SVG that paints nothing on its own (fill="none" on the root, the color in the
+    page's CSS: miro.com) is drawn in currentColor. Returns how many different variables the page does not define."""
+    missing = set()
+
+    def sub(value, depth=0):
+        def one(m):
+            known = css_vars.get(m.group(1))
+            if known is not None and depth < 5:
+                resolved = sub(known, depth + 1)
+                if _COLOR_VALUE_RE.match(resolved.strip()):
+                    return resolved.strip()
+            if m.group(2) and _COLOR_VALUE_RE.match(sub(m.group(2), depth + 1).strip()):
+                return sub(m.group(2), depth + 1).strip()
+            missing.add(m.group(1))
+            return "currentColor"
+        return _VAR_RE.sub(one, value)
+
+    for el in root.iter():
+        for k in _PAINT_ATTRS:
+            v = el.get(k)
+            if v and "var(" in v:
+                el.set(k, sub(v))
+        if svg_sanitize._split(el.tag)[1] == "style" and el.text and "var(" in el.text:
+            el.text = sub(el.text)
+    if not _paints(root):
+        _paint_unpainted(root)
+    return len(missing)
+
+
+_KEEP_OUT = {"clippath", "mask", "pattern", "lineargradient", "radialgradient", "filter", "marker", "style", "title",
+             "desc", "metadata"}
+
+
+def _paint_unpainted(root):
+    """In an SVG that paints nothing on its own (fill="none" above every shape, the color in the page's CSS: miro.com),
+    each shape without a fill or stroke of its own is drawn in currentColor, so the file shows the logo."""
+    rules = _style_rules(root)
+
+    def own(el, prop):
+        if el.get(prop) is not None or prop in (el.get("style") or ""):
+            return True
+        styled = [rules.get("." + n, {}) for n in (el.get("class") or "").split()]
+        return any(prop in r for r in styled + [rules.get("#" + (el.get("id") or ""), {})])
+
+    def walk(el, fill_none, stroked):
+        name = svg_sanitize._split(el.tag)[1].lower()
+        if name in _KEEP_OUT:
+            return
+        if own(el, "fill"):
+            fill_none = (el.get("fill") or "").strip().lower() == "none"
+        if own(el, "stroke"):
+            stroked = (el.get("stroke") or "none").strip().lower() != "none"
+        if name in _SHAPES - {"use", "image"} and fill_none and not stroked and not own(el, "fill"):
+            el.set("fill", "currentColor")
+        for child in el:
+            walk(child, fill_none, stroked)
+
+    walk(root, False, False)
+
+
 def page_candidates(parser, page_url, brand):
     """(candidates best first, last-resort candidates) from a parsed homepage."""
     base = parser.base if parser.base and parser.base.startswith(("http://", "https://")) else page_url
-    found = []
+    found, spare = [], []
 
-    def add(found_in, url, score, kind=None, inline=None, width=None):
-        if inline is None:
+    def add(found_in, url, score, kind=None, inline=None, width=None, into=None, sprite=None, evidence=None):
+        if inline is None and sprite is None:
             url = (url or "").strip()
             if not url or url.startswith(("javascript:", "#", "about:", "blob:")):
                 return
@@ -1571,71 +2181,163 @@ def page_candidates(parser, page_url, brand):
                 url = urllib.parse.urljoin(base, url)
             kind = kind or _kind_of(url)
         cand = {"found_in": found_in, "url": url, "kind": kind, "score": score, "inline": inline,
-                "order": len(found)}
+                "order": len(found) + len(spare)}
         if url.startswith("data:"):
             cand["data_url"], cand["url"] = url, "data:"
         if width:
             cand["width"] = width
-        found.append(cand)
+        if sprite:
+            cand["sprite"] = sprite
+        if evidence is not None:
+            cand["evidence"] = evidence
+        (found if into is None else into).append(cand)
 
-    names = [brand] + [n for n in (parser.metas.get("og:site_name"), _jsonld_name(parser.jsonld),
-                                    parser.metas.get("application-name")) if n and n.strip()]
-    # the page title's first two parts ("Harvest | Time tracking" on getharvest.com), never a plain word like "Home"
-    names += [part for part in re.split(r"\s+[|–—:-]\s+", parser.title or "")[:2]
-              if _squash(part) and _squash(part) not in _PLAIN_WORDS]
-    ids = None
-    scores = [_svg_score(cap, names) for cap in parser.svgs]
-    floor = max([40] + [max(scores) - 30 if scores else 0])
-    picked = [(i, cap) for i, cap in enumerate(parser.svgs) if scores[i] >= floor]
-    imgs = []
-    for img in parser.imgs:
-        ctx = img["ctx"]
-        if _elsewhere(ctx, img["label"], names):
-            continue
-        logo, named, weak = _strength(ctx, img["hint"], img["label"] + " " + img["file"], names)
-        score = (40 if ctx["home"] else 0) + (40 if logo else 0) + (30 if named else 0) + (20 if ctx["header"] else 0)
-        if score >= 40:
-            imgs.append((img, score, weak and not _OWN_FILE_RE.match(img["file"])))
-    # three or more different pictures that each qualify only by a "logo" class are a wall of other companies'
-    # logos (figma.com's customer marquee); a file named like the company's own variants (logo-dark.svg) never counts
-    weak_svgs = {i for i, cap in picked if _svg_strength(cap, names)[2]}
-    walled = {hashlib.sha256(parser.svgs[i]["xml"].encode("utf-8")).hexdigest() for i in weak_svgs}
-    walled |= {img["src"] for img, _, wall in imgs if wall}
-    if len(walled) >= WALL_SIZE:
-        picked = [(i, cap) for i, cap in picked if i not in weak_svgs]
-        imgs = [entry for entry in imgs if not entry[2]]
+    names = _page_names(parser, brand)
+    # a product page on a parent company's site (segment.com opens twilio.com/en-us/segment, kadencewp.com opens
+    # liquidweb.com/software/kadence/): the home link and the site's name there are the parent's
+    parts = urllib.parse.urlsplit(page_url)
+    word = _squash(brand)
+    needle = word[:7]
+    foreign = bool(parts.hostname) and not _is_ip(parts.hostname) and len(word) >= 4 and \
+        _squash(brand_word(parts.hostname)) != word and needle in _squash(parts.path)
+    if foreign:
+        parser.svgs = [dict(cap, ctx=dict(cap["ctx"], home=0, home_id=0)) for cap in parser.svgs]
+        parser.imgs = [dict(img, ctx=dict(img["ctx"], home=0, home_id=0)) for img in parser.imgs]
+    allowed = _allowed_words(parser, names)
+    ids, css_vars = None, None
+    svgs = [_assess(dict(cap, file=""), names, allowed) for cap in parser.svgs]
+    imgs = [_assess(img, names, allowed) for img in parser.imgs]
+    if foreign:
+        # a picture named only for the parent is tried only when nothing named for the company passes the checks
+        own = [n for n in names if needle in _squash(n)]
+        for pics, assessed in ((parser.svgs, svgs), (parser.imgs, imgs)):
+            for k, pic in enumerate(pics):
+                if assessed[k]["named"] and assessed[k]["tier"] == 1 and \
+                        not _assess(dict(pic, file=pic.get("file", "")), own, allowed)["named"]:
+                    assessed[k] = dict(assessed[k], tier=2)
+        names = own
+    # pictures close to the best one (the menu, search and cart icons beside a header logo, a badge or a customer's
+    # logo far below it are not)
+    top = max([a["score"] for a in svgs + imgs if a["tier"] == 1] or [0])
+    floor = max(40, top - 30)
     # an SVG in the header or the home link that is named for the company or marked as its logo outranks one picked
-    # there only for where it sits: airbnb.com's header also holds an arrow in a home link
-    def strong(cap):
-        logo, named, _ = _svg_strength(cap, names)
-        return (logo or named) and bool(cap["ctx"]["home"] or cap["ctx"]["header"])
+    # there only for where it sits (airbnb.com's header also holds an arrow in a second home link); an unlabelled
+    # SVG in the same home link is the other half of the logo (a mark beside a wordmark)
+    strong = [(pic, a) for pic, a in list(zip(parser.svgs, svgs)) + list(zip(parser.imgs, imgs))
+              if a["tier"] == 1 and (a["logo"] or a["named"]) and (a["home"] or a["header"])]
+    strong_links = {pic["ctx"]["home_id"] for pic, _ in strong}
 
-    if any(strong(cap) for _, cap in picked):
-        picked = [(i, cap) for i, cap in picked if any(_svg_strength(cap, names)[:2])]
-    for i, cap in picked:
-        score = scores[i]
+    def half(pic):
+        return pic["ctx"]["home_id"] in strong_links - {0} and not _ICON_RE.search(pic["hint"])
+
+    # below that floor a picture stays when it is both marked as a logo and named for the company, when it is the
+    # company's own logo in another place (footer-logo, mobile-logo), or the other half of the header logo
+    def kept(a, own):
+        return a["tier"] and (a["score"] >= floor or ((own or (a["logo"] and a["named"])) and a["score"] >= 40))
+
+    picked = [i for i, (cap, a) in enumerate(zip(parser.svgs, svgs))
+              if kept(a, half(cap) or _own_variant(dict(cap, file="")))]
+    taken = [(img, a) for img, a in zip(parser.imgs, imgs) if kept(a, _own_variant(img))]
+    if strong:
+        # (shopify.com's header logo is a picture, and its header holds arrows in a second home link)
+        picked = [i for i in picked if svgs[i]["logo"] or svgs[i]["named"] or half(parser.svgs[i])]
+        taken = [(img, a) for img, a in taken if a["logo"] or a["named"] or half(img)]
+    # three or more different pictures that each qualify only by a "logo" class are a wall of other companies'
+    # logos (figma.com's customer marquee); the company's own variants (footer-logo, logo-dark.svg) never count
+    wall_svgs = {i for i in picked if svgs[i]["weak"] and not _own_variant(dict(parser.svgs[i], file=""))}
+    wall_imgs = {img["src"] for img, a in taken if a["weak"] and not _own_variant(img)}
+    walled = {hashlib.sha256(parser.svgs[i]["xml"].encode("utf-8")).hexdigest() for i in wall_svgs} | wall_imgs
+    if len(walled) >= WALL_SIZE:
+        picked = [i for i in picked if i not in wall_svgs]
+        taken = [(img, a) for img, a in taken if img["src"] not in wall_imgs]
+    else:
+        # one or two such pictures (an award in the footer on samsung.com, a badge) are tried only when nothing
+        # better passes the checks
+        for i in wall_svgs:
+            svgs[i] = dict(svgs[i], tier=2)
+        taken = [(img, dict(a, tier=2) if img["src"] in wall_imgs else a) for img, a in taken]
+    for i in picked:
+        cap, a = parser.svgs[i], svgs[i]
+        url = "%s#inline-svg-%d" % (page_url.split("#")[0], i + 1)
         try:
             root = ET.fromstring(cap["xml"])
+            ext = cap.get("ext_use")
+            if ext and not any(svg_sanitize._split(el.tag)[1] in _SHAPES - {"use"} for el in root.iter()):
+                # drawn only by a symbol in another file: read from that file before the checks (_load_sprites)
+                add("inline-svg", url, 100 + a["score"] - a["lower"], kind="svg", into=None if a["tier"] == 1 else spare,
+                    sprite=(urllib.parse.urljoin(base, ext), cap["xml"]), evidence=a["logo"] or a["named"])
+                continue
             if ids is None:
-                ids = _id_map(parser.svgs)
-            inline = svg_sanitize.serialize(_resolve_refs(root, ids)).encode("utf-8")
+                ids, css_vars = _id_map(parser.svgs), _css_vars(parser.css)
+            root = _resolve_refs(root, ids)
+            unknown = _fix_paint(root, css_vars)
+            inline = svg_sanitize.serialize(root).encode("utf-8")
         except Exception:  # one broken SVG on the page never stops the others
             continue
-        add("inline-svg", "%s#inline-svg-%d" % (page_url.split("#")[0], i + 1), 100 + score, kind="svg", inline=inline)
-    for img, score, _ in imgs:
+        # colors from two or more variables the page defines elsewhere (yle.fi): the drawing is not the logo's
+        tier = a["tier"] if unknown < 2 else 2
+        add("inline-svg", url, 100 + a["score"] - a["lower"], kind="svg", inline=inline,
+            into=None if tier == 1 else spare, evidence=a["logo"] or a["named"])
+    for img, a in taken:
         kind = _kind_of(img["src"])
-        add("header-img", img["src"], 90 + score + (10 if kind == "svg" else 0) - img["order"] * 0.01, kind=kind)
+        add("header-img", img["src"], 90 + a["score"] - a["lower"] + (10 if kind == "svg" else 0) - img["order"] * 0.01,
+            kind=kind, into=None if a["tier"] == 1 else spare, evidence=a["logo"] or a["named"])
     for block in parser.jsonld:
         try:
             data = json.loads(block)
         except ValueError:
             continue
-        for url in list(_jsonld_logos(data))[:5]:
-            add("jsonld", url, 120)
+        for url, name in list(_jsonld_logos(data))[:5]:
+            # the logo of a node with another name (intercom.com's Fin) is not the company's
+            other = (name and not _names_any(name, names)) or _file_names_other(url, names, allowed)
+            add("jsonld", url, 120, into=spare if other else None)
+    settings = _script_logos(parser.scripts)
+    for key, value in settings[:2]:
+        # the site's own logo setting in the page's scripts (magnoliabakery.com's logo_svg, printed.com's
+        # site_logos.logo.asset): the logo of a page drawn by JavaScript. A key set to several logos is a list
+        # (kering.com's brandLogo, notion.com's customers' logoImage); a bare "logo" key is what such lists use
+        # too, so its file must carry the company's name; a file in another company's folder is theirs
+        # (printed.com's trustpilot/logo.png)
+        if len({v for k, v in settings if k == key}) > 1:
+            continue
+        folders = urllib.parse.unquote(urllib.parse.urlsplit(value).path).split("/")[-2:] if value[:1] != "<" else []
+        stem = " ".join(folders).rsplit(".", 1)[0]
+        if key.lower() == "logo" and not _names_any(stem, names):
+            continue
+        if _names_other(stem, names, _Allowed(set(allowed) | _PATH_WORDS, allowed.squashed)):
+            continue
+        if value.lstrip().startswith("<svg"):
+            # read the way the page's own SVGs are read, then cleaned like them
+            sub = _PageParser(page_url, "")
+            try:
+                sub.feed(value)
+                sub.close()
+                root = _resolve_refs(ET.fromstring(sub.svgs[0]["xml"]), {})
+                _fix_paint(root, _css_vars(parser.css))
+                inline = svg_sanitize.serialize(root).encode("utf-8")
+            except Exception:  # a broken setting is skipped, never a crash
+                continue
+            add("script", "%s#script-svg" % page_url.split("#")[0], 105, kind="svg", inline=inline)
+        elif not _file_names_other(value, names, allowed):
+            add("script", value, 105)
     for key in ("og:logo", "logo"):
         if parser.metas.get(key):
-            add("og-logo", parser.metas[key], 115)
+            # (themeisle.com's og:logo is a web agency's VertiStudio_logo1.png)
+            add("og-logo", parser.metas[key], 115,
+                into=spare if _file_names_other(parser.metas[key], names, allowed) else None)
+    # the two largest of each kind of icon (otto.de lists twelve sizes of one opaque app icon, which used up the
+    # downloads before its SVG favicon was reached)
+    groups = {}
     for icon in parser.icons:
+        kind = _kind_of(icon["href"], icon["type"])
+        size = max([int(n) for n in re.findall(r"(\d+)x\d+", icon["sizes"])] or [0])
+        group = "mask" if "mask-icon" in icon["rels"] else "apple" if "icon" not in icon["rels"] else kind
+        groups.setdefault(group, []).append((size, icon))
+    largest = {id(icon) for group in groups.values()
+               for _, icon in sorted(group, key=lambda g: -g[0])[:2]}
+    for icon in parser.icons:
+        if id(icon) not in largest:
+            continue
         rels, kind = icon["rels"], _kind_of(icon["href"], icon["type"])
         size = max([int(n) for n in re.findall(r"(\d+)x\d+", icon["sizes"])] or [0])
         if "mask-icon" in rels:
@@ -1656,22 +2358,110 @@ def page_candidates(parser, page_url, brand):
             for cand in group:
                 if cand["kind"] == "svg":
                     cand["score"] = max(cand["score"], top_png + 0.001)
-    found.sort(key=lambda c: (-c["score"], c["order"]))
-    best, seen = [], set()
-    for cand in found:
-        ident = cand.get("data_url") or (cand["url"] if cand["inline"] is None else hashlib.sha256(cand["inline"]).hexdigest())
-        if ident in seen:
-            continue
-        seen.add(ident)
-        cand["id"] = "s%d" % (len(best) + 1)
-        best.append(cand)
-    fallback = []
+    seen = set()
+
+    def ranked(cands, first_id):
+        out = []
+        for cand in sorted(cands, key=lambda c: (-c["score"], c["order"])):
+            ident = cand.get("data_url") or (cand["url"] if cand["inline"] is None else
+                                             hashlib.sha256(cand["inline"]).hexdigest())
+            if ident in seen:
+                continue
+            seen.add(ident)
+            cand["id"] = "s%d" % (first_id + len(out))
+            out.append(cand)
+        return out
+
+    best = ranked(found, 1)
+    fallback = ranked(spare, len(best) + 1)
     if parser.metas.get("og:image"):
         url = urllib.parse.urljoin(base, parser.metas["og:image"].strip())
         if url not in seen and "logo" in urllib.parse.urlsplit(url).path.lower():
-            fallback.append({"id": "s%d" % (len(best) + 1), "found_in": "og-image", "url": url, "kind": _kind_of(url),
-                             "score": 0, "inline": None})
+            fallback.append({"id": "s%d" % (len(best) + len(fallback) + 1), "found_in": "og-image", "url": url,
+                             "kind": _kind_of(url), "score": 0, "inline": None})
     return best, fallback
+
+
+def _load_sprites(cands, args, budget):
+    """An inline SVG drawn by <use href="/icons.svg#logo"> (tchibo.de, onlineprinters.de) gets that symbol from the
+    file: one download per file, at most three files, the file cleaned before it is read. A candidate whose symbol
+    is not found is left out."""
+    files, out = {}, []
+    for cand in cands:
+        sprite = cand.pop("sprite", None)
+        if sprite is None:
+            out.append(cand)
+            continue
+        url, xml = sprite
+        address, _, frag = url.partition("#")
+        if address not in files:
+            files[address] = None
+            if len(files) <= 3:
+                try:
+                    budget.take_download()
+                    _, data = download(address, min(args.timeout, max(0.5, budget.left())), budget.deadline)
+                    clean, _ = clean_svg(data)
+                    files[address] = ET.fromstring(clean) if clean else None
+                except (FetchError, ET.ParseError, ValueError):
+                    pass
+        sheet = files[address]
+        if sheet is None or not frag:
+            continue
+        ids = {el.get("id"): el for el in sheet.iter() if el.get("id")}
+        if frag not in ids:
+            continue
+        try:
+            root = ET.fromstring(xml)
+            for el in root.iter():
+                if svg_sanitize._split(el.tag)[1] == "use":
+                    for k in ("href", "{%s}href" % svg_sanitize.XLINK_NS, "xlink:href"):
+                        el.attrib.pop(k, None)
+                    el.set("href", "#" + frag)
+            target = ids[frag]
+            if target is sheet:
+                # the whole file is the logo: it is drawn as a symbol of the same box
+                target = ET.Element("{%s}symbol" % svg_sanitize.SVG_NS, {k: v for k, v in sheet.attrib.items()
+                                                                          if k in ("viewBox", "viewbox")})
+                target.set("id", frag)
+                target.extend(copy.deepcopy(list(sheet)))
+                ids = dict(ids, **{frag: target})
+                if not svg_sanitize.parse_viewbox(_view_box(root)) and _view_box(target):
+                    root.set("viewBox", _view_box(target))
+            root = _resolve_refs(root, ids)
+            _fix_paint(root, {})
+            cand["inline"] = svg_sanitize.serialize(root).encode("utf-8")
+        except Exception:  # a sprite that cannot be read is left out, never a crash
+            continue
+        out.append(cand)
+    return out
+
+
+def _dark_first(got, prefer=None):
+    """The files in their order, except that a version drawn for dark backgrounds (white) goes after a dark one of the
+    logo found on the page or in its structured data (slack.com's black nav wordmark, wellsfargo.com's red logo), not
+    after a favicon, in the same format when one is preferred."""
+    out = list(got)
+
+    def light(entry):
+        return bool(entry[3].get("light"))
+
+    def comparable(entry, score):
+        cand = entry[0]
+        if cand.get("found_in") in ("inline-svg", "header-img"):
+            return bool(cand.get("evidence"))
+        return cand.get("found_in") in ("jsonld", "og-logo") or (cand.get("score") or 0) >= score - 30
+
+    i = 0
+    while i < len(out):
+        if light(out[i]):
+            score = out[i][0].get("score") or 0
+            later = [k for k in range(i + 1, len(out)) if not light(out[k]) and comparable(out[k], score)
+                     and (prefer is None or out[k][1] == out[i][1])]
+            if later:
+                out.insert(later[0], out.pop(i))
+                continue
+        i += 1
+    return out
 
 
 def site_name(parser, brand):
@@ -1713,12 +2503,21 @@ def from_site(host, args, budget):
     best, fallback = page_candidates(parser, final_url, brand)
     result["name"] = site_name(parser, brand)
     result["page"] = final_url
-    result["candidates"] = [{k: c[k] for k in ("id", "found_in", "kind", "url", "width") if c.get(k)}
-                            for c in best + fallback]
-    got, skipped = collect(order_candidates(best, args.prefer), args, budget)
+
+    def listed(cands):
+        return [{k: c[k] for k in ("id", "found_in", "kind", "url", "width") if c.get(k)} for c in cands]
+
+    best = _load_sprites(best, args, budget)
+    result["candidates"] = listed(best + [c for c in fallback if c["found_in"] == "og-image"])
+    # two more files than asked, so a dark version found after a white one can still go first
+    room = argparse.Namespace(**dict(vars(args), max=args.max + 2))
+    got, skipped = collect(order_candidates(best, args.prefer), room, budget)
     if not got and fallback:
-        more, skipped_more = collect(fallback, args, budget)
+        fallback = _load_sprites(fallback, args, budget)
+        result["candidates"] = listed(best + fallback)
+        more, skipped_more = collect(order_candidates(fallback, args.prefer), room, budget)
         got, skipped = more, skipped + skipped_more
+    got = _dark_first(got, args.prefer)[:args.max]
     result["skipped"] = skipped
     if problems:
         result["page_problems"] = problems
@@ -1792,7 +2591,8 @@ def save(result, got, args, host, manifest):
                           "height": cand.get("height") or checks.get("height"),
                           "from": origin, "checks": checks})
             result["files"].append(entry)
-        manifest_bytes = (json.dumps(result, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        # (the key, and anything shaped like a Proofscene key, is never written, even when the answer carries it)
+        manifest_bytes = (json.dumps(redact(result), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         write_new(manifest, manifest_bytes, args.force)
     except FileExistsError as e:
         return emit(_exists_answer(host, [e.filename or manifest], args.out), EXIT_EXISTS)
@@ -1801,8 +2601,8 @@ def save(result, got, args, host, manifest):
 
 
 def emit(obj, code):
-    # (ASCII JSON, so any console code page prints it)
-    sys.stdout.write(json.dumps(obj, indent=2, ensure_ascii=True) + "\n")
+    # (ASCII JSON, so any console code page prints it; never the key, nor anything shaped like a Proofscene key)
+    sys.stdout.write(json.dumps(redact(obj), indent=2, ensure_ascii=True) + "\n")
     return code
 
 
@@ -1850,7 +2650,7 @@ def main(argv=None):
         return emit(_exists_answer(host, [manifest], args.out), EXIT_EXISTS)
 
     budget = Budget(args.time_limit)
-    key = load_key()
+    key = use_key(load_key())
     if key and not KEY_RE.match(key):
         return emit({"error": "bad_key_format", "site": host, "message": "The key in PROOFSCENE_API_KEY has spaces, line "
                      "breaks or other characters an API key never has. Copy it again from Settings > API keys, on one "

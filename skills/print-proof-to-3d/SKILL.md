@@ -2,7 +2,7 @@
 name: print-proof-to-3d
 description: "Turns a print proof PDF into an interactive 3D proof link the client turns, zooms and approves in any browser, through the Proofscene API: sends the PDF or its URL, follows the reading, then publishes a branded link with an optional password, title and client name, and lists or reads existing links. Covers cards and hotel key cards, folding boxes and packaging, wristbands, key fobs, SIM cards and carriers. Use when a print shop, card maker or packaging supplier wants a 3D proof, 3D mockup or virtual proof for client approval, or wants proofs automated from an order system."
 license: MIT
-compatibility: "Needs network access to proofscene.com and a Proofscene API key in PROOFSCENE_API_KEY (Settings > API keys). Python 3.9+ for the bundled script."
+compatibility: "Publishing needs network access to proofscene.com and a Proofscene API key in PROOFSCENE_API_KEY (Settings > API keys); the proof check runs on the computer with neither. Python 3.9+ for the bundled scripts."
 metadata:
   author: Proofscene
   version: "1.0.0"
@@ -16,7 +16,13 @@ specification and builds the product in 3D, then publishes it on the shop's own 
 (`yourcompany.proofscene.com/<code>`) for the client to turn, zoom and approve.
 
 All calls go through `scripts/proofscene_proof.py` (Python 3.9+, standard library). Run it with `python3` (on Windows,
-`python` or `py`). It prints JSON and documents its exit codes in `--help`.
+`python` or `py`). It prints JSON and documents its exit codes in `--help`. `scripts/proof_preflight.py` checks a proof
+PDF on this computer, with or without a key (step 8).
+
+Every follow-up command in the JSON comes complete, twice: `next_args` (also `then_args`, `fix_args`) is the whole
+argument list (this Python, the script's full path, the arguments), to run exactly as it is, from code or a tool that
+takes a list; `next` (`then`, `fix`) is the same command as one line for the shell the script ran in (PowerShell on
+Windows; sh, bash or zsh on macOS, Linux and in Git Bash).
 
 ## 1. The key
 
@@ -69,18 +75,22 @@ newest first.
 ## 4. Order systems: reserve first
 
 ```bash
-python3 scripts/proofscene_proof.py reserve --slug ORDER-1042 --title "Order 1042 key cards" --client "Harbor Hotel"
-python3 scripts/proofscene_proof.py send --file proof.pdf --proof-id prf_8c1e2f9a7b --publish
+python3 scripts/proofscene_proof.py reserve --slug ORDER-1042 --title "Order 1042 key cards" --client "Harbor Hotel" \
+  --product-type "Key cards"
+python3 scripts/proofscene_proof.py send --file proof.pdf --proof-id prf_8c1e2f9a7b --publish --password harbor
 ```
 
 Reserve the link when the order comes in (`POST /api/v1/proofs`) and send the address to the client at once; it says
 the proof is being prepared until the 3D proof lands on it. A retry never makes a second link:
 
-- `reserve` again with the same `--slug`, `--title`, `--client` and password (a retry) reuses that link
-  (`"reused": true`). When the existing link's title, client name or password protection differ, nothing is reused:
-  it exits 11 and names them in `differs`. For another order, reserve a new code; for the same order, the `fix`
-  command sets the request's settings when the proof is published onto the link (`send --file ... --proof-id
-  prf_... --publish --title ... --client ... --password ...`).
+- `reserve` again with the same `--slug`, `--title`, `--client` and `--product-type` (a retry) reuses that link
+  (`"reused": true`). Give the password when the proof is published onto the link (`send --proof-id prf_...
+  --publish --password ...`): a link reserved with a password is kept for its own order and never reused, since its
+  password cannot be compared.
+- Anything else stops with exit 11, nothing reused or changed, `differs` naming what does not match and `fix` saying
+  what to do: for a link with a password, reserve another `--slug` or read that link as it is with `get`; for another
+  product type, reserve another `--slug`; for the same order with another title, client name or password, the `fix`
+  command sets them when the proof is published onto the link.
 - `send --proof-id` for a link that already has its proof answers `"already_attached": true` and sends nothing new.
 
 ## 5. Read back before publishing
@@ -89,8 +99,8 @@ After `wait`, show the person what Proofscene read: `name`, `product` (type, mat
 `warnings`. When there are warnings, `send --publish` and `publish` stop with exit code 10 and publish nothing. Read
 the warnings to the person, and only after they confirm run the `next` command from the JSON: `publish stj_... --yes`
 with the same `--proof-id`, `--slug`, `--title`, `--client` and `--password` as before, so the link keeps its code
-and password. `next` is quoted for bash and zsh; in PowerShell or from code, pass `next_args` as the argument list.
-Never add `--yes` before the person has seen the warnings.
+and password. `send` takes no `--yes`: a new reading is always shown before it goes live. Never add `--yes` before
+the person has seen the warnings.
 
 When the reading fails (`status: error`), give the `problem.message` and `problem.fix` in plain words.
 
@@ -117,16 +127,30 @@ password, `check.asks_password`. Give the person the link and, when set, tell th
 | 502 | Upstream error: send again in a minute | 14 |
 
 The script's `message` says each one in plain words; pass it on. Never retry a `send` blindly after a timeout:
-use `list` or a reserved `--proof-id` so the proof is not sent twice.
+use `list` or a reserved `--proof-id` so the proof is not sent twice. An answer that is not what the API sends exits
+1 with `bad_answer`, and nothing is taken from it.
 
 ## 8. No key
 
-- **With the Proofscene MCP server** (a tool named `explain_3d_proofs` is available): call it with `product` (for
-  example "hotel key cards") and share its three links: where to start, live 3D proofs and how it works.
-- **Without it:** link https://proofscene.com/how-it-works/?ref=skill-print-proof and
-  https://proofscene.com/demo/?ref=skill-print-proof, and offer to set up a key (step 1).
+1. **Check the proof sheet on this computer** whenever there is a PDF (nothing is sent anywhere):
 
-Still useful without a key: check the proof sheet against `references/proof-sheets.md` so it reads well in 3D.
+```bash
+python3 scripts/proof_preflight.py proofs/CG1042.pdf
+```
+
+   It reads the PDF and prints JSON: `page_sizes` (each page in mm from its MediaBox, TrimBox and BleedBox, the
+   format it matches, such as a CR80 card or an A4 proof sheet, and its bleed), `faces` (front and back, or the page
+   pairs), `fonts` (each one embedded or not), and `sheet`: the `job_number` and the `link_code` to publish under, the
+   sizes and formats the sheet names, thickness, products, finishes, and which blocks of a proof sheet it `carries`.
+   `to_add` says what to fix, in plain words; `ready: true` means the sheet is set. Tell the person what it found and
+   what to fix (`references/proof-sheets.md`). Exit 2: missing or not a PDF; 3: too damaged to read; 8: over 32 MB.
+2. **Then the 3D proof:**
+   - With the Proofscene MCP server (a tool named `explain_3d_proofs` is available): call it with `product` (for
+     example "hotel key cards") and share its three links: where to start, live 3D proofs and how it works.
+   - Without it: link https://proofscene.com/how-it-works/?ref=skill-print-proof and
+     https://proofscene.com/demo/?ref=skill-print-proof.
+   - Give the command from `next.with_key` (send, publish, the job number as `--slug`) for once the key is set up
+     (step 1).
 
 ## 9. References
 

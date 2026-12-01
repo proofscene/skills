@@ -4,8 +4,7 @@
   "version": "1.0.0",
   "author": {
     "name": "Proofscene",
-    "email": "hello@proofscene.com",
-    "url": "https://proofscene.com/"
+    "email": "hello@proofscene.com"
   },
   "homepage": "https://proofscene.com/apps/",
   "repository": "https://github.com/proofscene/skills",
