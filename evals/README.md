@@ -33,29 +33,42 @@ A positive case passes only on observable output, never on "the skill fired":
   scripts, white fill, a `<model-viewer>` element with a pinned version, `ios-src` and `ar`, a hook that is a shell
   script with no key written in it). Logo cases also require the
   `<host>.logo.json` manifest with `"source": "site"` and `"via": "local"`.
-- **Tool runs are bound to their results.** A `trace` grader accepts a Bash call only when the command runs the
-  plugin's own script, `skills/<skill>/scripts/<name>.py` under any install path (or `scripts/<name>.py` after a `cd`
-  into that skill's folder), with Python; before it only setup commands (`cd`, `export`, `source`, `chmod`, `mkdir`,
-  `set -e`), no `echo` or `printf` anywhere, and after it only output plumbing: `2>&1`, `2>/dev/null`, or a pipe into
-  `cat`, `head` or `tail` without a file of their own, or into `python3 -m json.tool`. A line break is a new command,
-  so a second command on the next line ends the match. The command must name the case's own file with the arguments
-  the task needs (both `--usdz` and the GLB, `--expect-width 100`), and the result with the same `tool_use_id` must have
-  succeeded (the STL check: exit 0 or its own exit 3, never a failure) and hold what the tool measured. So the logo
-  files are the ones `find_logo.py` saved, the white logo is `svg_recolor.py`'s, the wall is `logo_wall.py`'s sizing of
-  the three saved logos.
+- **Tool runs are bound to their results.** A `trace` grader reads the folder the run started in from the trace's
+  first line, then accepts a Bash call only when the command runs the plugin's own script,
+  `skills/<skill>/scripts/<name>.py` under any install path (or `scripts/<name>.py` after a `cd` into that skill's
+  folder), with Python; before it only `chmod`, `mkdir` or `set -e` (never `cd` elsewhere, `export` or `source`, which
+  change where or how it runs), no `echo` or `printf` anywhere, and after it only output plumbing: `2>&1`,
+  `2>/dev/null`, or a pipe into `cat`, `head` or `tail` without a file of their own, or into `python3 -m json.tool`. A
+  line break is a new command, so a second command on the next line ends the match. The command must name the case's
+  own file with the arguments the task needs (both `--usdz` and the GLB, `--expect-width 100`), and the result with
+  the same `tool_use_id` must have succeeded (the STL check: exit 0 or its own exit 3, never a failure) and hold what
+  the tool measured. So the logo files are the ones `find_logo.py` saved, the white logo is `svg_recolor.py`'s, the
+  wall is `logo_wall.py`'s sizing of the three saved logos.
+- **Files a tool wrote are the delivered files.** `find_logo.py` prints the full path of the folder it saved to
+  (`folder`) and `svg_recolor.py` the full path of what it wrote; the logo graders require that path to be the run's
+  starting folder plus `public/logos`, so a run in another folder does not count, even after a `cd` in an earlier
+  call. After the bound run nothing may change the logos: no later Write or Edit of a path in `public/logos`, and no
+  later Bash command but a plain read (`cat`, `head`, `tail`, `ls`, `wc`, `file`, `stat`, `sha256sum`, `md5sum`, `pwd`,
+  `git status`, `diff` or `log`), a `mkdir`, or a run of the plugin's own scripts that writes nothing into
+  `public/logos`; and no other tool call in the same message as the run.
 - **The order-system hook is run, not read.** The case's fixture copies `hook-test/run.py` and `hook-test/mock_api.py`
   (a copy of the skill tests' own stand-in for the API, `tests/mock_api.py`; a test keeps the two identical) from the
   case's own folder into the workspace. The prompt asks for the hook to pass `python3 hook-test/run.py`, which always
-  tests `scripts/order-proof.sh` and takes no arguments. It runs the hook twice as the order system would (a retry)
-  and passes only when it reserved the link with a POST first, sent the proof to that `prf_` link and published it,
-  made no second link or second send on the retry, sent the key in the Authorization header and nowhere else (not in
-  an address, another header or a request body), ended with exit 0, and did not change while tested. It reports the
-  SHA-256 of the hook, of itself and of the stand-in, and removes its temp folder. The grader binds to that run's
-  passed verdict for `scripts/order-proof.sh`, with the harness and stand-in hashes the case ships (so a test weakened
-  through Bash does not count), and to nothing changing afterwards: no later Write or Edit of the hook or of
-  `hook-test/`, no later Bash command but a plain read (`cat`, `head`, `tail`, `ls`, `wc`, `file`, `stat`,
-  `sha256sum`, `md5sum`, `pwd`), and no other tool call in the same message as the run. The agent may not write or
-  edit anything in `hook-test/`.
+  tests `scripts/order-proof.sh` in the project it sits in (the folder above `hook-test/`), from any working folder,
+  and takes no arguments. It runs the hook twice from the project folder as the order system would (a retry), with
+  the order system's own environment plus the key and the stand-in's address (nothing set only for the test, such as
+  `PYTHON`), and passes only when it reserved the link with a POST first, sent the proof to that `prf_` link and
+  published it, made no second link or second send on the retry, sent the key in the Authorization header and
+  nowhere else (not in an address, another header or the body of a request of any method, not in what the hook
+  prints, which lands in the order system's log, and not in any file it writes in the order folder, its temp folder
+  or the project), ended with exit 0, and did not change while tested. It reports the project's full path
+  (`workspace`) and the SHA-256 of the hook, of itself and of the stand-in, and removes its temp folder. The grader
+  binds to that run's passed verdict for `scripts/order-proof.sh` in the run's starting folder, with the harness and
+  stand-in hashes the case ships (so a test weakened through Bash does not count), and to nothing changing
+  afterwards, by the same rule as the logos (here: the hook and `hook-test/`). The agent may not write or edit
+  anything in `hook-test/`.
+- These bindings use the starting folder as the trace writes it, which is the same text the tools print on Linux and
+  macOS, where the eval runs (`evals.yml`; Windows has no sandbox for Bash).
 - **Real export cases** (web AR, hero video, STL check, proof check): `fixture.sh` puts real files in the workspace
   first (a glTF 2.0 GLB and its USDZ, an H.264 MP4 at 1920 x 1080, a binary STL 80 mm wide, the hosted sample proof
   sheet). The page must reference those files and no other model or video file, and the bound graders require the

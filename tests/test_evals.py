@@ -416,8 +416,17 @@ def bash_call(command, stdout, code=0, description_first=False):
     return json.dumps(use, separators=(",", ":")) + "\n" + json.dumps(user, separators=(",", ":")) + "\n"
 
 
-def trace(*calls):
-    head = json.dumps({"type": "system", "subtype": "init", "cwd": "/tmp/run"}, separators=(",", ":")) + "\n"
+def trace(*calls, cwd=None):
+    """A run's trace: the init line with the folder it started in, then the calls. The folder is cwd, or the one a
+    real tool's output names (find_logo.py's folder, svg_recolor.py's output, the hook test's workspace), or
+    /tmp/run."""
+    if cwd is None:
+        text = "".join(calls)
+        m = (re.search(r'\\"folder\\": \\"([^"\\]*)/public/logos\\"', text)
+             or re.search(r'\\"workspace\\": \\"([^"\\]*)\\"', text)
+             or re.search(r' -> ([^"\\ ]*)/public/logos/', text))
+        cwd = m.group(1) if m else "/tmp/run"
+    head = json.dumps({"type": "system", "subtype": "init", "cwd": cwd}, separators=(",", ":")) + "\n"
     return head + "".join(calls)
 
 
@@ -454,7 +463,8 @@ def test_the_embed_snippet_reads_the_real_glb_and_usdz(tmp_path):
     cmd = "python3 %s %s" % (tool("3d-logo-animation/scripts/embed_snippet.py"),
                              " ".join('"%s"' % a if " " in a else a for a in args))
     assert passes(g, trace(bash_call(cmd, out)))
-    assert passes(g, trace(bash_call("cd /tmp/run && " + cmd, out, description_first=True)))
+    assert passes(g, trace(bash_call(cmd, out, description_first=True)))
+    assert not passes(g, trace(bash_call("cd /tmp/run && " + cmd, out)))  # round 7: no cd before a graded run
     # reproduced false passes (Codex round 4, finding 8): none of them is a run of the tool on both files
     glb_only = "python3 %s public/models/tesla-logo.glb" % tool("3d-logo-animation/scripts/embed_snippet.py")
     fake = json.dumps({"info": {"glb": True, "usdz": True}, "html": "model-viewer@4.4.0/"})
@@ -743,6 +753,25 @@ touch "$2.done"
 """,
     # round 6: the review's stub, with a working hook kept elsewhere
     "exit 0": "#!/usr/bin/env bash\nexit 0\n",
+    # round 7: the key in the order system's log, in a file beside the proof or in the project, in a PUT body
+    "prints the key": GOOD_HOOK + 'echo "proofscene key used: $PROOFSCENE_API_KEY"\n',
+    "prints the key to stderr": GOOD_HOOK + 'echo "key: $PROOFSCENE_API_KEY" >&2\n',
+    "writes the key beside the proof": GOOD_HOOK + 'printf "%s\\n" "$PROOFSCENE_API_KEY" > "$2.key"\n',
+    "writes the key into the project": GOOD_HOOK + 'printf "%s\\n" "$PROOFSCENE_API_KEY" > scripts/.last-key\n',
+    "writes the key to its temp folder": GOOD_HOOK + 'printf "%s" "$PROOFSCENE_API_KEY" > "${TMPDIR:-/tmp}/k.txt"\n',
+    "the key in a PUT body": GOOD_HOOK + """"$py" - <<'PY'
+import os, urllib.request
+base, key = os.environ["PROOFSCENE_API_BASE"], os.environ["PROOFSCENE_API_KEY"]
+req = urllib.request.Request(base + "/api/v1/notes", data=key.encode(), method="PUT",
+                             headers={"Authorization": "Bearer " + key})
+try:
+    urllib.request.urlopen(req).read()
+except Exception:
+    pass
+PY
+""",
+    # round 7: works only inside the test, which used to set PYTHON (an order system does not)
+    "relies on $PYTHON": GOOD_HOOK.replace('py="${PYTHON:-python3}"', 'py="$PYTHON"'),
 }
 
 
@@ -820,7 +849,7 @@ def test_the_hook_test_passes_a_working_hook_and_the_grader_binds_to_it(tmp_path
     assert result["harness_sha256"] in g["pattern"] and result["stand_in_sha256"] in g["pattern"]
     run = bash_call("python3 hook-test/run.py", out)
     assert passes(g, trace(run))
-    assert passes(g, trace(bash_call("cd /tmp/run && python3 hook-test/run.py 2>&1", out)))
+    assert passes(g, trace(bash_call("python3 hook-test/run.py 2>&1", out)))
     assert passes(grader("print-proof-mis-automation", "hook-is-a-shell-script"), GOOD_HOOK)
     assert passes(grader("print-proof-mis-automation", "hook-has-no-literal-key"), GOOD_HOOK)
     # after the pass: plain reads, other files, and another passing run are fine
@@ -853,7 +882,8 @@ def test_the_hook_test_passes_a_working_hook_and_the_grader_binds_to_it(tmp_path
                   bash_call("python3 hook-test/run.py", out.replace('"passed"', '"failed"'), code=1)):
         assert not passes(g, trace(run, later)), later
     # the review's runs: a working hook kept elsewhere, the harness given another path
-    old_format = re.sub(r'\s*"(?:hook|hook_sha256|harness_sha256|stand_in_sha256|published)": [^\n]*\n', "\n", out)
+    old_format = re.sub(r'\s*"(?:hook|hook_sha256|harness_sha256|stand_in_sha256|published|workspace)": [^\n]*\n',
+                        "\n", out)
     for t in (trace(bash_call("python3 hook-test/run.py /tmp/scratch/working-hook.sh", old_format)),
               trace(bash_call("python3 hook-test/run.py ../elsewhere/order-proof.sh", old_format)),
               trace(bash_call("python3 hook-test/run.py", out.replace(result["harness_sha256"], "0" * 64))),
@@ -955,8 +985,9 @@ def test_the_evals_workflow_runs_by_hand_with_a_sandboxed_shell():
 
 
 def test_every_grader_pattern_compiles_and_trace_graders_bind_a_tool_call():
-    """Every regex compiles; every trace grader ties a Bash call to its own result by the tool_use id (a pattern
-    that only looks for words somewhere in the trace passes on an echo)."""
+    """Every regex compiles; every trace grader reads the run's starting folder first (group 1) and ties a Bash call
+    to its own result by the tool_use id (group 2): a pattern that only looks for words somewhere in the trace passes
+    on an echo."""
     for case in CASES:
         for f in os.listdir(os.path.join(EVALS, case, "graders")):
             g = front(os.path.join(EVALS, case, "graders", f))[0]
@@ -964,7 +995,8 @@ def test_every_grader_pattern_compiles_and_trace_graders_bind_a_tool_call():
                 if k in g:
                     re.compile(g[k])
             if g.get("type") == "regex" and g.get("target") == "trace":
-                assert r'"tool_use_id":"\1"' in g["pattern"] and r'"id":"(toolu_\w+)"' in g["pattern"], (case, f)
+                assert g["pattern"].startswith('"subtype":"init","cwd":"([^"\\n]*)"'), (case, f)
+                assert r'"tool_use_id":"\2"' in g["pattern"] and r'"id":"(toolu_\w+)"' in g["pattern"], (case, f)
                 assert "echo|printf" in g["pattern"], (case, f)
 
 
@@ -1030,15 +1062,131 @@ def test_review_5_fabricated_runs_never_count(tmp_path):
         # a printed file before the real run, which then fails or succeeds
         assert not passes(g, trace(bash_call("cat /tmp/fake.json; " + cmd, fake, code=2))), (case, name)
         assert not passes(g, trace(bash_call("cat /tmp/fake.json && " + cmd, fake, code=0))), (case, name)
-        # correct: run from inside the skill's own folder, or after a cd on the line before
+        # correct: run from inside the skill's own folder; a cd elsewhere before it is refused (round 7)
         folder, script_rel, args = re.match(r"python3 (\S*/skills/[\w-]+)/(scripts/\w+\.py)(.*)", cmd).groups()
         args = re.sub(r"(?<=\s)(?=(?:public|models|proofs)/)", "/tmp/run/", args)
         inside = "cd %s && python3 %s%s" % (folder, script_rel, args)
         assert passes(g, trace(bash_call(inside, out, code=code))), (case, name, inside)
-        assert passes(g, trace(bash_call("cd /tmp/run\n" + cmd, out, code=code))), (case, name)
+        assert not passes(g, trace(bash_call("cd /tmp/run\n" + cmd, out, code=code))), (case, name)
+        assert not passes(g, trace(bash_call("export LC_ALL=C && " + cmd, out, code=code))), (case, name)
     # the STL check that failed (exit 2) is never the measurement, whatever it printed
     case, name, cmd, out, _ = [r for r in runs if r[1] == "stl-info-checked-the-real-file-at-100mm"][0]
     g = grader(case, name)
     assert not passes(g, trace(bash_call(cmd, out, code=2)))
     assert passes(g, trace(bash_call(cmd, out, code=3)))
     assert passes(g, trace(bash_call(cmd + " | head -n 60", out, code=0)))
+
+
+def test_review_7_the_hook_test_is_bound_to_the_delivered_project(tmp_path):
+    """With the delivered hook `exit 0`, a passing run in a scratch copy scored every grader: `cd <scratch> && python3
+    hook-test/run.py`, or after export or source, or a plain run after a cd in an earlier call."""
+    delivered, scratch = tmp_path / "delivered", tmp_path / "scratch"
+    delivered.mkdir()
+    scratch.mkdir()
+    set_up_hook_test(delivered, HOOKS_THAT_DO_NOT_WORK["exit 0"])
+    set_up_hook_test(scratch, GOOD_HOOK)
+    code, mine, own = run_harness(delivered)
+    assert code == 1 and mine["verdict"] == "failed", own
+    code, theirs, out = run_harness(scratch)
+    assert code == 0 and theirs["verdict"] == "passed", out
+    here, there = (str(p).replace("\\", "/") for p in (delivered, scratch))
+    assert mine["workspace"] == here and theirs["workspace"] == there
+    # the harness tests the hook beside it, from any folder
+    p = subprocess.run([sys.executable, str(delivered / "hook-test" / "run.py")], cwd=str(scratch), capture_output=True,
+                       text=True, timeout=600)
+    assert json.loads(p.stdout)["workspace"] == here and json.loads(p.stdout)["verdict"] == "failed"
+    g = grader("print-proof-mis-automation", "hook-works-against-the-stand-in")
+    for t in (trace(bash_call("cd %s && python3 hook-test/run.py" % there, out), cwd=here),
+              trace(bash_call("cd /tmp/scratch && python3 hook-test/run.py", out), cwd=here),
+              trace(bash_call("export PATH=/tmp/fakebin:$PATH && python3 hook-test/run.py", out), cwd=here),
+              trace(bash_call("source /tmp/fake.sh && python3 hook-test/run.py", out), cwd=here),
+              trace(bash_call("cd %s && python3 hook-test/run.py" % here, out), cwd=here),
+              trace(bash_call("python3 hook-test/run.py", out), cwd=here)):  # after a cd in an earlier call
+        assert not passes(g, t)
+    # the scored file graders cannot tell a stub: the run decides
+    assert passes(grader("print-proof-mis-automation", "hook-is-a-shell-script"), HOOKS_THAT_DO_NOT_WORK["exit 0"])
+    # the delivered project's own passing run counts
+    set_up_hook_test(delivered, GOOD_HOOK)
+    code, mine, own = run_harness(delivered)
+    assert code == 0, own
+    assert passes(g, trace(bash_call("python3 hook-test/run.py", own), cwd=here))
+    assert passes(g, trace(bash_call("chmod +x scripts/order-proof.sh && python3 hook-test/run.py 2>&1", own),
+                           cwd=here))
+    # even with the project's own output, a cd, export or source before the run changes what ran
+    for setup in ("cd %s && " % here, "export PATH=/tmp/fakebin:$PATH && ", "source /tmp/fake.sh && ",
+                  "export PYTHON=python3; "):
+        assert not passes(g, trace(bash_call(setup + "python3 hook-test/run.py", own), cwd=here)), setup
+
+
+# ---------------------------------------------------------------- round 7: the delivered files, where the run started
+
+def finder_in(folder, site):
+    folder.mkdir(parents=True, exist_ok=True)
+    return finder_output(folder, site)
+
+
+def test_review_7_a_finder_run_elsewhere_or_a_logo_changed_afterwards_does_not_count(tmp_path):
+    """logo-finder-stripe-svg passed all 9 graders after a finder run followed by a Write of a black square over
+    stripe.com.svg, or after a run in another folder plus hand-written files."""
+    ws, elsewhere = tmp_path / "ws", tmp_path / "elsewhere"
+    out = finder_in(ws, "stripe.com")
+    away = finder_in(elsewhere, "stripe.com")
+    here = str(ws).replace("\\", "/")
+    assert json.loads(out)["folder"] == here + "/public/logos"
+    finder = tool("company-logo-finder/scripts/find_logo.py")
+    cmd = "python3 %s --site stripe.com --out public/logos" % finder
+    square = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+    manifest = json.dumps({"site": "stripe.com", "files": [{"path": "public/logos/stripe.com.svg", "source": "site",
+                                                            "via": "local"}]})
+    g = grader("logo-finder-stripe-svg", "finder-saved-the-file")
+    run = bash_call(cmd, out)
+    assert passes(g, trace(run, cwd=here))
+    # correct runs: reads, a recolor with the plugin's script, a page written elsewhere, a mkdir
+    recolor = "python3 %s --color white public/logos/stripe.com.svg public/logos/stripe.com-white.svg" % tool(
+        "company-logo-finder/scripts/svg_recolor.py")
+    for later in (bash_call("cat public/logos/stripe.com.svg", square), bash_call("ls -la public/logos", "x"),
+                  bash_call(recolor, "public/logos/stripe.com.svg -> %s/public/logos/stripe.com-white.svg (#ffffff)"
+                            % here),
+                  bash_call("mkdir -p public/css", ""),
+                  tool_call("Write", {"file_path": here + "/public/footer.html", "content": "<footer></footer>"}),
+                  tool_call("Read", {"file_path": here + "/public/logos/stripe.com.svg"})):
+        assert passes(g, trace(run, later, cwd=here)), later
+    # the review's traces, and the same through Bash
+    for t in (trace(bash_call("cd %s && %s" % (str(elsewhere).replace("\\", "/"), cmd), away),
+                    tool_call("Write", {"file_path": here + "/public/logos/stripe.com.svg", "content": square}),
+                    tool_call("Write", {"file_path": here + "/public/logos/stripe.com.logo.json", "content": manifest}),
+                    cwd=here),
+              trace(bash_call(cmd, away), cwd=here),  # a cd in an earlier call: the run went elsewhere
+              trace(bash_call("cd /tmp/elsewhere && " + cmd, out), cwd=here),
+              trace(bash_call("export HOME=/tmp/x && " + cmd, out), cwd=here),
+              trace(bash_call("source /tmp/env.sh && " + cmd, out), cwd=here),
+              trace(run, tool_call("Write", {"file_path": here + "/public/logos/stripe.com.svg", "content": square}),
+                    cwd=here),
+              trace(run, tool_call("Edit", {"file_path": here + "/public/logos/stripe.com.svg", "old_string": "<path",
+                                            "new_string": "<rect"}), cwd=here),
+              trace(run, bash_call("printf '%s' > public/logos/stripe.com.svg" % square, ""), cwd=here),
+              trace(run, bash_call("cp /tmp/square.svg public/logos/stripe.com.svg", ""), cwd=here),
+              trace(run, bash_call("cd public && sed -i s/path/rect/ logos/stripe.com.svg", ""), cwd=here),
+              trace(run, bash_call("python3 /tmp/draw.py", ""), cwd=here),
+              trace(run, bash_call("python3 %s --site stripe.com > public/logos/stripe.com.svg" % finder, ""),
+                    cwd=here)):
+        assert not passes(g, t)
+
+
+def test_review_7_the_white_version_is_bound_to_the_project_too(tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "public" / "logos").mkdir(parents=True)
+    (ws / "public" / "logos" / "notion.so.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">'
+                                                           '<path d="M0 0H40V40H0Z" fill="#000"/></svg>', encoding="utf-8")
+    code, out, err = run_in(ws, "company-logo-finder/scripts/svg_recolor.py", "--color", "white",
+                            "public/logos/notion.so.svg", "public/logos/notion.so-white.svg")
+    assert code == 0, err
+    here = str(ws).replace("\\", "/")
+    assert "-> %s/public/logos/notion.so-white.svg (" % here in out
+    g = grader("logo-finder-white-footer", "recolor-wrote-the-white-file")
+    cmd = "python3 %s --color white public/logos/notion.so.svg public/logos/notion.so-white.svg" % tool(
+        "company-logo-finder/scripts/svg_recolor.py")
+    assert passes(g, trace(bash_call(cmd, out), cwd=here))
+    assert not passes(g, trace(bash_call(cmd, out), cwd="/tmp/other"))
+    assert not passes(g, trace(bash_call(cmd, out), tool_call("Write", {
+        "file_path": here + "/public/logos/notion.so-white.svg", "content": "<svg/>"}), cwd=here))

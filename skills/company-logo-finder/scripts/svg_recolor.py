@@ -188,7 +188,8 @@ def main(argv=None):
     clean, _ = svg_sanitize.sanitize(svg_sanitize.serialize(root))
     with open(args.output, "wb") as fh:
         fh.write(clean + b"\n")
-    sys.stdout.write("%s -> %s (%s)\n" % (args.input, args.output, color))
+    # the output's full path, so it is clear which folder the new file is in
+    sys.stdout.write("%s -> %s (%s)\n" % (args.input, os.path.abspath(args.output).replace(os.sep, "/"), color))
     return 0
 
 

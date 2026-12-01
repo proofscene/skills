@@ -68,6 +68,7 @@ It prints JSON:
 - `candidates`: everything found, best first. `skipped`: each candidate left out, with the reason.
 - `link`: the Logo Finder page for the same site, with PDF, EPS, white and 3D versions of the logo to offer next.
 - With a key, `lookups_left`: the lookups left today. `manifest`: the `<host>.logo.json` file beside the logos.
+  `folder`: the full path of the folder the files went to.
 
 The best candidate is saved as `<host>.<ext>`, the others as `<host>-2.<ext>` and so on. Files already in `--out`
 stay as they are: the script stops with exit 10 and names them; `--force` replaces them. Every file is written whole

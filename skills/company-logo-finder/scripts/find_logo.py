@@ -3239,6 +3239,7 @@ def save(result, got, args, host, manifest):
     except FileExistsError as e:
         return emit(_exists_answer(host, [e.filename or manifest], args.out), EXIT_EXISTS)
     result["manifest"] = manifest.replace(os.sep, "/")
+    result["folder"] = os.path.abspath(args.out).replace(os.sep, "/")  # where the files went, in full
     return emit(result, EXIT_OK)
 
 
