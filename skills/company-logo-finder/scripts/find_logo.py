@@ -233,7 +233,8 @@ def load_key():
     if key:
         return key
     for line in read_dotenv().splitlines():
-        m = re.match(r"^\s*(?:export\s+)?PROOFSCENE_API_KEY\s*=\s*(.*?)\s*$", line)
+        # (the value is trimmed in Python: a pattern that trims it backtracks over a long run of spaces)
+        m = re.match(r"\s*(?:export\s+)?PROOFSCENE_API_KEY\s*=(.*)", line)
         if m:
             return m.group(1).strip().strip("'\"").strip()
     return ""
@@ -350,16 +351,35 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+MAX_JSON_DEPTH = 64  # an API answer nests a few levels; one nested deeper is not an answer (and would exhaust the stack)
+
+
+def read_json(raw):
+    """An API answer parsed; ValueError when it is not JSON or nests deeper than MAX_JSON_DEPTH."""
+    try:
+        value = json.loads(raw.decode("utf-8") or "{}")
+    except RecursionError:
+        raise ValueError("nested too deeply")
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (dict, list)):
+            if depth > MAX_JSON_DEPTH:
+                raise ValueError("nested too deeply")
+            stack.extend((x, depth + 1) for x in (item.values() if isinstance(item, dict) else item))
+    return value
+
+
 def api_get(path, key, timeout):
     req = urllib.request.Request(api_base(key) + path, headers={
         "Authorization": "Bearer " + key, "Accept": "application/json", "User-Agent": USER_AGENT})
     opener = urllib.request.build_opener(_SameOriginRedirects())
     try:
         with opener.open(req, timeout=timeout) as res:
-            return res.status, json.loads(res.read(16 * 1024 * 1024).decode("utf-8") or "{}")
+            return res.status, read_json(res.read(16 * 1024 * 1024))
     except urllib.error.HTTPError as e:
         try:
-            body = json.loads(e.read(65536).decode("utf-8") or "{}")
+            body = read_json(e.read(65536))
         except (ValueError, UnicodeDecodeError):
             body = {}
         finally:
@@ -623,11 +643,13 @@ def decode_data_url(data_url):
     """Return (mime, bytes) of a data: URL, or (None, None)."""
     if not isinstance(data_url, str) or len(data_url) > 16 * 1024 * 1024:
         return None, None
-    m = re.match(r"^data:([\w.+/-]+)?((?:;[\w-]+=[\w.-]+)*)(;base64)?,(.*)$", data_url, re.S)
+    # the type and its parameters end at the first comma, within the first 1 KB; only they go through the pattern
+    cut = data_url.find(",", 0, 1024)
+    m = re.fullmatch(r"data:([\w.+/-]+)?((?:;[\w-]+=[\w.-]+)*)(;base64)?", data_url[:cut]) if cut > 0 else None
     if not m:
         return None, None
     mime = (m.group(1) or "text/plain").lower()
-    payload = m.group(4)
+    payload = data_url[cut + 1:]
     try:
         data = base64.b64decode(payload) if m.group(3) else urllib.parse.unquote_to_bytes(payload)
     except (ValueError, TypeError):
@@ -1469,9 +1491,31 @@ def _not_saved(kind):
 # ---------------------------------------------------------------- no file is written with the key in it
 
 KEY_IN_FILE = ("the file holds the API key, or text shaped like a Proofscene API key, so it was not saved")
-MAX_KEY_CHECK_INFLATE = 8 * 1024 * 1024  # a PNG's compressed text or profile, inflated to look for the key
+KEY_UNCHECKED = "the file could not be checked for the API key (%s), so it was not saved"
+# what one file may make the check do; a real logo needs a small fraction of each
+MAX_KEY_CHECK_INFLATE = 8 * 1024 * 1024  # all its compressed PNG text and profile chunks, inflated
+MAX_KEY_CHECK_ESCAPES = 1000000          # escape marks (&, %, backslash) in the text that is decoded
+MAX_KEY_CHECK_EMBEDDED = 256             # pictures embedded in it as data: addresses
 _CSS_ESCAPE_RE = re.compile(r"\\([0-9A-Fa-f]{1,6})[ \t\r\n\f]?|\\(.)", re.S)
-_EMBEDDED_DATA_RE = re.compile(r"data:[\w.+/-]*;base64,([A-Za-z0-9+/=\s]+)", re.I)
+_EMBEDDED_DATA_RE = re.compile(r"data:[\w.+/-]{0,100};base64,([A-Za-z0-9+/=\s]+)", re.I)
+
+
+class _Unchecked(Exception):
+    """The file asks the key check for more work than any logo does: it is refused, unread."""
+
+
+class _KeyScan:
+    """One file's key check, with its own budget and the run's deadline."""
+
+    def __init__(self, deadline=None):
+        self.deadline = deadline
+        self.inflate_left = MAX_KEY_CHECK_INFLATE
+        self.escapes_left = MAX_KEY_CHECK_ESCAPES
+        self.embedded_left = MAX_KEY_CHECK_EMBEDDED
+
+    def tick(self):
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise _Unchecked("the time limit (--time-limit) was reached")
 
 
 def _css_unescape(text):
@@ -1483,32 +1527,41 @@ def _css_unescape(text):
     return _CSS_ESCAPE_RE.sub(one, text)
 
 
-def _holds_key(text, escapes=True):
-    """The text holds the key in use or anything shaped like a Proofscene key, as written or (with escapes) with XML
-    character references, %-escapes or CSS escapes undone."""
-    views = [text]
-    if escapes:
-        views += [undo(text) for mark, undo in (("&", html.unescape), ("%", urllib.parse.unquote),
-                                                ("\\", _css_unescape)) if mark in text]
-    for view in views:
-        if any(secret in view for secret in _SECRETS) or PROOFSCENE_KEY_RE.search(view):
+def _holds_key(text):
+    return any(secret in text for secret in _SECRETS) or bool(PROOFSCENE_KEY_RE.search(text))
+
+
+def _holds_escaped_key(text, scan):
+    """The text holds the key, or anything shaped like a Proofscene key, with XML character references, %-escapes
+    or CSS escapes undone (each escape mark counts against the file's budget before anything is decoded)."""
+    for mark, undo in (("&", html.unescape), ("%", urllib.parse.unquote), ("\\", _css_unescape)):
+        marks = text.count(mark)
+        if not marks:
+            continue
+        scan.escapes_left -= marks
+        if scan.escapes_left < 0:
+            raise _Unchecked("more escapes than a logo file holds")
+        scan.tick()
+        if _holds_key(undo(text)):
             return True
     return False
 
 
-def _inflated(packed):
-    """A compressed chunk's text, at most MAX_KEY_CHECK_INFLATE bytes; None when it is longer (it cannot be checked)."""
+def _inflated(packed, scan):
+    """A compressed chunk's text, inflated within what is left of the file's budget."""
     unzip = zlib.decompressobj()
     try:
-        text = unzip.decompress(packed, MAX_KEY_CHECK_INFLATE)
+        text = unzip.decompress(packed, scan.inflate_left + 1)
     except zlib.error:
         return b""  # not a stream: its bytes were read as they are
-    return None if unzip.unconsumed_tail else text
+    scan.inflate_left -= len(text)
+    if scan.inflate_left < 0 or unzip.unconsumed_tail:
+        raise _Unchecked("its compressed text is larger than a logo file holds")
+    return text
 
 
-def _png_texts(data):
-    """A PNG's texts: tEXt and plain iTXt as written, zTXt, compressed iTXt and the iCCP profile inflated. None when
-    one is too large to check."""
+def _png_texts(data, scan):
+    """A PNG's texts: tEXt and plain iTXt as written, zTXt, compressed iTXt and the iCCP profile inflated."""
     texts, pos = [], 8
     while pos + 12 <= len(data):
         size = int.from_bytes(data[pos:pos + 4], "big")
@@ -1526,43 +1579,70 @@ def _png_texts(data):
             packed = rest
         else:
             continue
-        text = _inflated(packed)
-        if text is None:
-            return None
-        texts.append(text)
+        texts.append(_inflated(packed, scan))
+        scan.tick()
     return texts
 
 
-def carries_key(data, ext, _depth=0):
-    """True when a file about to be saved holds the key in use, or anything shaped like a Proofscene key: in its bytes
-    as written or read as UTF-16 either way round, with XML, % and CSS escapes undone, in the PNG text chunks and
-    profile (inflated), and in the pictures embedded in it as data: addresses. A part too large to check counts as
-    holding it. Such a file is never written."""
+def _text_view(data, views):
+    """Which reading of the bytes is the file's text, or None for a PNG (its own bytes are not text)."""
+    if data[:8] == PNG_SIGNATURE:
+        return None
+    head = data[:4096]
+    if b"\x00" not in head:
+        return views[0]
+    if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return views[1] if head[:2] == b"\xff\xfe" else views[3]
+    # UTF-16 without a byte-order mark: ASCII has its zero byte second (little-endian) or first (big-endian)
+    return views[3] if head[0::2].count(0) > head[1::2].count(0) else views[1]
+
+
+def _scan_for_key(data, scan, depth):
     if isinstance(data, str):
         data = data.encode("utf-8")
+    scan.tick()
     # one byte per character, and UTF-16 in both byte orders from an even and an odd offset
     views = [data.decode("latin-1")] + [data[start:].decode(order, "ignore") for order in ("utf-16-le", "utf-16-be")
                                         for start in (0, 1)]
-    # (escapes mean something in text: a PNG's own bytes are not text, only its text chunks, read below, are; the
-    # UTF-16 readings are text only for a file in UTF-16, which has zero bytes in its first characters)
-    text = data[:8] != PNG_SIGNATURE
-    utf16 = text and b"\x00" in data[:4096]
-    if _holds_key(views[0], text) or any(_holds_key(view, utf16) for view in views[1:]):
+    if any(_holds_key(view) for view in views):
         return True
-    if data[:8] == PNG_SIGNATURE:
-        texts = _png_texts(data)
-        if texts is None or any(carries_key(text, "text", _depth + 1) for text in texts):
-            return True
-    if _depth < 2:
-        for view in views:
-            for m in _EMBEDDED_DATA_RE.finditer(view):
-                try:
-                    inner = base64.b64decode(re.sub(r"\s+", "", m.group(1)) + "==")
-                except (ValueError, TypeError):
-                    continue
-                if inner and carries_key(inner, "embedded", _depth + 1):
-                    return True
+    text = _text_view(data, views)
+    # (escapes mean something only in the file's text; a PNG's text chunks are read as text below)
+    if text is not None and _holds_escaped_key(text, scan):
+        return True
+    if data[:8] == PNG_SIGNATURE and any(_scan_for_key(t, scan, depth + 1) for t in _png_texts(data, scan)):
+        return True
+    if depth < 2:
+        for m in _EMBEDDED_DATA_RE.finditer(text if text is not None else views[0]):
+            encoded = re.sub(r"\s+", "", m.group(1))
+            if len(encoded) < 6:
+                continue  # three bytes or fewer: no key fits
+            scan.embedded_left -= 1
+            if scan.embedded_left < 0:
+                raise _Unchecked("more embedded pictures than a logo file holds")
+            try:
+                inner = base64.b64decode(encoded + "==")
+            except (ValueError, TypeError):
+                continue
+            if _scan_for_key(inner, scan, depth + 1):
+                return True
     return False
+
+
+def key_in_file(data, ext, deadline=None):
+    """None when a file about to be saved is free of the key in use and of anything shaped like a Proofscene key, else
+    the reason it is refused. Read: its bytes as written, and as UTF-16 either way round; its text with XML, % and
+    CSS escapes undone; a PNG's text chunks and profile, inflated; the pictures embedded in it as data: addresses.
+    A file that asks for more work than any logo (or than the time left) is refused, unread."""
+    try:
+        return KEY_IN_FILE if _scan_for_key(data, _KeyScan(deadline), 0) else None
+    except _Unchecked as e:
+        return KEY_UNCHECKED % e
+
+
+def carries_key(data, ext):
+    """True when key_in_file refuses the file."""
+    return key_in_file(data, ext) is not None
 
 
 # ---------------------------------------------------------------- the time and download budget
@@ -1617,8 +1697,11 @@ def collect(cands, args, budget):
             ext = sniff_ext(data, mime, kind)
             clean, checks = check_file(data, ext, budget.deadline)
             # the file as served and as it would be written: one that holds the key is never written
-            if clean is not None and (carries_key(data, ext) or (clean is not data and carries_key(clean, ext))):
-                clean, checks = None, {"ok": False, "reason": KEY_IN_FILE}
+            if clean is not None:
+                refused = key_in_file(data, ext, budget.deadline) or (
+                    clean is not data and key_in_file(clean, ext, budget.deadline))
+                if refused:
+                    clean, checks = None, {"ok": False, "reason": refused}
         except FetchError as e:
             skipped.append(dict(note, reason=str(e)))
             continue
