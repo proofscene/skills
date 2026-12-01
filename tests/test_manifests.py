@@ -72,7 +72,7 @@ def test_server_json_for_the_mcp_registry():
     assert s["name"] == "com.proofscene/proofscene"
     assert re.fullmatch(r"[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+", s["name"]) and 3 <= len(s["name"]) <= 200
     assert 1 <= len(s["title"]) <= 100 and 1 <= len(s["description"]) <= 100
-    assert s["description"] == "Any company's logo in 3D, its logo files, and 3D proofs for print clients."
+    assert s["description"] == "Any company's logo turning in 3D, its Logo Finder page, and 3D proofs for print clients."
     assert s["version"] == "1.0.0" and s["websiteUrl"] == "https://proofscene.com/apps/"
     assert s["repository"] == {"url": "https://github.com/proofscene/skills", "source": "github"}
     assert s["remotes"] == [{"type": "streamable-http", "url": MCP_URL}]

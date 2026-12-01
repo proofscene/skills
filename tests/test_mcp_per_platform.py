@@ -161,3 +161,17 @@ def test_cursor_manifest_matches_cursors_own_schema():
     assert check(schema, {"name": "Proofscene"}, schema)
     assert check(schema, {"name": "proofscene", "author": {"name": "x", "url": "https://proofscene.com/"}}, schema)
     assert check(schema, {"name": "proofscene", "mcpServers": 3}, schema)
+
+
+# ---------------------------------------------------------------- what the MCP server is said to do
+
+def test_public_copy_says_what_the_mcp_tools_return():
+    """The live tools return a 3D view and proofscene.com page links, never a file (find_company_logo opens the Logo
+    Finder page, where the logo downloads). README and the MCP Registry entry say so."""
+    readme = " ".join(open(os.path.join(ROOT, "README.md"), encoding="utf-8").read().split())
+    mcp = re.search(r"## MCP server (.*?)\| Client \|", readme).group(1)
+    assert not re.search(r"logo files \(`find_company_logo`\)|returns? (?:the )?(?:logo )?files", mcp), mcp
+    assert re.search(r"`find_company_logo`[^.]*Logo Finder page|Logo Finder page[^.]*`find_company_logo`", mcp), mcp
+    assert re.search(r"SVG, PNG, PDF (?:and|or) EPS", mcp), mcp
+    desc = load("server.json")["description"]
+    assert len(desc) <= 100 and "Logo Finder page" in desc and "logo files" not in desc, desc
