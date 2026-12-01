@@ -61,7 +61,8 @@ replaces files already in `--out`, `--time-limit S` bounds the whole run (defaul
 It prints JSON:
 
 - `files`: each saved file with its `path`, `format`, `kind`, `source`, `via`, `light`, `alpha`, size and `checks`
-  (without a key also `found_in`: `inline-svg`, `header-img`, `jsonld`, `mask-icon`, `icon` or `apple-touch-icon`).
+  (without a key also `found_in`: `inline-svg`, `header-img`, `jsonld`, `og-logo`, `script` (the logo a page drawn by
+  JavaScript sets in its scripts), `mask-icon`, `icon` or `apple-touch-icon`).
 - `candidates`: everything found, best first. `skipped`: each candidate left out, with the reason.
 - `link`: the Logo Finder page for the same site, with PDF, EPS, white and 3D versions of the logo to offer next.
 - With a key, `lookups_left`: the lookups left today. `manifest`: the `<host>.logo.json` file beside the logos.
