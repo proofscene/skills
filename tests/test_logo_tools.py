@@ -335,3 +335,66 @@ def test_a_shape_painted_only_in_one_scheme_is_black_in_the_other(run, tmp_path)
     write(tmp_path / "in.svg", text)
     r = run("svg_recolor", "--color", "white", "in.svg", "out.svg")
     assert r.code == 4 and "#000000" in r.err and not (tmp_path / "out.svg").exists()
+
+
+# ---------------------------------------------------------------- round 8: where the recolored file goes
+
+def test_recolor_makes_a_missing_output_folder(run, tmp_path):
+    write(tmp_path / "in.svg", ONE_COLOR)
+    r = run("svg_recolor", "--color", "white", "in.svg", "brand/white/out.svg")
+    assert r.code == 0 and "Traceback" not in r.err, r.err
+    assert paints(tmp_path / "brand" / "white" / "out.svg") == {"#ffffff"}
+
+
+def test_recolor_says_plainly_when_the_output_cannot_be_written(run, tmp_path):
+    write(tmp_path / "in.svg", ONE_COLOR)
+    write(tmp_path / "taken", "a file where a folder should be")
+    r = run("svg_recolor", "--color", "white", "in.svg", "taken/out.svg")
+    assert r.code == 3 and r.out == "" and "Traceback" not in r.err, (r.code, r.err)
+    assert "taken/out.svg" in r.err.replace("\\", "/") and "not written" in r.err, r.err
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in.svg", "taken"]
+
+
+def test_recolor_never_replaces_a_file_unless_forced(run, tmp_path):
+    write(tmp_path / "in.svg", ONE_COLOR)
+    write(tmp_path / "out.svg", "<svg>the one already there</svg>")
+    r = run("svg_recolor", "--color", "white", "in.svg", "out.svg")
+    assert r.code == 3 and r.out == "" and "Traceback" not in r.err, (r.code, r.err)
+    assert "already" in r.err and "--force" in r.err, r.err
+    assert (tmp_path / "out.svg").read_text(encoding="utf-8") == "<svg>the one already there</svg>"
+    r = run("svg_recolor", "--color", "white", "in.svg", "out.svg", "--force")
+    assert r.code == 0, r.err
+    assert paints(tmp_path / "out.svg") == {"#ffffff"}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in.svg", "out.svg"]  # no temporary file left behind
+    # the logo recolored in place, which replaces its own file, needs --force too
+    r = run("svg_recolor", "--color", "black", "in.svg", "in.svg")
+    assert r.code == 3 and "--force" in r.err
+    assert run("svg_recolor", "--color", "black", "in.svg", "in.svg", "--force").code == 0
+    assert paints(tmp_path / "in.svg") == {"#000000"}
+
+
+def test_recolor_says_plainly_when_the_output_is_a_folder_or_cannot_be_named(run, tmp_path):
+    write(tmp_path / "in.svg", ONE_COLOR)
+    (tmp_path / "out.svg").mkdir()
+    for force in ([], ["--force"]):
+        r = run("svg_recolor", "--color", "white", "in.svg", "out.svg", *force)
+        assert r.code == 3 and r.out == "" and "Traceback" not in r.err, (force, r.code, r.err)
+        assert "not written" in r.err and "folder" in r.err, r.err
+    assert not list((tmp_path / "out.svg").iterdir())
+    r = run("svg_recolor", "--color", "white", "in.svg", "a" * 300 + ".svg")  # longer than a file name may be
+    assert r.code == 3 and r.out == "" and "Traceback" not in r.err and "not written" in r.err, (r.code, r.err)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in.svg", "out.svg"]  # no temporary file left behind
+
+
+def test_recolor_help_and_the_skill_name_force():
+    import subprocess
+    import sys
+    from conftest import SKILLS, SCRIPTS
+    out = subprocess.run([sys.executable, os.path.join(SKILLS, SCRIPTS["svg_recolor"]), "--help"], capture_output=True,
+                         text=True).stdout
+    assert "--force" in out and "replace the output file when it is already there" in out and "\n  3 " in out, out
+    with open(os.path.join(SKILLS, "company-logo-finder", "SKILL.md"), encoding="utf-8") as fh:
+        skill = fh.read()
+    section = skill[skill.index("scripts/svg_recolor.py"):]
+    section = section[:section.index("\n## ")]
+    assert "--force" in section, section

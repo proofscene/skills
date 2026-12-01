@@ -15,6 +15,7 @@ import argparse
 import os
 import re
 import sys
+import tempfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -28,11 +29,14 @@ EPILOG = """exit codes:
   0  the recolored SVG was written
   1  unexpected error
   2  the input is not a usable SVG (it does not parse, has a DTD or entities, or style rules too heavy to match)
+  3  nothing was written: the output file is already there (--force replaces it), or that path cannot be
+     written (named in the message); a missing output folder is made
   4  the logo uses more than one color (or a gradient or picture): use the White Logo Maker link instead
 
 examples:
   python3 svg_recolor.py --color white public/logos/stripe.com.svg public/logos/stripe.com-white.svg
   python3 svg_recolor.py --color currentColor logo.svg logo-themed.svg
+  python3 svg_recolor.py --color black logo.svg logo.svg --force
 """
 
 NAMED = {"white": "#ffffff", "black": "#000000", "currentcolor": "currentColor"}
@@ -156,12 +160,35 @@ def recolor(root, color):
     return root
 
 
+def write_new(path, data, force):
+    """Write through a temporary file in the same folder and move it into place in one step, so a reader never
+    sees half a file. Without force, an existing file is never replaced (the name is claimed first;
+    FileExistsError when it is taken)."""
+    fd, tmp = tempfile.mkstemp(prefix=".svg-recolor-", suffix=".part", dir=os.path.dirname(path) or ".")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        umask = os.umask(0)
+        os.umask(umask)
+        os.chmod(tmp, 0o666 & ~umask)
+        if not force:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="svg_recolor.py", description="Make a white, black or any single-color version of a "
                                 "one-color SVG logo.", epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--color", required=True, help="white, black, currentColor or a hex color such as #2e6be6")
     p.add_argument("input", help="the SVG logo")
-    p.add_argument("output", help="where to write the recolored SVG")
+    p.add_argument("output", help="where to write the recolored SVG (a missing folder is made)")
+    p.add_argument("--force", action="store_true", help="replace the output file when it is already there")
     p.add_argument("--version", action="version", version="%(prog)s " + VERSION)
     args = p.parse_args(argv)
 
@@ -186,8 +213,27 @@ def main(argv=None):
     recolor(root, color)
     # the output is cleaned again, so nothing the recoloring touched can bring back an unsafe part
     clean, _ = svg_sanitize.sanitize(svg_sanitize.serialize(root))
-    with open(args.output, "wb") as fh:
-        fh.write(clean + b"\n")
+    if os.path.isdir(args.output):
+        sys.stderr.write("svg_recolor.py: %s was not written: it is a folder; give a file name, such as %s\n"
+                         % (args.output, os.path.join(args.output, "logo-white.svg").replace(os.sep, "/")))
+        return 3
+    folder = os.path.dirname(args.output)
+    try:
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+    except OSError as e:
+        sys.stderr.write("svg_recolor.py: %s was not written: its folder %s could not be made (%s)\n"
+                         % (args.output, folder, e.strerror or e))
+        return 3
+    try:
+        write_new(args.output, clean + b"\n", args.force)
+    except FileExistsError:
+        sys.stderr.write("svg_recolor.py: %s is already there, so nothing was written. Run again with --force to "
+                         "replace it, or choose another output file.\n" % args.output)
+        return 3
+    except OSError as e:
+        sys.stderr.write("svg_recolor.py: %s was not written: %s\n" % (args.output, e.strerror or e))
+        return 3
     # the output's full path, so it is clear which folder the new file is in
     sys.stdout.write("%s -> %s (%s)\n" % (args.input, os.path.abspath(args.output).replace(os.sep, "/"), color))
     return 0
