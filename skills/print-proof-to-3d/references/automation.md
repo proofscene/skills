@@ -80,12 +80,13 @@ command as a complete argument list (Python, the script, the arguments), ready f
 
 Store each send's JSON with the order. A send that stopped (a reading longer than `--wait-timeout`, a dropped
 connection) prints a `next` command with every option of the send, the password included, that picks the reading up
-and publishes it. A second `send` of the same PDF to the same `--proof-id` answers exit 0 with
-`"already_attached": true, "published": true` once the link is live; while the earlier proof is not live yet it
-answers exit 11 with `"published": false`, and the stored `next` command takes it live. A corrected PDF to a live link
-answers exit 11 with `link_live`: delete the earlier proof in the 3D Proof Studio, then send it again (or send it to a
-new link code). A retry of `reserve` reuses the link once it is live with its password, title, client and product
-type.
+and publishes it. Every `send --file` answer carries the PDF's `sha256`: store it, and pass it on a retry as
+`--expect-sha256`. Once the link is live, a retry answers exit 0 (`"already_attached": true`) when that hash is the
+file's and no `--password`, `--title` or `--client` differs from the link's; else exit 11, `link_live`, `differs`.
+`pdf` (no hash, a corrected file, a `--url`): for a corrected proof, delete the earlier proof in the 3D Proof Studio
+and send again, or use a new link code; `password`, `title`, `client`: publish the first send's job again with them.
+Before the link is live: exit 11, `"published": false`, and the stored `next` takes it live. A retry of `reserve`
+reuses the link once it is live with its password, title, client and product type.
 
 ## AI assistants
 

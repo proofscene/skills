@@ -1,4 +1,5 @@
 """proofscene_proof.py against the local mock API (tests/mock_api.py, shapes from tests/fixtures/openapi.json)."""
+import hashlib
 import json
 import os
 import shutil
@@ -234,8 +235,11 @@ def test_reserve_then_retry_makes_no_second_link(run, api, PDF):
     s1 = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
              key="k_ok", base=api.url)
     assert s1.code == 0 and s1.json["proof"]["id"] == pid and s1.json["proof"]["protected"] is True
-    s2 = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *FAST, key="k_ok", base=api.url)
-    assert s2.code == 0 and s2.json["already_attached"] is True and s2.json["proof"]["id"] == pid
+    # a retry proves it sends the same PDF with the sha256 the first answer printed (the order system stores it)
+    assert s1.json["sha256"] == hashlib.sha256(open(PDF, "rb").read()).hexdigest()
+    s2 = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor",
+             "--expect-sha256", s1.json["sha256"], *FAST, key="k_ok", base=api.url)
+    assert s2.code == 0 and s2.json["already_attached"] is True and s2.json["proof"]["id"] == pid, s2.out
     assert s2.json["published"] is True  # the API marks the link live: settings.viewer is "html"
     assert len(api.state.proofs) == 1 and len(api.state.jobs) == 1
 
@@ -839,7 +843,7 @@ def test_a_retry_of_the_password_flow_reuses_its_live_link(run, api, PDF):
     assert b.code == 0 and b.json["reused"] is True and b.json["published"] is True, b.out
     assert b.json["proof"]["id"] == pid and "differs" not in b.json
     again = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor",
-                *FAST, key="k_ok", base=api.url)
+                "--expect-sha256", s.json["sha256"], *FAST, key="k_ok", base=api.url)
     assert again.code == 0 and again.json["already_attached"] is True and again.json["published"] is True
     # a live link with a password and another client is still not this request's
     other = run("proofscene_proof", "reserve", *ORDER[:4], "--client", "Other Hotel", *ORDER[6:], key="k_ok",
@@ -887,3 +891,91 @@ def test_a_corrected_pdf_sent_to_a_live_link_is_not_success(run, api, PDF, tmp_p
     assert r.json["proof"]["file_name"] == "proof.pdf" and r.json["studio_url"].startswith(
         "https://proofscene.com/dashboard/studio/")
     assert len(api.state.jobs) == 1
+
+
+
+# ---------------------------------------------------------------- a retry proves it sends the same PDF (review 9)
+
+def live_link(run, api, pdf, *link):
+    pid = run("proofscene_proof", "reserve", "--slug", "ORDER-4001", key="k_ok", base=api.url).json["proof"]["id"]
+    first = run("proofscene_proof", "send", "--file", pdf, "--proof-id", pid, "--publish", *link, *FAST, key="k_ok",
+                base=api.url)
+    assert first.code == 0 and first.json["published"] is True, first.out
+    return pid, first.json["sha256"]
+
+
+def test_a_corrected_pdf_of_the_same_name_and_size_is_not_taken_for_a_retry(run, api, tmp_path):
+    # prepress fixes one digit (PMS 186 C to PMS 185 C) and exports the same file name: same size, other bytes
+    first_pdf, fixed_pdf = tmp_path / "a" / "ORDER-4001.pdf", tmp_path / "b" / "ORDER-4001.pdf"
+    first_pdf.parent.mkdir()
+    fixed_pdf.parent.mkdir()
+    first_pdf.write_bytes(minimal_pdf("Order 4001 PMS 186 C"))
+    fixed_pdf.write_bytes(minimal_pdf("Order 4001 PMS 185 C"))
+    assert first_pdf.stat().st_size == fixed_pdf.stat().st_size and first_pdf.read_bytes() != fixed_pdf.read_bytes()
+    pid, sha = live_link(run, api, str(first_pdf))
+    for extra in ([], ["--expect-sha256", sha]):  # with or without the first send's hash: another PDF is never a retry
+        r = run("proofscene_proof", "send", "--file", fixed_pdf, "--proof-id", pid, "--publish", *extra, *FAST,
+                key="k_ok", base=api.url)
+        assert r.code == 11 and r.json["error"] == "link_live" and "already_attached" not in r.json, r.out
+        assert r.json["differs"] == ["pdf"] and r.json["sha256"] != sha
+        assert "3D Proof Studio" in r.json["message"] and "new link code" in r.json["message"]
+    assert len(api.state.jobs) == 1
+
+
+def test_a_retry_without_the_first_hash_is_not_proof_of_the_same_pdf(run, api, PDF):
+    pid, sha = live_link(run, api, PDF)
+    plain = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *FAST, key="k_ok",
+                base=api.url)
+    assert plain.code == 11 and plain.json["error"] == "link_live" and plain.json["differs"] == ["pdf"], plain.out
+    assert plain.json["sha256"] == sha and "--expect-sha256" in plain.json["message"]
+    assert plain.json["proof"]["url"].endswith("/ORDER-4001")
+    wrong = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--expect-sha256", "0" * 64,
+                *FAST, key="k_ok", base=api.url)
+    assert wrong.code == 11 and wrong.json["differs"] == ["pdf"], wrong.out
+    same = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--expect-sha256", sha.upper(),
+               *FAST, key="k_ok", base=api.url)
+    assert same.code == 0 and same.json["already_attached"] is True and same.json["sha256"] == sha, same.out
+    by_address = run("proofscene_proof", "send", "--url", "https://files.example-print.com/ORDER-4001.pdf",
+                     "--proof-id", pid, "--publish", "--expect-sha256", sha, *FAST, key="k_ok", base=api.url)
+    assert by_address.code == 11 and by_address.json["differs"] == ["pdf"], by_address.out
+    assert len(api.state.jobs) == 1
+
+
+@pytest.mark.parametrize("first,retry,differs", [
+    ([], ["--password", "harbor"], ["password"]),
+    (["--title", "Order 4001"], ["--title", "Order 4001 v2"], ["title"]),
+    (["--client", "Harbor Hotel"], ["--client", "Alder House", "--password", "harbor"], ["password", "client"]),
+], ids=["a password added", "another title", "another client and a password"])
+def test_a_retry_that_asks_for_other_link_settings_is_not_success(run, api, PDF, first, retry, differs):
+    pid, sha = live_link(run, api, PDF, *first)
+    r = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *retry, "--expect-sha256", sha,
+            *FAST, key="k_ok", base=api.url)
+    assert r.code == 11 and r.json["error"] == "link_live" and r.json["differs"] == differs, r.out
+    assert "publish" in r.json["message"] and "updates the live link" in r.json["message"]
+    # what the retry left out keeps the link's own value: still the same order
+    keep = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--expect-sha256", sha, *FAST,
+               key="k_ok", base=api.url)
+    assert keep.code == 0 and keep.json["already_attached"] is True, keep.out
+
+
+def test_every_send_answer_carries_the_pdf_sha256(run, api, PDF):
+    sha = hashlib.sha256(open(PDF, "rb").read()).hexdigest()
+    for key, extra, code in (("k_ok", [], 0), ("k_warn", ["--publish"], 10), ("k_slow", ["--publish", "--wait-timeout",
+                                                                                     "0.3"], 9),
+                             ("k_fail", ["--publish"], 9), ("k_402q", [], 6)):
+        r = run("proofscene_proof", "send", "--file", PDF, *extra, *FAST, key=key, base=api.url)
+        assert r.code == code and r.json["sha256"] == sha, (key, r.out)
+    assert run("proofscene_proof", "send", "--file", PDF, "--expect-sha256", "abc", key="k_ok", base=api.url).code == 2
+
+
+def test_the_hash_of_the_new_file_itself_proves_nothing_about_the_live_link(run, api, PDF, tmp_path):
+    # a caller that hashes the PDF it is sending (not the stored first answer's hash) gets no free pass: the live
+    # link's recorded file must be this one too
+    pid, sha = live_link(run, api, PDF)
+    corrected = tmp_path / "v2" / "proof.pdf"
+    corrected.parent.mkdir()
+    corrected.write_bytes(minimal_pdf("Sample proof, corrected"))
+    own = hashlib.sha256(corrected.read_bytes()).hexdigest()
+    r = run("proofscene_proof", "send", "--file", corrected, "--proof-id", pid, "--publish", "--expect-sha256", own,
+            *FAST, key="k_ok", base=api.url)
+    assert r.code == 11 and r.json["error"] == "link_live" and r.json["differs"] == ["pdf"], r.out
