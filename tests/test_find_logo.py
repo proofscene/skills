@@ -1635,8 +1635,119 @@ def test_reading_a_page_stops_at_the_deadline():
 def test_drawing_a_page_s_svgs_stops_at_the_deadline(monkeypatch):
     """Each SVG chosen is drawn (its symbols copied, its colors set); past the deadline the rest are left out."""
     real = fl._resolve_refs
-    monkeypatch.setattr(fl, "_resolve_refs", lambda root, ids: time.sleep(0.1) or real(root, ids))
+    monkeypatch.setattr(fl, "_resolve_refs", lambda root, ids: time.sleep(0.15) or real(root, ids))
     parser = read_page('<header><a href="/" aria-label="Acme Rockets">%s</a></header>' % "".join(
         '<svg viewBox="0 0 9 9" class="logo"><path d="M0 0h%dv9H0z"/></svg>' % (i + 1) for i in range(40)))
-    best, _ = fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets", deadline=time.monotonic() + 1.0)
-    assert 0 < len([c for c in best if c["found_in"] == "inline-svg"]) <= 20
+    best, _ = fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets", deadline=time.monotonic() + 0.5)
+    # (round 9: the deadline is read before every SVG, so one slow SVG never carries nine more past it)
+    assert 0 < len([c for c in best if c["found_in"] == "inline-svg"]) <= 6
+
+
+# ---------------------------------------------------------------- round 9: <use> copies bounded, time kept for files in hand
+
+def refs_page(paths, decoys, nest=50):
+    """The round-9 reviewer's page: the logo inline in the header home link, a hidden sprite of `nest` nested groups
+    around `paths` paths, and `decoys` header SVGs marked as logos that each use every group."""
+    inner = "".join('<path d="M%d 0h1v1H%dz"/>' % (i % 90, i % 90) for i in range(paths))
+    sprite = inner
+    for k in range(nest - 1, -1, -1):
+        sprite = '<g id="n%d">%s</g>' % (k, sprite)
+    decoy = '<svg class="logo" viewBox="0 0 90 10">%s</svg>' % "".join('<use href="#n%d"/>' % k for k in range(nest))
+    return ('<!doctype html><html><head><title>Acme Rockets</title></head><body><svg style="display:none" '
+            'xmlns="http://www.w3.org/2000/svg"><defs>' + sprite + '</defs></svg><header><a href="/" aria-label="Acme '
+            'Rockets home"><svg class="logo" viewBox="0 0 120 40" aria-label="Acme Rockets"><path d="M0 0h120v36H0z" '
+            'fill="#e4572e"/></svg></a><a href="/">' + decoy * decoys + '</a></header><main>hi</main></body></html>'
+            ).encode()
+
+
+@pytest.mark.parametrize("paths,decoys,limit,bound", [(1000, 30, "10", 10), (6000, 25, None, 30)])
+def test_no_key_a_page_of_nested_sprite_uses_is_read_in_time(run, site, tmp_path, paths, decoys, limit, bound):
+    """Round 9: 30 header SVGs each using 50 nested groups took 16.4 s with --time-limit 10, and a 173 KB page 126.9 s
+    with the default limit; neither saved the inline header logo."""
+    import mock_site
+
+    page = refs_page(paths, decoys)
+    assert len(page) > (170000 if paths > 1000 else 50000)
+    mock_site.PAGES["/nested-uses"] = page
+    try:
+        start = time.monotonic()
+        r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l",
+                *(["--time-limit", limit] if limit else []), env_extra=on_page(site, "/nested-uses"), timeout=300)
+        took = time.monotonic() - start
+    finally:
+        del mock_site.PAGES["/nested-uses"]
+    assert r.code == 0, r.out + r.err
+    assert took < bound, took
+    assert "#e4572e" in (tmp_path / "l" / "acme-rockets.com.svg").read_text(encoding="utf-8")
+
+
+def _defs_ids(root):
+    return sorted(e.get("id") for e in root.iter() if e.get("id"))
+
+
+def test_a_used_target_is_copied_once_never_inside_or_around_another():
+    nest = "".join('<g id="n%d">' % k for k in range(50)) + '<path d="M0 0h9v9H0z"/>' * 10 + "</g>" * 50
+    parser = read_page('<svg style="display:none"><defs>%s<g id="a"><path d="M0 0h1v1H0z"/></g></defs></svg>'
+                       '<svg viewBox="0 0 9 9">%s</svg>' % (nest, "".join('<use href="#n%d"/>' % k for k in range(50))))
+    root = fl._resolve_refs(ET.fromstring(parser.svgs[1]["xml"]), fl._id_map(parser.svgs))
+    assert _defs_ids(root) == sorted("n%d" % k for k in range(50))  # (n0 once, holding n1 to n49)
+    assert sum(1 for e in root.iter() if e.tag.endswith("path")) == 10
+    # a target around one copied before takes its place ("a" sorts before "z", which holds it)
+    parser = read_page('<svg style="display:none"><g id="z"><g id="a"><path d="M0 0h1v1H0z"/></g></g></svg>'
+                       '<svg viewBox="0 0 9 9"><use href="#a"/><use href="#z"/></svg>')
+    root = fl._resolve_refs(ET.fromstring(parser.svgs[1]["xml"]), fl._id_map(parser.svgs))
+    assert _defs_ids(root) == ["a", "z"]
+    assert sum(1 for e in root.iter() if e.tag.endswith("path")) == 1
+
+
+def test_an_svg_that_copies_more_than_the_cap_is_refused():
+    big = '<path d="M0 0h1v1H0z"/>' * fl.MAX_COPIED_ELEMENTS
+    parser = read_page('<svg style="display:none"><g id="big">%s</g><g id="small"><path d="M0 0h1v1H0z"/></g></svg>'
+                       '<svg viewBox="0 0 9 9"><use href="#big"/></svg><svg viewBox="0 0 9 9"><use href="#small"/></svg>'
+                       % big)
+    ids = fl._id_map(parser.svgs)
+    with pytest.raises(ValueError):
+        fl._resolve_refs(ET.fromstring(parser.svgs[1]["xml"]), ids)
+    assert _defs_ids(fl._resolve_refs(ET.fromstring(parser.svgs[2]["xml"]), ids)) == ["small"]
+    # (the most any SVG copies on the corpus homepages is 38 elements)
+    assert fl.MAX_COPIED_ELEMENTS >= 2000
+
+
+def test_ranking_past_the_deadline_tells_svgs_apart_by_their_bytes(monkeypatch):
+    calls = []
+    real = fl._drawing_key
+    monkeypatch.setattr(fl, "_drawing_key", lambda data, ext: calls.append(1) or time.sleep(0.15) or real(data, ext))
+    parser = read_page('<header><a href="/" aria-label="Acme Rockets">%s</a></header>' % "".join(
+        '<svg viewBox="0 0 9 9" class="logo"><path d="M0 0h%dv9H0z"/></svg>' % (i + 1) for i in range(12)))
+    best, _ = fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets", deadline=time.monotonic() + 0.4)
+    assert len([c for c in best if c["found_in"] == "inline-svg"]) == 12
+    assert len(calls) <= 5
+
+
+def test_files_in_hand_are_checked_when_the_time_for_downloads_is_gone(monkeypatch, tmp_path):
+    """A slow download before the inline header logo never uses the time its checks need."""
+    def slow(url, timeout, deadline=None):
+        time.sleep(max(0.0, min(timeout, deadline - time.monotonic())))
+        raise fl.FetchError("timed out")
+
+    monkeypatch.setattr(fl, "download", slow)
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><path d="M0 0h120v36H0z" fill="#e4572e"/></svg>'
+    cands = [{"id": "s1", "found_in": "header-img", "url": "https://acme-rockets.com/slow.svg", "kind": "svg",
+              "inline": None},
+             {"id": "s2", "found_in": "inline-svg", "url": "https://acme-rockets.com/#inline-svg-1", "kind": "svg",
+              "inline": svg}]
+    args = type("A", (), {"max": 1, "timeout": 20})()
+    budget = fl.Budget(3)
+    start = time.monotonic()
+    got, skipped = fl.collect(cands, args, budget)
+    assert [c["id"] for c, *_ in got] == ["s2"], skipped
+    assert time.monotonic() - start < 3
+    assert budget.fetch_deadline == pytest.approx(budget.deadline - 0.3)
+    assert fl.Budget(90).deadline - fl.Budget(90).fetch_deadline == pytest.approx(2.0, abs=0.01)
+    # and with the time for downloads already gone, a download is not started at all
+    budget = fl.Budget(3)
+    budget.fetch_deadline = time.monotonic() - 0.01
+    start = time.monotonic()
+    got, skipped = fl.collect(cands, args, budget)
+    assert [c["id"] for c, *_ in got] == ["s2"] and time.monotonic() - start < 0.5
+    assert "time limit" in skipped[0]["reason"]
