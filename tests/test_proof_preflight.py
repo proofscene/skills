@@ -248,6 +248,38 @@ def test_two_page_cr80_artwork_with_trim_and_bleed_boxes_pairs_front_and_back(tm
     assert r["faces"]["pairs"] == [[1, 2]] and r["faces"]["layout"] == "one page per side"
     assert r["sheet"]["formats_named"] == ["CR80 card (ISO ID-1)"]
     assert r["text_found"] is False
+    # no readable text: the job number and the specification could not be checked, so it is not ready
+    assert r["uploadable"] is True and r["ready"] is False
+    assert any("no readable text" in t for t in r["to_add"])
+
+
+EMBEDDED_ARIAL = {
+    5: (b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Arial /Encoding /WinAnsiEncoding "
+        b"/FontDescriptor 6 0 R >>"),
+    6: b"<< /Type /FontDescriptor /FontName /ABCDEF+Arial /FontFile2 7 0 R >>",
+    7: stream(b"", b"\x00\x01\x00\x00fake glyph data"),
+}
+COMPLETE_SHEET = [b"Job ID: BRM-2611", b"Customer: Harbor Hotel", b"Date: 12 Nov 2026", b"FRONT", b"BACK",
+                  b"Hotel key card 85.6 x 54 mm", b"Material: PVC 0.76 mm thick", b"Colours: CMYK + Pantone 871 C",
+                  b"Gold foil, magnetic stripe", b"Cut line shown in magenta", b"Approved by:"]
+
+
+def test_ready_means_nothing_left_to_add(tmp_path):
+    objs = text_page(dict(EMBEDDED_ARIAL), COMPLETE_SHEET)
+    code, r, _ = run(write(tmp_path, "full.pdf", build(objs)))
+    assert code == 0 and r["to_add"] == [] and r["uploadable"] is True and r["ready"] is True
+
+
+@pytest.mark.parametrize("drop,expect", [
+    (b"Colours: CMYK + Pantone 871 C", "Add the colours: CMYK or the Pantone references."),
+    (b"Approved by:", "Add a sign-off block for the client's approval."),
+    (b"Cut line shown in magenta", "Add the die line or cut line, labelled."),
+])
+def test_any_block_left_to_add_means_not_ready_but_still_uploadable(tmp_path, drop, expect):
+    objs = text_page(dict(EMBEDDED_ARIAL), [l for l in COMPLETE_SHEET if l != drop])
+    code, r, _ = run(write(tmp_path, "part.pdf", build(objs)))
+    assert code == 0 and r["to_add"] == [expect]
+    assert r["uploadable"] is True and r["ready"] is False
 
 
 def test_a_page_made_as_trim_plus_bleed_without_a_trimbox(tmp_path):
@@ -490,7 +522,7 @@ def test_over_32_mb_is_reported_with_exit_8(tmp_path):
             fh.write(pad)
         fh.write(data[data.rfind(b"xref"):].replace(b"startxref", b"startxref"))
     code, r, _ = run(path)
-    assert code == 8 and r["fits_upload"] is False
+    assert code == 8 and r["fits_upload"] is False and r["uploadable"] is False and r["ready"] is False
     assert r["to_add"][0].startswith("Bring the file under 32 MB")
 
 
@@ -499,6 +531,7 @@ def test_an_encrypted_pdf_is_named_and_its_text_left_alone(tmp_path):
     objs[9] = b"<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <00> /U <00> >>"
     code, r, _ = run(write(tmp_path, "enc.pdf", build(objs, trailer_extra=b"/Encrypt 9 0 R /ID [<01> <01>]")))
     assert code == 0 and r["encrypted"] is True and r["text_found"] is False
+    assert r["uploadable"] is False and r["ready"] is False
     assert "The PDF is encrypted, so its text was not read here. Save it without a password." in r["to_add"]
 
 
@@ -533,3 +566,32 @@ def test_hosted_sample_proof_sheet(tmp_path):
     assert s["formats_named"] == ["CR80 card (ISO ID-1)"] and s["thickness_mm"] == 1.8
     assert r["faces"]["front_named"] and r["faces"]["back_named"]
     assert r["next"]["with_key"][-2:] == ["--slug", "PS-2610-ALD-01"]
+    # Proofscene's own sample reads in 3D as it is; as a client record it still lacks the colour build and sign-off
+    assert r["uploadable"] is True and r["ready"] is False
+    assert r["to_add"] == ["Add the colours: CMYK or the Pantone references.",
+                           "Add a sign-off block for the client's approval."]
+
+
+def test_the_skill_says_what_uploadable_and_ready_mean():
+    body = open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read()
+    flat = " ".join(body.split())
+    assert "`uploadable: true` means Proofscene takes the file as it is (32 MB or less, no password);" in flat
+    assert "`ready: true` means that and an empty `to_add`." in flat
+
+
+def test_words_and_lines_come_from_where_the_glyphs_land(tmp_path):
+    """A word set as separately placed pieces reads as one word; a gap reads as a space and a new baseline as a new
+    line (customer proof sheets place "FR" and "ONT" apart, which a reader that spaces every move gets wrong)."""
+    content = (b"BT /F1 10 Tf 1 0 0 1 100 500 Tm (FR) Tj 10 0 Td (ONT) Tj ET "
+               b"BT /F1 10 Tf 1 0 0 1 200 500 Tm (BACK) Tj ET "
+               b"BT /F1 10 Tf 1 0 0 1 100 480 Tm [(Cu) 20 (stomer:) -600 (Harbor)] TJ ET "
+               b"BT /F1 10 Tf 1 0 0 1 400 466 Tm (Size) Tj ET "
+               b"q 2 0 0 2 0 0 cm BT /F1 5 Tf 1 0 0 1 50 230 Tm (Job ID: TX) Tj (-90) Tj ET Q")
+    objs = text_page({}, [b"x"])
+    objs[4] = stream(b"", content)
+    objs[5] = (b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 /Widths ["
+               + b" ".join([b"500"] * 95) + b"] >>")
+    code, r, _ = run(write(tmp_path, "pos.pdf", build(objs)), "--text")
+    lines = r["text"][0]["text"].splitlines()
+    assert lines == ["FRONT BACK", "Customer: Harbor", "Size", "Job ID: TX-90"], lines
+    assert r["faces"]["front_named"] and r["faces"]["back_named"] and r["sheet"]["job_number"] == "TX-90"
