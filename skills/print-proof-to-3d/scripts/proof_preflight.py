@@ -108,9 +108,10 @@ class Stream(object):
 
 WS = b"\x00\t\n\x0c\r "
 DELIM = b"()<>[]{}/%"
-WS_RE = re.compile(rb"(?:[\x00\t\n\x0c\r ]+|%[^\r\n]*)+")
+WS_RE = re.compile(rb"(?:[\x00\t\n\x0c\r ]|%[^\r\n]*)+")
 TOKEN_RE = re.compile(rb"[^\x00\t\n\x0c\r ()<>\[\]{}/%]+")
-NUMBER_RE = re.compile(rb"^[+-]?(?:\d+\.?\d*|\.\d+)$")
+NUMBER_RE = re.compile(rb"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
+NUMBER_MAX = 64  # bytes: no real number in a PDF is longer, and a longer token is read as a keyword
 REF_RE = re.compile(rb"[\x00\t\n\x0c\r ]+(\d{1,10})[\x00\t\n\x0c\r ]+R(?=[\x00\t\n\x0c\r ()<>\[\]{}/%]|$)")
 OBJ_RE = re.compile(rb"[\x00\t\n\x0c\r ]*(\d{1,10})[\x00\t\n\x0c\r ]+(\d{1,5})[\x00\t\n\x0c\r ]+obj\b")
 ESCAPES = {ord("n"): b"\n", ord("r"): b"\r", ord("t"): b"\t", ord("b"): b"\b", ord("f"): b"\f",
@@ -246,7 +247,7 @@ def parse_value(data, pos, depth=0):
         return Keyword(c.decode("latin-1")), pos + 1
     tok = m.group(0)
     end = m.end()
-    if NUMBER_RE.match(tok):
+    if len(tok) <= NUMBER_MAX and NUMBER_RE.match(tok):
         if b"." in tok:
             try:
                 return float(tok), end
@@ -446,7 +447,7 @@ class Document(object):
         i = tail.rfind(b"startxref")
         if i < 0:
             raise PDFError("no startxref")
-        m = re.match(rb"startxref\s+(\d+)", tail[i:])
+        m = re.match(rb"startxref\s+(\d{1,12})(?!\d)", tail[i:])
         if not m:
             raise PDFError("bad startxref")
         offset = int(m.group(1))
@@ -480,7 +481,7 @@ class Document(object):
                     if not isinstance(trailer, dict):
                         raise PDFError("bad trailer")
                     return trailer
-                m = re.compile(rb"(\d+)\s+(\d+)").match(data, pos)
+                m = re.compile(rb"(\d{1,10})\s+(\d{1,10})(?!\d)").match(data, pos)
                 if not m:
                     raise PDFError("bad xref subsection")
                 start, count = int(m.group(1)), int(m.group(2))
@@ -627,7 +628,7 @@ class Document(object):
         n, first = stm.dict.get("N"), stm.dict.get("First")
         if not (isinstance(n, int) and isinstance(first, int)) or n < 0 or first < 0:
             raise PDFError("bad object stream")
-        nums = [int(x) for x in re.findall(rb"\d+", raw[:first])[:2 * n]]
+        nums = [int(x) for x in re.findall(rb"(?<!\d)\d{1,10}(?!\d)", raw[:first])[:2 * n]]
         pairs = list(zip(nums[0::2], nums[1::2]))
         self.objstm[num] = (raw, [(obj, i) for i, (obj, _) in enumerate(pairs)], first, pairs)
         return self.objstm[num][1]
@@ -870,12 +871,31 @@ def glyph_char(name):
     return ""
 
 
+CODE_HEX_MAX = 8  # hex digits in one character code: CMaps use codes of 1 to 4 bytes
+
+
+def cmap_blocks(data, begin, end):
+    """The text between each begin and the end that follows it, found once each (a lazy (.*?) search starts again
+    from every begin that has no end and reads to the end of the data each time)."""
+    out, pos = [], 0
+    while True:
+        i = data.find(begin, pos)
+        if i < 0:
+            return out
+        j = data.find(end, i + len(begin))
+        if j < 0:
+            return out
+        out.append(data[i + len(begin):j])
+        pos = j + len(end)
+
+
 def parse_cmap(data):
     """A ToUnicode CMap: code bytes -> text, and the code lengths its codespace ranges use."""
     cmap, lengths = {}, set()
-    for block in re.findall(rb"begincodespacerange(.*?)endcodespacerange", data, re.S):
+    for block in cmap_blocks(data, b"begincodespacerange", b"endcodespacerange"):
         for lo in re.findall(rb"<([0-9A-Fa-f]+)>\s*<[0-9A-Fa-f]+>", block):
-            lengths.add((len(lo) + 1) // 2)
+            if len(lo) <= CODE_HEX_MAX:
+                lengths.add((len(lo) + 1) // 2)
 
     def text(hexd):
         raw = bytes.fromhex((hexd + b"0" * (len(hexd) % 2)).decode())
@@ -884,12 +904,17 @@ def parse_cmap(data):
         except Exception:
             return ""
 
-    for block in re.findall(rb"beginbfchar(.*?)endbfchar", data, re.S):
+    for block in cmap_blocks(data, b"beginbfchar", b"endbfchar"):
         for src, dst in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]*)>", block):
+            if len(src) > CODE_HEX_MAX:
+                continue
             cmap[bytes.fromhex((src + b"0" * (len(src) % 2)).decode())] = text(dst)
     budget = 200000
-    for block in re.findall(rb"beginbfrange(.*?)endbfrange", data, re.S):
-        for lo, hi, rest in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]*>|\[[^\]]*\])", block):
+    for block in cmap_blocks(data, b"beginbfrange", b"endbfrange"):
+        for lo, hi, rest in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*"
+                                       rb"(<[0-9A-Fa-f]*>|\[(?:\s*<[0-9A-Fa-f]*>)*\s*\])", block):
+            if len(lo) > CODE_HEX_MAX or len(hi) > CODE_HEX_MAX:
+                continue
             size = (len(lo) + 1) // 2
             a, b = int(lo, 16), int(hi, 16)
             if b < a or b - a > 65535 or budget <= 0:
@@ -1171,7 +1196,7 @@ class TextReader(object):
             if tok[:1] in WS or tok[:1] == b"%":
                 continue
             doc.tokens += 1
-            if NUMBER_RE.match(tok):
+            if len(tok) <= NUMBER_MAX and NUMBER_RE.match(tok):
                 try:
                     v = float(tok)
                     operands.append(v if math.isfinite(v) else 0.0)
@@ -1288,10 +1313,10 @@ def collect_fonts(doc, resources, found, seen, depth=0):
 # ---------------------------------------------------------------- what the sheet says
 
 NUM = r"(\d{1,4}(?:[.,]\d{1,3})?)"
-DIM_RE = re.compile(NUM + r"\s*(mm)?\s*[x×X*]\s*" + NUM + r"\s*(mm)?(?:\s*[x×X*]\s*" + NUM + r"\s*(mm))?")
-JOB_LABEL_RE = re.compile(r"(?i)\b(?:job|order|proof|ref(?:erence)?|po|ticket)\s*(?:id|no\.?|number|nr\.?|#)?\s*"
-                          r"(?:id)?\s*[#:.]+\s*([A-Z0-9][A-Z0-9._/-]{2,40})")
-JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}-?\d{3,}[A-Z0-9]*(?:-[A-Z0-9]{1,8}){0,4})\b")
+DIM_RE = re.compile(NUM + r"\s*(?:(mm)\s*)?[x×X*]\s*" + NUM + r"(?:\s*(mm))?(?:\s*[x×X*]\s*" + NUM + r"\s*(mm))?")
+JOB_LABEL_RE = re.compile(r"(?i)\b(?:job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
+                          r"(?:id\s*)?[#:.]+\s*([A-Z0-9][A-Z0-9._/-]{2,40})")
+JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}-?\d{3}[A-Z0-9]{0,40}(?:-[A-Z0-9]{1,8}){0,4})\b")
 SHEET_BLOCKS = [
     ("header", "a header with the job number, the customer and the date"),
     ("faces", "every printed side labelled (front and back)"),
@@ -1328,7 +1353,7 @@ BLOCK_RE = {
     "material": r"\bmaterial\b|\bstock\b|\bsubstrate\b|\bpvc\b|\bpet\b|\bgsm\b|\bboard\b|\bpaper\b|\bwood\b"
                 r"|\bsilicone\b|\bpolyester\b|\bepoxy\b|\bplastic\b|\bbamboo\b",
     "thickness": r"\bthickness\b|\bthick\b",
-    "quantity": r"\bquantity\b|\bqty\b|\d[\d,.]*\s*(?:pcs|pieces|units)\b",
+    "quantity": r"\bquantity\b|\bqty\b|(?<![\d,.])\d[\d,.]*\s*(?:pcs|pieces|units)\b",
     "colour": r"\bcmyk\b|pantone|\bpms\b|spot colou?r|\b\d/\d\b",
     "sign_off": r"approv|sign.?off|confirmed by|customer signature|\bsigned\b|accept",
 }

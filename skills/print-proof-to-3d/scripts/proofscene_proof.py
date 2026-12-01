@@ -159,7 +159,7 @@ def load_key():
     if key:
         return key
     for line in read_dotenv().splitlines():
-        m = re.match(r"^\s*(?:export\s+)?PROOFSCENE_API_KEY\s*=\s*(.*?)\s*$", line)
+        m = re.match(r"^\s*(?:export\s+)?PROOFSCENE_API_KEY\s*=(.*)$", line)
         if m:
             return m.group(1).strip().strip("'\"").strip()
     return ""
@@ -385,7 +385,7 @@ def check_link(url, timeout, base=None):
 
 def asks_password(page):
     """True when the page holds a password field (the viewer's form for a link with a password)."""
-    return bool(re.search(r"<input\b[^>]*\btype\s*=\s*[\"']?password\b", page or "", re.I))
+    return bool(re.search(r"<input\b[^<>]*\btype\s*=\s*[\"']?password\b", page or "", re.I))
 
 
 # ---------------------------------------------------------------- commands

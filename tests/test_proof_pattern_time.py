@@ -1,0 +1,339 @@
+"""Every regular expression in the print-proof scripts and the order-hook harness ends in linear time on long hostile
+input (round-6 review #2: the number pattern `\\d+\\.?\\d*` took 83 s on a 90 KB PDF, about 3 h on a 1 MB token).
+
+The patterns are found in the source, not listed by hand: every module-level pattern, the sheet's term tables, and
+every pattern handed to a `re` function. Each is run the way the script runs it (`match` at the start, or a search
+that tries every position) on long runs of the characters it can take, alone, in pairs and after the words it
+looks for, and each input must finish well under a second. A check runs in its own process, so a pattern that
+backtracks fails its test instead of stalling the suite. The entry points run whole hostile files the same way.
+
+    python tests/test_proof_pattern_time.py <script> <index>    (one pattern: prints its slowest input as JSON)
+"""
+import ast
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = [
+    "skills/print-proof-to-3d/scripts/proof_preflight.py",
+    "skills/print-proof-to-3d/scripts/proofscene_proof.py",
+    "evals/print-proof-mis-automation/hook-test/run.py",
+    "tests/mock_api.py",  # the stand-in the hook harness runs (the case's fixture copies it)
+]
+RE_FUNCS = {"compile", "match", "search", "fullmatch", "findall", "finditer", "sub", "subn", "split"}
+SEARCHES = {"search", "findall", "finditer", "sub", "subn", "split"}
+N = 20000           # characters in one hostile run: a pattern that backtracks takes seconds on it, a linear one ms
+N_REPEAT = 100000   # characters of one word repeated: a search that rescans to the end from each one is quadratic
+LIMIT = 0.5         # seconds for the slowest single input
+TAILS = ("!", "a", "_")  # what ends a run: punctuation, a lowercase letter, a word character
+CHARS = "1 \n\r\t\x0c\x0b-_.,:;#/\\<>[](){}%aAxXR0e+*=\"'\u2003\u00a0"
+PAIRS = ["1 ", "1.", "1,", "a ", "A1", "1-", "<a", "a>", "- ", "#:", ". ", "1\n", " \n", "1A", "<>", "[<", "a="]
+KEY_CHARS = " 1a.:#-\n<[\u2003"
+
+
+def _module(rel):
+    path = os.path.join(ROOT, rel)
+    spec = importlib.util.spec_from_file_location("audited_" + os.path.basename(rel)[:-3], path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, os.path.dirname(path))  # run.py imports its mock_api from beside it
+    if rel.startswith("evals/"):
+        sys.path.insert(0, os.path.join(ROOT, "tests"))
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _const(node, ns):
+    """The value of a pattern expression built from literals and module constants, or None."""
+    try:
+        return eval(compile(ast.Expression(node), "<pattern>", "eval"), dict(ns))
+    except Exception:
+        return None
+
+
+def inventory(rel):
+    """[(label, pattern source, flags, mode)] for every pattern in one script, in source order."""
+    mod = _module(rel)
+    ns = vars(mod)
+    tree = ast.parse(open(os.path.join(ROOT, rel), encoding="utf-8").read())
+    uses = {}  # name -> the methods called on it
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            uses.setdefault(node.func.value.id, set()).add(node.func.attr)
+    parents = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    found = []
+
+    def add(label, pattern, flags, mode):
+        src = pattern.pattern if isinstance(pattern, re.Pattern) else pattern
+        flags = pattern.flags if isinstance(pattern, re.Pattern) else flags
+        if isinstance(src, (str, bytes)) and (label, src, mode) not in [(f[0], f[1], f[3]) for f in found]:
+            found.append((label, src, flags, mode))
+
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "re"
+                and node.func.attr in RE_FUNCS and node.args):
+            continue
+        pattern = _const(node.args[0], ns)
+        flags = 0
+        for arg in node.args[1:] + [k.value for k in node.keywords if k.arg == "flags"]:
+            value = _const(arg, ns)
+            if isinstance(value, re.RegexFlag) or (isinstance(value, int) and not isinstance(value, bool)
+                                                    and node.func.attr in ("compile", "search", "match", "fullmatch",
+                                                                           "findall", "finditer")):
+                flags |= int(value)
+        if pattern is None:
+            continue  # a pattern held in a variable: found through the table it comes from (below)
+        if node.func.attr == "compile":
+            parent = parents.get(node)
+            target = None
+            if isinstance(parent, ast.Assign) and isinstance(parent.targets[0], ast.Name):
+                target = parent.targets[0].id
+            methods = uses.get(target, set()) if target else set()
+            if isinstance(parent, ast.Attribute):
+                methods = {parent.attr}
+            mode = "search" if methods & SEARCHES else "match"
+            add(target or "line %d" % node.lineno, pattern, flags, mode)
+        else:
+            add("line %d" % node.lineno, pattern, flags,
+                "search" if node.func.attr in SEARCHES else "match")
+    # pattern tables: the sheet's terms and blocks are searched with re.I
+    for name, value in sorted(ns.items()):
+        if name in ("BLOCK_RE",) and isinstance(value, dict):
+            for key, pattern in value.items():
+                add("%s[%s]" % (name, key), pattern, re.I, "search")
+        if name in ("TERMS",) and isinstance(value, dict):
+            for group, terms in value.items():
+                for label, pattern in terms:
+                    add("%s[%s][%s]" % (name, group, label), pattern, re.I, "search")
+    return found
+
+
+def candidates(src, is_bytes):
+    words = sorted({w for w in re.findall(r"[A-Za-z_]{2,}", src.decode("latin-1") if is_bytes else src)})[:14]
+    words += ["1", "<a>", "1 ", "A1", "1mm", "<a><a>[", "<input"]
+    out = []
+    for c in CHARS:
+        out += [c * N] + [c * N + t for t in TAILS]
+    for p in PAIRS:
+        out += [p * (N // len(p)) + t for t in TAILS]
+    for w in words:
+        for c in KEY_CHARS:
+            out += [w + c * N + t for t in TAILS]
+        for c in " 1\n":
+            out.append((w + c) * (N_REPEAT // (len(w) + 1)) + "!")
+        for sep in "=: ":
+            out += [w + sep + "a" + c * N + "!" for c in " \u2003"]
+    if is_bytes:
+        out = [s.encode("latin-1", "ignore") for s in out]
+    return out
+
+
+def slowest(rel, index):
+    label, src, flags, mode = inventory(rel)[index]
+    pattern = re.compile(src, flags)
+    worst, which = 0.0, None
+    for s in candidates(src, isinstance(src, bytes)):
+        t = time.perf_counter()
+        if mode == "search":
+            for _ in pattern.finditer(s):
+                pass
+        else:
+            pattern.match(s)
+        spent = time.perf_counter() - t
+        if spent > worst:
+            worst, which = spent, s[:40]
+    return {"label": label, "pattern": repr(src)[:120], "mode": mode, "seconds": worst, "input": repr(which)}
+
+
+CASES = [(rel, i, entry[0]) for rel in SCRIPTS for i, entry in enumerate(inventory(rel))]
+
+
+def test_every_pattern_is_found():
+    """The inventory sees the patterns the review named and every table, so a new pattern is checked too."""
+    labels = {rel: [c[2] for c in CASES if c[0] == rel] for rel in SCRIPTS}
+    pre = labels[SCRIPTS[0]]
+    for name in ("NUMBER_RE", "WS_RE", "TOKEN_RE", "REF_RE", "OBJ_RE", "LITERAL_RUN", "CONTENT_TOKEN", "DIM_RE",
+                 "JOB_LABEL_RE", "JOB_CODE_RE", "BLOCK_RE[quantity]", "TERMS[products][card]"):
+        assert name in pre, name
+    assert len(pre) >= 60, len(pre)
+    assert len(labels[SCRIPTS[1]]) >= 9
+
+
+@pytest.mark.parametrize("rel,index,label", CASES, ids=["%s:%s" % (os.path.basename(c[0]), c[2]) for c in CASES])
+def test_pattern_ends_in_linear_time_on_hostile_input(rel, index, label):
+    try:
+        proc = subprocess.run([sys.executable, os.path.abspath(__file__), rel, str(index)], capture_output=True,
+                              text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        pytest.fail("%s: one hostile input ran past 120 s" % label)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    result = json.loads(proc.stdout)
+    assert result["seconds"] < LIMIT, result
+
+
+# ---------------------------------------------------------------- entry points: whole hostile inputs
+
+PREFLIGHT = os.path.join(ROOT, "skills", "print-proof-to-3d", "scripts", "proof_preflight.py")
+BIG = 200 * 1000  # bytes in one hostile token or run: the review's 90 KB token took 83 s before
+
+
+def _pdfs():
+    from test_proof_preflight import build, stream, text_page
+
+    def page_token():  # the review's PDF: /Junk 111...1x in the page dictionary
+        objs = text_page({}, [b"Job ID: BRM-2611"])
+        objs[3] = objs[3].replace(b"/Contents 4 0 R", b"/Contents 4 0 R /Junk " + b"1" * BIG + b"x")
+        return build(objs)
+
+    def content(data):
+        def make():
+            objs = text_page({}, [b"x"])
+            objs[4] = stream(b"", b"BT /F1 9 Tf 40 500 Td " + data + b" (a) Tj ET")
+            return build(objs)
+        return make
+
+    def tounicode(cmap):
+        def make():
+            objs = text_page({}, [b"x"])
+            objs[4] = stream(b"", b"BT /F1 9 Tf 10 10 Td <0001> Tj ET")
+            objs[5] = (b"<< /Type /Font /Subtype /Type0 /BaseFont /QWERTY+Inter /Encoding /Identity-H "
+                       b"/DescendantFonts [6 0 R] /ToUnicode 8 0 R >>")
+            objs[6] = b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /QWERTY+Inter >>"
+            objs[8] = stream(b"", cmap)
+            return build(objs)
+        return make
+
+    def xref_digits():
+        good = build(text_page({}, [b"x"]))
+        i = good.index(b"xref\n0 ")
+        return good[:i] + b"xref\n" + b"1" * BIG + b" 1\n" + good[i + len(b"xref\n0 6\n"):]
+
+    def startxref_digits():
+        good = build(text_page({}, [b"x"]))
+        return good[:good.rindex(b"startxref\n")] + b"startxref\n" + b"9" * BIG + b"\n%%EOF\n"
+
+    return {
+        "a long number-like token in the page dictionary": page_token,
+        "a long number-like token in the content stream": content(b"1" * BIG + b"x"),
+        "a long run of decimals in the content stream": content(b"1." * (BIG // 2) + b"x"),
+        "a long run of signs and digits in the content stream": content(b"-1" * (BIG // 2) + b"x"),
+        "a cross-reference table with a 200 KB number": xref_digits,
+        "a startxref with a 200 KB number": startxref_digits,
+        "ToUnicode blocks that never end": tounicode(b"begincodespacerange " * 20000),
+        # 30,000 took 9 s with the old [^\]]* array, 120,000 took 159 s
+        "ToUnicode ranges whose arrays never close": tounicode(b"1 beginbfrange " + b"<00> <01> [" * 60000 +
+                                                               b" endbfrange"),
+        "ToUnicode text that opens many blocks": tounicode(b"beginbfchar <0001> " * 20000 + b"endbfchar"),
+    }
+
+
+PDFS = sorted(_pdfs())
+
+
+@pytest.mark.parametrize("name", PDFS)
+def test_a_hostile_pdf_is_checked_in_seconds(tmp_path, name):
+    path = tmp_path / "hostile.pdf"
+    path.write_bytes(_pdfs()[name]())
+    t = time.time()
+    try:
+        proc = subprocess.run([sys.executable, PREFLIGHT, str(path)], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        pytest.fail("%s: still running after 120 s" % name)
+    spent = time.time() - t
+    assert spent < 10, "%s: %.1f s" % (name, spent)
+    assert "Traceback" not in proc.stderr, proc.stderr[-2000:]
+    assert proc.stdout.lstrip().startswith("{"), (proc.returncode, proc.stdout[:300], proc.stderr[-300:])
+
+
+@pytest.mark.parametrize("junk", [b"1" * BIG, b"1" * 5000 + b" 0 R", b"-" + b"9" * 5000 + b".5"],
+                         ids=["200 KB of digits", "a reference with a 5000-digit number", "a 5000-digit decimal"])
+def test_a_page_with_a_long_number_in_it_is_still_read(tmp_path, junk):
+    """A token longer than NUMBER_MAX is a keyword: before, int() of it failed and the whole file read as unreadable."""
+    from test_proof_preflight import build, text_page
+    objs = text_page({}, [b"Job ID: BRM-2611"])
+    objs[3] = objs[3].replace(b"/Contents 4 0 R", b"/Contents 4 0 R /Junk " + junk)
+    path = tmp_path / "long-number.pdf"
+    path.write_bytes(build(objs))
+    proc = subprocess.run([sys.executable, PREFLIGHT, str(path)], capture_output=True, text=True, timeout=120)
+    report = json.loads(proc.stdout)
+    assert proc.returncode == 0 and report.get("pages") == 1, (proc.returncode, proc.stdout[:400])
+
+
+def isolated(code, timeout=120):
+    """Seconds one snippet takes in its own Python, which fails the test instead of hanging the suite."""
+    prelude = ("import importlib.util, sys, time\n"
+               "def load(path, name):\n"
+               "    spec = importlib.util.spec_from_file_location(name, path)\n"
+               "    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); return mod\n"
+               "pre = load(%r, 'proof_preflight')\nproof = load(%r, 'proofscene_proof')\nt = time.perf_counter()\n"
+               % (PREFLIGHT, os.path.join(ROOT, "skills", "print-proof-to-3d", "scripts", "proofscene_proof.py")))
+    try:
+        proc = subprocess.run([sys.executable, "-c", prelude + code + "\nprint(time.perf_counter() - t)"],
+                              capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pytest.fail("still running after %d s" % timeout)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    return float(proc.stdout.split()[-1])
+
+
+SHEET_TEXTS = {
+    # what a page's text can hold (a ToUnicode map can give any character, and read_sheet folds only spaces and tabs)
+    "a job label then form feeds": '"Job" + "\\x0c" * 100000 + "q"',
+    "a job label then line separators": '"Order no" + "\\u2028" * 100000 + "?"',
+    "a size then vertical tabs": '"85" + "\\x0b" * 100000 + "q"',
+    "a size with mm then form feeds": '"85 mm" + "\\x0c" * 100000 + "q"',
+    "a job code with a long run of digits": '"PS" + "1" * 100000 + "a"',
+    "a long run of digits": '"1" * 100000',
+    "a long run of digits and commas": '"1," * 50000 + "q"',
+    "a date then spaces": '"12" + "\\x0c" * 100000 + "q"',
+    "a thickness then spaces": '"Thickness: 0.76" + "\\x0c" * 100000 + "q"',
+}
+
+
+@pytest.mark.parametrize("name", sorted(SHEET_TEXTS))
+def test_a_hostile_page_text_is_read_in_linear_time(name):
+    spent = isolated("pre.read_sheet(%s)" % SHEET_TEXTS[name])
+    assert spent < 2, "%s: %.1f s" % (name, spent)
+
+
+def test_a_hostile_tounicode_map_is_read_in_bounded_memory():
+    """Codes are 1 to 4 bytes; a range written with 20,000 hex digits built 65,536 keys of 10 KB (655 MB)."""
+    spent = isolated("import tracemalloc\ntracemalloc.start()\n"
+                     "pre.parse_cmap(b'1 beginbfrange <' + b'0' * 20000 + b'> <' + b'0' * 19996 + b'FFFF> <0041> "
+                     "endbfrange')\npeak = tracemalloc.get_traced_memory()[1]\n"
+                     "assert peak < 32 * 1024 * 1024, peak")
+    assert spent < 5
+
+
+ENV_AND_PAGES = {
+    "a .env line with a long run of spaces": ("dotenv", "PROOFSCENE_API_KEY=a" + " " * 100000 + "b"),
+    "a .env line with a long run of tabs before the value": ("dotenv", "PROOFSCENE_API_KEY=" + "\t" * 100000 + "q b"),
+    "a page with many unclosed inputs": ("page", '"<input " * 30000'),
+    "a page with one input and a long attribute run": ("page", '"<input" + " a=b" * 50000'),
+}
+
+
+@pytest.mark.parametrize("name", sorted(ENV_AND_PAGES))
+def test_the_api_script_reads_hostile_text_in_linear_time(tmp_path, name):
+    kind, text = ENV_AND_PAGES[name]
+    if kind == "dotenv":
+        (tmp_path / ".env").write_text(text, encoding="utf-8")
+        code = "import os\nos.chdir(%r)\nos.environ.pop('PROOFSCENE_API_KEY', None)\nkey = proof.load_key()" % str(
+            tmp_path)
+    else:
+        code = "proof.asks_password(%s)" % text  # an expression: the page is built in the child, not on its command line
+    assert isolated(code) < 2, name
+
+
+if __name__ == "__main__":
+    print(json.dumps(slowest(sys.argv[1], int(sys.argv[2]))))

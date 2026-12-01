@@ -233,7 +233,7 @@ def load_key():
     if key:
         return key
     for line in read_dotenv().splitlines():
-        m = re.match(r"^\s*(?:export\s+)?PROOFSCENE_API_KEY\s*=\s*(.*?)\s*$", line)
+        m = re.match(r"^\s*(?:export\s+)?PROOFSCENE_API_KEY\s*=(.*)$", line)
         if m:
             return m.group(1).strip().strip("'\"").strip()
     return ""
