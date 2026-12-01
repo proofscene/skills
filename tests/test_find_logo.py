@@ -1429,8 +1429,9 @@ LINEAR_CASES = {
     "points without separators": lambda: fl._paints(svg_of('<polygon points="%s" fill="#000"/>' % ("1" * LONG))),
     "path of digits": lambda: fl._path_box("M" + "1" * LONG + "!"),
     # names, labels, classes and file names of pictures
-    "own file name of digits": lambda: fl._OWN_FILE_RE.match("logo" + "1" * 40 + "!"),
-    "own file name of parts": lambda: fl._OWN_FILE_RE.match("logo" + "-1" * LONG + "!"),
+    "own file name of digits": lambda: [fl._own_file("logo" + c * 190 + "!") for c in "1a-x.2"],
+    "own file name of parts": lambda: (fl._own_file("logo" + "-1" * LONG + "!"), fl._own_file("logo" + "1" * 190),
+                                       fl._own_file("logo" + "a" * LONG + ".png")),
     "own class": lambda: (fl._OWN_CLASS_RE.search("-site" * (LONG // 5) + "!"),
                           fl._OWN_CLASS_RE.search("logo" + "-dark" * (LONG // 5) + "!")),
     "class and label hints": lambda: [r.search(s) for s in ("a" * LONG, "-" * LONG, "logo" * (LONG // 4))
@@ -1520,3 +1521,28 @@ def test_no_key_a_2_mb_page_built_to_stall_the_reader_is_read_in_time(run, site,
     assert r.code == 0, r.out + r.err
     assert took < 30, took
     assert "#e4572e" in (tmp_path / "l" / "acme-rockets.com.svg").read_text(encoding="utf-8")
+
+
+OWN_FILES = ["logo-dark.svg", "site-logo_white.png", "logo2.png", "logo.3f2a1b.svg", "logo-512x512.png",
+             # round 7: names the rewrite of round 6 stopped reading as the company's own variants
+             "logo-2x.png", "logo_2x.png", "logo-1x.png", "logo-300x.png", "logo-white-2x.png", "logo-dark-2x.png",
+             "logo_white_2x.png", "footer-logo-2x.png", "site-logo-2x.png", "logo-white2.svg", "logodark.svg",
+             "logowhite.png"]
+NOT_OWN_FILES = ["airbnb-logo.svg", "logo-ab.png", "logos.svg", "logo-wall.png", "logo.ico", "logo-2x", "mylogo.png",
+                 "logo-1a.png", "logo-x2.png", "logo" + "1" * 300 + ".png"]
+
+
+@pytest.mark.parametrize("name,own", [(n, True) for n in OWN_FILES] + [(n, False) for n in NOT_OWN_FILES])
+def test_own_logo_file_names(name, own):
+    assert fl._own_file(name) is own
+
+
+def test_no_key_retina_named_variants_are_the_companys_own(run, site, tmp_path):
+    """Round 7: logo-dark-2x.png and logo-white-2x.png beside the header's logo-2x.png were saved before round 6 and
+    not after it (the white version for dark backgrounds was lost)."""
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", tmp_path / "l", "--max", "3", "--prefer", "png",
+            env_extra=on_page(site, "/retina"))
+    assert r.code == 0, r.out + r.err
+    assert files_of(r) == ["logo-2x.png", "logo-dark-2x.png", "logo-white-2x.png"]
+    assert [f["light"] for f in r.json["files"]] == [False, False, True]
+

@@ -1920,14 +1920,53 @@ _PLAIN_WORDS = _NOT_NAMES | {
 _LOGO_WORDS = {"logo", "logos", "logotype", "logotipo", "logotyp", "wordmark"}
 # this many different pictures that each qualify only by a "logo" class are a logo wall (customers, partners)
 WALL_SIZE = 3
-# a file name a company gives its own logo variants (logo-dark.svg, site-logo_white.png, logo2.png, the bundler's
-# logo.3f2a1b.svg): never a wall
-# (each part after the first starts with its own separator and a hash or a number is one run of hex digits, so a name
-# is read one way only: with optional separators, "logo" and 26 digits took 22 seconds to refuse)
-_OWN_FILE_RE = re.compile(r"^(?:site|main|header|brand|company|nav|footer|mobile|sticky)?[-_]?logo(?:\d+(?:x\d*)?)?"
-                          r"(?:[-_.](?:dark|light|white|black|colou?r|mono|mark|full|small|large|icon|horizontal|"
-                          r"vertical|stacked|primary|secondary|inverse|inverted|reversed|footer|header|mobile|sticky|"
-                          r"retina|[0-9a-f]+(?:x\d+)?))*\.(?:svg|png|webp|avif|gif|jpe?g)$")
+# a file name a company gives its own logo variants (logo-dark.svg, site-logo_white.png, logo2.png, logo-white-2x.png,
+# logodark.svg, the bundler's logo.3f2a1b.svg): never a wall. These are the names the pattern
+#   ^(?:site|main|header|brand|company|nav|footer|mobile|sticky)?[-_]?logo
+#   (?:[-_.]?(?:<a word below>|[0-9a-f]{6,}|\d+(?:x\d*)?))*\.(?:svg|png|webp|avif|gif|jpe?g)$
+# accepts; _own_file reads them part by part instead, since that pattern splits a run of digits in every possible way
+# ("logo" and 26 digits took 22 seconds to refuse)
+_OWN_FILE_START_RE = re.compile(r"(?:site|main|header|brand|company|nav|footer|mobile|sticky)?[-_]?logo")
+_OWN_FILE_END_RE = re.compile(r"\.(?:svg|png|webp|avif|gif|jpe?g)$")
+_OWN_FILE_WORDS = ("dark", "light", "white", "black", "colour", "color", "mono", "mark", "full", "small", "large",
+                   "icon", "horizontal", "vertical", "stacked", "primary", "secondary", "inverse", "inverted",
+                   "reversed", "footer", "header", "mobile", "sticky", "retina")
+
+
+def _own_file(name):
+    """The file name is one the company gives its own logo variants (see above): read from left to right, marking
+    each place a part can end, in steps that grow with the length of the name (at most 200 characters) only."""
+    if not name or len(name) > 200:
+        return False
+    start, end = _OWN_FILE_START_RE.match(name), _OWN_FILE_END_RE.search(name)
+    if not start or not end or end.start() < start.end():
+        return False
+    body, digits, hexes = name[start.end():end.start()], "0123456789", "0123456789abcdef"
+    reach = [True] + [False] * len(body)
+    for i in range(len(body)):
+        if not reach[i]:
+            continue
+        for j in ((i, i + 1) if body[i] in "-_." else (i,)):
+            for word in _OWN_FILE_WORDS:
+                if body.startswith(word, j):
+                    reach[j + len(word)] = True
+            run = j
+            while run < len(body) and body[run] in hexes:
+                run += 1
+            for k in range(j + 6, run + 1):  # a hash: six or more hex digits
+                reach[k] = True
+            run = j
+            while run < len(body) and body[run] in digits:
+                run += 1
+            for k in range(j + 1, run + 1):  # a number
+                reach[k] = True
+            if run > j and run < len(body) and body[run] == "x":  # a number with "x" and maybe more digits (2x, 512x512)
+                k = run + 1
+                reach[k] = True
+                while k < len(body) and body[k] in digits:
+                    k += 1
+                    reach[k] = True
+    return reach[len(body)]
 # the class a site gives its own logo in another place (footer-logo, mobile-logo, custom-logo, c-header__logo): never
 # a wall
 _OWN_CLASS_RE = re.compile(r"(?:^|[-_])(?:site|main|header|brand|company|nav|navbar|footer|mobile|sticky|desktop|"
@@ -2388,7 +2427,7 @@ def _aspect(drawn, view_box=None):
 
 def _own_variant(pic):
     """The company's own logo in another place or color (footer-logo, logo-white.svg, logo.3f2a1b.svg)."""
-    if pic.get("file") and len(pic["file"]) <= 200 and _OWN_FILE_RE.match(pic["file"]):
+    if _own_file(pic.get("file")):
         return True
     words = (pic.get("cls") or "").split() + [pic["ctx"].get("logo_word") or ""]
     return any(_OWN_CLASS_RE.search(w) for w in words if w)
