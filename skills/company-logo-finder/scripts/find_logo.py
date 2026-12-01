@@ -1159,14 +1159,15 @@ def png_light(info):
     return inside * 2 < colored
 
 
-def clean_svg(data):
-    """Clean an SVG with svg_sanitize.py. Returns (clean bytes, info) or (None, reason).
+def clean_svg(data, deadline=None):
+    """Clean an SVG with svg_sanitize.py. Returns (clean bytes, info) or (None, reason); the reason names the time
+    limit when the run's deadline (time.monotonic()) comes first.
 
     Refuses DTDs and entities and rebuilds the file from an allowlist: scripts, event handlers, outside links and
     unsafe CSS go. Text inside the file is kept as drawing data only; nothing in it is ever followed as an instruction.
     """
     try:
-        return svg_sanitize.sanitize(data)
+        return svg_sanitize.sanitize(data, deadline)
     except svg_sanitize.SvgError as e:
         return None, str(e)
 
@@ -1428,7 +1429,7 @@ def _overlap(a, b):
 def check_file(data, ext, deadline=None):
     """Return (bytes to save, checks) for a usable logo file, or (None, checks with the reason)."""
     if ext == "svg":
-        clean, info = clean_svg(data)
+        clean, info = clean_svg(data, deadline)
         if clean is None:
             return None, {"ok": False, "svg_parses": False, "reason": "the SVG %s" % info}
         if not info.get("viewBox"):
@@ -2502,8 +2503,11 @@ def _decode_page(data, charset):
         return data.decode("utf-8", errors="replace")
 
 
-_CSS_VAR_RE = re.compile(r"(--[\w-]+)\s*:\s*([^;{}]+)")
-_VAR_RE = re.compile(r"var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*(?:\([^()]*\))?))?\s*\)")
+# a custom property is read from the start of its name only, and a name or a fallback is matched one way only: a
+# pattern that could start inside a run of dashes, or split spaces between a fallback and its ")", would try every
+# way before failing (quadratic or worse in a page's own CSS)
+_CSS_VAR_RE = re.compile(r"(?<![\w-])(--[\w-]{1,200})\s*:\s*([^;{}]+)")
+_VAR_RE = re.compile(r"var\(\s*(--[\w-]{1,200})\s*(?:,([^()]*(?:\([^()]*\))?))?\)")
 _COLOR_VALUE_RE = re.compile(r"^(?:#[0-9a-f]{3,8}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%/+-]+\)|[a-z]+)$", re.I)
 _PAINT_ATTRS = ("fill", "stroke", "stop-color", "color", "flood-color", "lighting-color", "style")
 MAX_VAR_SUBSTITUTIONS = 2000   # variables resolved and fallbacks read for one SVG; past that, currentColor
@@ -2539,7 +2543,7 @@ def _fix_paint(root, css_vars):
             known = value_of(m.group(1), depth)
             if known:
                 return known
-            if m.group(2):
+            if m.group(2) and m.group(2).strip():
                 budget[0] -= 1
                 fallback = sub(m.group(2), depth + 1).strip() if budget[0] >= 0 else ""
                 if _COLOR_VALUE_RE.match(fallback):

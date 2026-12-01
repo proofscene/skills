@@ -63,7 +63,9 @@ def norm_color(value):
         if len(h) in (3, 4):
             h = "".join(c * 2 for c in h[:3])
         return "#" + h[:6]
-    m = re.fullmatch(r"rgba?\(\s*(\d+)%?\s*[, ]\s*(\d+)%?\s*[, ]\s*(\d+)%?.*\)", v)
+    # numbers apart by a comma or by spaces, each way written once, and the last number read whole (spaces on both
+    # sides of an optional separator, or digits shared with what follows, would be split every way before failing)
+    m = re.fullmatch(r"rgba?\(\s*(\d+)%?(?:\s*,\s*|\s+)(\d+)%?(?:\s*,\s*|\s+)(\d+)(?!\d)%?.*\)", v)
     if m:
         return "#%02x%02x%02x" % tuple(min(255, int(x)) for x in m.groups())
     return CSS_NAMES.get(v, v)

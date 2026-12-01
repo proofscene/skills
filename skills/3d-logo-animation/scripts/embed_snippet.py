@@ -1116,7 +1116,7 @@ def _cmd_line(argv):
     quotes), a double quote or a line break."""
     if any(ch in a for a in argv for ch in '%"\r\n'):
         return None
-    return " ".join('"%s"' % re.sub(r"(\\+)$", r"\1\1", a) for a in argv)
+    return " ".join('"%s"' % (a.rstrip("\\") + "\\" * (2 * (len(a) - len(a.rstrip("\\"))))) for a in argv)
 
 
 def _commands(argv, windows=None, msystem=None):

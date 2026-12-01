@@ -21,6 +21,7 @@ import html
 import math
 import re
 import sys
+import time
 import xml.etree.ElementTree as ET
 
 VERSION = "1.0.0"
@@ -114,13 +115,28 @@ _INVISIBLE_RE = re.compile("[\\x00-\\x20\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u2028
 _SCRIPTY_RE = re.compile(r"(?:java|vb|live)script:|data:(?!image/(?:png|jpe?g|gif|webp)[;,])|expression\(|@import|"
                          r"-moz-binding|behavior:|binding:")
 _RASTER_DATA_RE = re.compile(r"data:image/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]*", re.I)
-_NUMBER_RE = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
-_LENGTH_RE = re.compile(r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(px|pt|pc|mm|cm|in)?\s*$", re.I)
+# a number is read one way only (digits, then a dot and digits): a pattern that could split a run of digits two ways
+# would try every split before it fails, quadratic in the length
+_NUMBER_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+_LENGTH_RE = re.compile(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(px|pt|pc|mm|cm|in)?$", re.I)
+MAX_NUMBER_CHARS = 64  # a number or length longer than this is not one a drawing writes, and is not read
 _UNIT_PX = {None: 1.0, "px": 1.0, "pt": 4.0 / 3.0, "pc": 16.0, "mm": 96.0 / 25.4, "cm": 96.0 / 2.54, "in": 96.0}
 
 
 class SvgError(ValueError):
     """The input is not a usable SVG; the message says why in plain words."""
+
+
+class SvgTimeLimit(SvgError):
+    """The run's time limit came before the SVG was checked."""
+
+
+TIME_CHECK_EVERY = 256  # elements copied, selectors matched or drawing steps taken between looks at the clock
+
+
+def _in_time(deadline):
+    if deadline is not None and time.monotonic() > deadline:
+        raise SvgTimeLimit("reached the time limit (--time-limit) before it was checked")
 
 
 def _split(name):
@@ -142,8 +158,10 @@ def norm_text(value):
 def _urls_are_fragments(normalized):
     """Every url(...) in an already normalized value points at #id in this file."""
     for m in re.finditer(r"url\(", normalized):
-        arg = normalized[m.end():].lstrip("'\"")
-        if not arg.startswith("#"):
+        at = m.end()
+        while at < len(normalized) and normalized[at] in "'\"":
+            at += 1
+        if not normalized.startswith("#", at):
             return False
     return True
 
@@ -198,8 +216,9 @@ def _safe_css_value(value):
     for _ in range(2):
         spaced = html.unescape(spaced)
     spaced = re.sub("[\\x00-\\x08\\x0e-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u2060\\ufeff]+", "", spaced).lower()
-    for m in re.finditer(r"([a-z_-][a-z0-9_-]*)\(", spaced):
-        if m.group(1) not in CSS_FUNCTIONS:
+    for m in re.finditer(r"(?<![a-z0-9_-])(?=([a-z0-9_-]+))\1\(", spaced):
+        name = m.group(1).lstrip("0123456789")  # a name starts with a letter, _ or -
+        if name and name not in CSS_FUNCTIONS:
             return False
     return True
 
@@ -266,13 +285,26 @@ def _css_blocks(text):
     return items
 
 
+def _strip_comments(css):
+    """The style sheet without its /* */ comments; an unclosed /* stays (and refuses the sheet)."""
+    out, pos = [], 0
+    while True:
+        start = css.find("/*", pos)
+        end = css.find("*/", start + 2) if start >= 0 else -1
+        if end < 0:
+            out.append(css[pos:])
+            return "".join(out)
+        out.append(css[pos:start])
+        pos = end + 2
+
+
 def sanitize_stylesheet(text, _depth=0):
     """Return (clean style sheet, number removed): rules keep only safe declarations; @media and @supports keep their
     safe rules, @keyframes its safe frames; @import, @font-face, @namespace and every other at-rule go."""
     css = text or ""
     if "\\" in css or "<" in css:
         return "", 1
-    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    css = _strip_comments(css)
     if "/*" in css or _depth > 3:
         return "", 1
     out, removed = [], 0
@@ -303,7 +335,7 @@ def sanitize_stylesheet(text, _depth=0):
                 continue
             removed += 1
             continue
-        if not prelude or re.search(r"[{};]", prelude) or "url(" in low or ":" in re.sub(r"::?[a-z-]+(\([^)]*\))?", "", low):
+        if not prelude or re.search(r"[{};]", prelude) or "url(" in low or ":" in re.sub(r"::?[a-z-]+(\([^()]*\))?", "", low):
             removed += 1
             continue
         clean, gone = sanitize_declarations(body)
@@ -317,7 +349,7 @@ def sanitize_stylesheet(text, _depth=0):
 
 def parse_number(text):
     text = str(text or "").strip()
-    if not _NUMBER_RE.match(text):
+    if len(text) > MAX_NUMBER_CHARS or not _NUMBER_RE.match(text):
         return None
     value = float(text)
     return value if math.isfinite(value) else None
@@ -336,7 +368,8 @@ def parse_viewbox(text):
 
 def parse_length(text):
     """A positive finite length in px (px, pt, pc, mm, cm or in), else None; percentages and em are not sizes."""
-    m = _LENGTH_RE.match(str(text or ""))
+    text = str(text or "").strip()
+    m = _LENGTH_RE.match(text) if len(text) <= MAX_NUMBER_CHARS else None
     if not m:
         return None
     value = float(m.group(1)) * _UNIT_PX[(m.group(2) or "").lower() or None]
@@ -350,13 +383,17 @@ def _fmt(n):
 # ---------------------------------------------------------------- the sanitizer
 
 class _Counter:
-    def __init__(self):
+    def __init__(self, deadline=None):
         self.unsafe = 0
         self.other = 0
+        self.copied, self.deadline = 0, deadline
 
 
 def _copy(el, count):
     """A clean copy of one element and its children, or None when the element is not allowed."""
+    count.copied += 1
+    if count.copied % TIME_CHECK_EVERY == 0:
+        _in_time(count.deadline)
     ns, local = _split(el.tag)
     name = ELEMENT_MAP.get(local.lower()) if ns in ("", SVG_NS) else None
     if name is None:
@@ -433,7 +470,6 @@ def _copy(el, count):
 # ---------------------------------------------------------------- the cascade, for what is drawn and how it is painted
 
 _COMPOUND_RE = re.compile(r"^(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)$")
-_IMPORTANT_RE = re.compile(r"\s*!\s*important\s*$", re.I)
 MAX_STYLE_WORK = 2000000  # selector steps one file may take; a logo needs a tiny fraction of this
 ALWAYS, CONDITIONAL, NEVER = 0, 1, 2  # when a rule applies on a screen
 
@@ -472,6 +508,15 @@ def style_rules(css, _when=ALWAYS):
     return out
 
 
+def _important(value):
+    """(the value without a closing !important, whether it had one)."""
+    text = value.rstrip()
+    at = text.rfind("!")
+    if at >= 0 and text[at + 1:].strip().lower() == "important":
+        return text[:at].rstrip(), True
+    return value, False
+
+
 def declarations(text, important=None):
     """{property: value} of a style attribute or a rule's body (later wins). With important=False only the normal
     declarations, with important=True only the !important ones (marker dropped), with None all of them."""
@@ -481,9 +526,9 @@ def declarations(text, important=None):
             prop, value = decl.split(":", 1)
             prop = prop.strip().lower()
             value = value.strip()
-            flagged = bool(_IMPORTANT_RE.search(value))
+            value, flagged = _important(value)
             if prop and (important is None or important == flagged):
-                out[prop] = _IMPORTANT_RE.sub("", value)
+                out[prop] = value
     return out
 
 
@@ -515,7 +560,8 @@ class Styles:
     !important part. Selectors are matched for tag, .class, #id, * and the descendant and child combinators; a rule
     with a more complex selector is listed in `unmatched`. Rules for print only are left out."""
 
-    def __init__(self, root):
+    def __init__(self, root, deadline=None):
+        self.deadline = deadline
         self.parents = {child: parent for parent in root.iter() for child in parent}
         self.ids = {}
         for el in root.iter():
@@ -557,6 +603,8 @@ class Styles:
 
     def _matches(self, el, comps, i):
         self.work += 1
+        if self.work % (TIME_CHECK_EVERY * 16) == 0:
+            _in_time(self.deadline)
         if self.work > MAX_STYLE_WORK:
             raise SvgError("has style rules too many or too complex to check")
         if not self._compound_ok(el, comps[i][0]):
@@ -602,8 +650,8 @@ class Styles:
 
 SHAPES = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "image"}
 _HIDDEN_VISIBILITY = ("hidden", "collapse")
-_NUMBER_UNIT_RE = re.compile(r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-z%]*)\s*$", re.I)
-_NUMBERS_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_NUMBER_UNIT_RE = re.compile(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-z%]*)$", re.I)
+_NUMBERS_RE = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _RASTER_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
 
 
@@ -613,7 +661,8 @@ def _keyword(value):
 
 def _measure(value):
     """(number, unit) of a length such as 10, 2.5px, 50% or 3em, else None."""
-    m = _NUMBER_UNIT_RE.match(str(value or ""))
+    text = str(value or "").strip()
+    m = _NUMBER_UNIT_RE.match(text) if len(text) <= MAX_NUMBER_CHARS else None
     if not m:
         return None
     n = float(m.group(1))
@@ -644,7 +693,7 @@ def _paints(value):
     return True
 
 
-_PATH_NUMBER_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_PATH_NUMBER_RE = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _PATH_ARITY = {"m": 2, "l": 2, "h": 1, "v": 1, "c": 6, "s": 4, "q": 4, "t": 2, "a": 7}
 
 
@@ -841,7 +890,8 @@ _ABS_UNITS = {"": 1.0, "px": 1.0, "pt": 4.0 / 3.0, "pc": 16.0, "mm": 96.0 / 25.4
 _ANGLE_UNITS = {"": 1.0, "deg": 1.0, "rad": 180.0 / math.pi, "grad": 0.9, "turn": 360.0}
 _IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 _ORIGIN_ZERO = ("", "0 0", "0px 0px", "0 0 0", "0px 0px 0px", "0% 0%", "left top", "top left")
-_TRANSFORM_FN_RE = re.compile(r"[\s,]*([A-Za-z][A-Za-z0-9]*)\s*\(([^()]*)\)[\s,]*")
+# one function of a transform list, from the first letter of its name (the separators between are skipped first)
+_TRANSFORM_FN_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*)\s*\(([^()]*)\)")
 _HEX_RE = re.compile(r"#([0-9a-f]+)")
 _EMPTY = "empty"  # a clip that lets nothing through
 # properties a style rule with a selector too complex to match here could set to move, flatten, fade or cut shapes:
@@ -915,7 +965,11 @@ def _transform(text):
     if _keyword(text) in ("", "none"):
         return _IDENTITY
     out, pos = _IDENTITY, 0
-    while pos < len(text):
+    while True:
+        while pos < len(text) and (text[pos].isspace() or text[pos] == ","):
+            pos += 1
+        if pos >= len(text):
+            break
         fn = _TRANSFORM_FN_RE.match(text, pos)
         if not fn:
             return None
@@ -1164,6 +1218,8 @@ class _Drawing:
 
     def _step(self):
         self.budget[0] += 1
+        if self.budget[0] % TIME_CHECK_EVERY == 0:
+            _in_time(self.styles.deadline)
         if self.budget[0] > self.limit:
             raise SvgError("is too complex to check")
 
@@ -1394,7 +1450,7 @@ def _shape_extent(name, decl):
     return ok, ok
 
 
-def _draws(root):
+def _draws(root, deadline=None):
     """True when the SVG paints something: a visible shape with real geometry (a path with segments after its moveto,
     a rectangle, circle or ellipse of positive size, a line of some length, a polyline or polygon of two points or
     more, text with characters, an embedded picture), not hidden by display, visibility or zero opacity on itself or
@@ -1407,9 +1463,11 @@ def _draws(root):
 
     All the walks share one budget of DRAW_STEPS plus DRAW_STEPS_PER_ELEMENT for each element: placing may use half
     of it, and a drawing too intricate to place shape by shape within that is judged by its paint alone, with the
-    rest. Past the whole budget, the SVG is too complex to check and counts as drawing nothing."""
+    rest. Past the whole budget, the SVG is too complex to check and counts as drawing nothing. Past the run's
+    deadline, SvgTimeLimit."""
+    _in_time(deadline)
     try:
-        styles = Styles(root)
+        styles = Styles(root, deadline)
     except (SvgError, RecursionError):
         return False
 
@@ -1422,15 +1480,20 @@ def _draws(root):
     if _Drawing.can_place(styles):
         try:
             return check(True, total // 2)
+        except SvgTimeLimit:
+            raise
         except (SvgError, RecursionError):
             pass
     try:
         return check(False, total)
+    except SvgTimeLimit:
+        raise
     except (SvgError, RecursionError):
         return False
 
 
-_PLAIN_DOCTYPE_RE = re.compile(r"<!DOCTYPE\s+[^\[\]<>]*>", re.I)
+# the space after DOCTYPE is one character, then the class (which holds spaces too) reads the rest once
+_PLAIN_DOCTYPE_RE = re.compile(r"<!DOCTYPE\s[^\[\]<>]*>", re.I)
 
 
 def drop_plain_doctype(text):
@@ -1477,9 +1540,9 @@ def serialize(root):
     return ET.tostring(root, encoding="unicode")
 
 
-def sanitize_tree(root):
-    """Return (clean root, info) for a parsed SVG root."""
-    count = _Counter()
+def sanitize_tree(root, deadline=None):
+    """Return (clean root, info) for a parsed SVG root; SvgTimeLimit past the deadline (time.monotonic())."""
+    count = _Counter(deadline)
     clean = _copy(root, count)
     box = parse_viewbox(clean.attrib.get("viewBox"))
     if box is None:
@@ -1489,20 +1552,22 @@ def sanitize_tree(root):
         if w and h:
             box = (0.0, 0.0, w, h)
             clean.set("viewBox", "0 0 %s %s" % (_fmt(w), _fmt(h)))
-    info = {"removed_unsafe": count.unsafe, "removed_other": count.other, "draws": _draws(clean),
+    info = {"removed_unsafe": count.unsafe, "removed_other": count.other, "draws": _draws(clean, deadline),
             "viewBox": clean.attrib.get("viewBox") if box else None,
             "width": box[2] if box else None, "height": box[3] if box else None}
     return clean, info
 
 
-def sanitize(data):
+def sanitize(data, deadline=None):
     """Clean SVG bytes or text. Returns (clean UTF-8 bytes, info); raises SvgError when the input is not usable.
 
     info: removed_unsafe (scripts, handlers, outside links, unsafe CSS and animation removed), removed_other (editor
     data and unknown attributes dropped), draws (a visible shape with real geometry is painted, see _draws), viewBox,
-    width and height (None when the file has no usable viewBox or size).
+    width and height (None when the file has no usable viewBox or size). With a deadline (time.monotonic()), the
+    check stops there with SvgTimeLimit.
     """
-    clean, info = sanitize_tree(parse_svg(data))
+    _in_time(deadline)
+    clean, info = sanitize_tree(parse_svg(data), deadline)
     return serialize(clean).encode("utf-8"), info
 
 
