@@ -13,7 +13,7 @@ import zlib
 
 import pytest
 
-from conftest import load
+from conftest import ROOT, load
 from mock_api import HOSTILE_REMOVED, png_bytes
 
 fl = load("find_logo")
@@ -276,6 +276,24 @@ def test_errors_have_plain_messages(run, api, tmp_path, key, code, error, words)
     assert key not in r.out
 
 
+def test_only_a_search_that_finds_nothing_is_said_to_be_given_back(run, api, tmp_path):
+    # the API gives a lookup back only when it finds nothing (https://proofscene.com/developers/: "Each found result
+    # draws on the workspace's daily logo allowance; a search that finds nothing is given back"); a lookup that found
+    # logos is counted, even when none of its files passes the checks here
+    empty = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "a", key="k_empty", base=api.url)
+    assert empty.code == 8 and empty.json["error"] == "not_found" and "not counted" in empty.json["message"]
+    found = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "b", key="k_allbad", base=api.url)
+    assert found.code == 8 and found.json["error"] == "no_usable_file", found.out
+    assert "not counted" not in found.out and "link" in found.json["message"]
+    exit8 = run("find_logo", "--help").out.split("\n  8  ", 1)[1].split("\n  9  ", 1)[0]
+    assert "finds nothing is given back" in exit8 and "a counted lookup" in exit8, exit8
+    rows = [line for line in open(os.path.join(ROOT, "skills", "company-logo-finder", "SKILL.md"), encoding="utf-8")
+            if line.startswith("|") and line.rstrip().endswith("| 8 |")]
+    assert len(rows) == 2, rows
+    nothing, unusable = (next(r for r in rows if code in r) for code in ("`not_found`", "`no_usable_file`"))
+    assert "Not counted" in nothing and "not counted" not in unusable.lower() and "counted" in unusable, rows
+
+
 def test_quota_answer_carries_the_counts(run, api, tmp_path):
     r = run("find_logo", "--site", "stripe.com", "--out", tmp_path / "l", key="k_quota", base=api.url)
     assert r.json["quota"] == {"limit": 10, "used": 10, "left": 0}
@@ -376,6 +394,52 @@ def test_a_name_that_resolves_to_a_private_address_is_never_contacted(monkeypatc
         fl.download("https://rebind-attacker.com/logo.svg", 2)
     assert "private" in str(e.value)
     assert connects == []
+
+
+# a network whose resolver does DNS64 (IPv6-only mobile and office networks) adds a NAT64 address for every IPv4-only
+# site: 64:ff9b::/96 (RFC 6052) or the local-use 64:ff9b:1::/48 (RFC 8215) with the IPv4 address in the last 32 bits
+NAT64_PUBLIC = [
+    ["34.252.74.21", "52.215.231.162", "64:ff9b::22fc:4a15", "64:ff9b::34d7:e7a2"],  # stripe.com on such a network
+    ["64:ff9b::22fc:4a15"],                                                          # an IPv6-only network
+    ["64:ff9b:1::22fc:4a15"],                                                        # a local-use NAT64 prefix
+]
+NAT64_PRIVATE = [
+    ["64:ff9b::7f00:1"],                        # 127.0.0.1
+    ["64:ff9b::a9fe:a9fe"],                     # 169.254.169.254, the cloud metadata address
+    ["64:ff9b::c0a8:101"],                      # 192.168.1.1
+    ["64:ff9b:1::a00:1"],                       # 10.0.0.1 behind a local-use prefix
+    ["34.252.74.21", "64:ff9b::a00:5"],         # one public answer, one wrapping 10.0.0.5
+    ["64:ff9b::22fc:4a15", "64:ff9b::a9fe:a9fe"],
+    ["64:ff9b:1:abcd::22fc:4a15"],              # local-use with a longer prefix: what it wraps cannot be told
+]
+
+
+@pytest.mark.parametrize("answer", NAT64_PUBLIC)
+def test_a_nat64_address_wrapping_a_public_address_is_fetched(monkeypatch, no_test_mode, answer):
+    connects = fake_dns(monkeypatch, {"logo-host.com": answer})
+    with pytest.raises(fl.FetchError) as e:
+        fl.download("https://logo-host.com/logo.svg", 2)
+    assert "could not connect" in str(e.value), str(e.value)  # every address passed; the test refuses connecting
+    assert connects == [(a, 443) for a in answer[:3]]          # and only the checked addresses were tried
+
+
+@pytest.mark.parametrize("answer", NAT64_PRIVATE)
+def test_a_nat64_address_wrapping_a_private_address_is_never_contacted(monkeypatch, no_test_mode, answer):
+    connects = fake_dns(monkeypatch, {"rebind-attacker.com": answer})
+    with pytest.raises(fl.FetchError) as e:
+        fl.download("https://rebind-attacker.com/logo.svg", 2)
+    assert "private" in str(e.value)
+    assert connects == []
+
+
+def test_nat64_addresses_are_judged_by_the_ipv4_address_they_wrap():
+    import ipaddress
+
+    for text, public in (("64:ff9b::22fc:4a15", True), ("64:ff9b::808:808", True), ("64:ff9b:1::808:808", True),
+                         ("64:ff9b::a00:1", False), ("64:ff9b::7f00:1", False), ("64:ff9b::a9fe:a9fe", False),
+                         ("64:ff9b::6440:1", False), ("64:ff9b::e000:1", False), ("64:ff9b::", False),
+                         ("64:ff9b:1:1::808:808", False), ("::ffff:8.8.8.8", True), ("::ffff:10.0.0.1", False)):
+        assert fl._is_public_ip(ipaddress.ip_address(text)) is public, text
 
 
 def test_a_public_name_is_contacted_only_at_its_checked_address(monkeypatch, no_test_mode):
