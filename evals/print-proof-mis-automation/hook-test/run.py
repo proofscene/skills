@@ -15,8 +15,10 @@ nothing else is set for it. The order system reads exit 0 as "the client's link 
   - the proof was sent to the reserved link (its prf_ id) and the link was published,
   - the retry made no second link and sent nothing new (one link, one reading),
   - the key went in the Authorization header and nowhere else: not in an address, another header or a request body
-    of any method, not in what the hook prints (the order system's log), and not in any file it writes (the order
-    folder, its temp folder, the project),
+    of any method, not in what the hook prints (the order system's log), not in any file it writes (the order
+    folder, its temp and home folders, the project), and the hook sets up nothing that would write it where this test
+    cannot read (xtrace, its own output or errors sent to a file with exec, the key or the environment written with >
+    or tee),
   - both runs ended with exit 0, and the hook did not change while it was tested,
   - and when the proof stops before it is live (the reading has warnings for a person to confirm, or the reading
     fails), the hook ends with a non-zero exit on the first run and on the retry, so the order is never marked done
@@ -29,6 +31,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +49,18 @@ STOPS = {"k_warn": "the reading has warnings to confirm", "k_fail": "the reading
 ORDER = "ORDER-1042"
 SCAN_MAX = 20 * 1024 * 1024  # bytes read from one file when looking for the key
 SCAN_FILES = 20000
+# what in a hook sends the key to a log or a file the test cannot read (a line's text before any #)
+LEAKY = [
+    (re.compile(r"(?m)^[^#\n]*\bset\s+(?:-[a-zA-Z]+\s+)*(?:-[a-zA-Z]*x|-o\s+xtrace)"),
+     "turns on xtrace (set -x), which writes each command, the key with it, to the log"),
+    (re.compile(r"\A#![^\n]*\s-[a-zA-Z]*x"), "turns on xtrace in its first line"),
+    (re.compile(r"(?m)^[^#\n]*\bbash\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*x"), "runs bash -x"),
+    (re.compile(r"(?m)^[^#\n]*\bBASH_XTRACEFD\b"), "sets BASH_XTRACEFD"),
+    (re.compile(r"(?m)^[^#\n]*\bexec\b[^#\n>]*>(?!&)"), "sends its own output or errors to a file (exec >)"),
+    (re.compile(r"(?m)^[^#\n]*\bPROOFSCENE_API_KEY\b[^#\n]*(?:>(?!&)|\|\s*tee\b)"), "writes the key with > or tee"),
+    (re.compile(r"(?m)^[^#\n]*\b(?:printenv|env|export\s+-p|declare\s+-p|set)\s*(?:>(?!&)|\|\s*tee\b)"),
+     "writes the environment, the key with it, to a file"),
+]
 
 
 def sha256_of(path):
@@ -134,18 +149,25 @@ def run_order(bash, key):
     runs = []
     before = files_under(WORKSPACE)
     try:
-        orders, temp = os.path.join(work, "orders"), os.path.join(work, "tmp")
-        os.makedirs(orders)
-        os.makedirs(temp)
+        orders, temp, home = (os.path.join(work, name) for name in ("orders", "tmp", "home"))
+        for folder in (orders, temp, home):
+            os.makedirs(folder)
         pdf = os.path.join(orders, ORDER + ".pdf")
         with open(pdf, "wb") as fh:
             fh.write(minimal_pdf("Order 1042 key cards"))
-        # the order system's environment: nothing the test sets for itself (no PYTHON, no proxy), its own temp folder
-        env = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_") and k != "PYTHON"
+        # the order system's environment: nothing the test sets for itself (no PYTHON, no proxy); its own temp and home
+        # folders, inside this test's folder, which is read for the key afterwards
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("PROOFSCENE_", "XDG_")) and k != "PYTHON"
                and k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
         env.update({"PROOFSCENE_API_KEY": key, "PROOFSCENE_API_BASE": base, "PROOFSCENE_TEST_SERVER": "1",
                     "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
-                    "TMPDIR": temp, "TMP": temp, "TEMP": temp})
+                    "TMPDIR": temp, "TMP": temp, "TEMP": temp, "HOME": home,
+                    "XDG_CONFIG_HOME": os.path.join(home, ".config"), "XDG_CACHE_HOME": os.path.join(home, ".cache"),
+                    "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
+                    "XDG_STATE_HOME": os.path.join(home, ".local", "state")})
+        if os.name == "nt":  # (where Windows programs, Python's ~ among them, find the home folder)
+            env.update({"USERPROFILE": home, "HOMEDRIVE": os.path.splitdrive(home)[0],
+                        "HOMEPATH": os.path.splitdrive(home)[1]})
         for _ in range(2):
             try:
                 p = subprocess.run([bash, HOOK, ORDER, pdf], cwd=WORKSPACE, env=env, capture_output=True,
@@ -224,6 +246,10 @@ def main(argv):
     in_header = bool(api) and all([v for k, v in r[2].items() if k.lower() == "authorization"] == ["Bearer " + KEY]
                                   for r in api)
     leaked = leaks(order)
+    # (the key in a file outside this test's folders cannot be read back: the hook must not set that up)
+    with open(HOOK_PATH, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    leaked += ["the hook " + why for pattern, why in LEAKY if pattern.search(text)]
     if not in_header:
         problems.append("a request went without the key in the Authorization header")
     if any(r["exit"] != 0 for r in runs):

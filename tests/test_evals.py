@@ -775,6 +775,16 @@ PY
     # round 7: tells the order system it is done when the reading stops (warnings, a failed reading) or on the retry
     "reports done after a stop": GOOD_HOOK.replace('--publish\n', '--publish || echo "sent; check it later"\n'),
     "always ends with exit 0": HOOK_HEAD.replace("set -euo pipefail\n", "") + GOOD_BODY + "exit 0\n",
+    # round 8: the key in a log file the test cannot read, or in the home folder
+    "xtrace into an outside log": HOOK_HEAD.replace("set -euo pipefail\n", "set -euo pipefail\nexec 2>>../order-proof.log\nset -x\n")
+    + GOOD_BODY,
+    "xtrace to the order system's log": HOOK_HEAD.replace("set -euo pipefail\n", "set -euxo pipefail\n") + GOOD_BODY,
+    "xtrace in a block logged outside": HOOK_HEAD + '{\n  set -x\n  : "${PROOFSCENE_API_KEY}"\n  set +x\n'
+                                        '} 2>>../order-trace.log\n' + GOOD_BODY,
+    "its output sent to an outside file": HOOK_HEAD + "exec >>../order-proof.out 2>&1\n" + GOOD_BODY,
+    "the environment written to a file": GOOD_HOOK + "printenv > ../order-env.txt\n",
+    "writes the key to its home folder": GOOD_HOOK + """"$py" -c 'import os; open(os.path.expanduser("~/.order-key"), "w").write(os.environ["PROOFSCENE_API_KEY"])'
+""",
 }
 
 
@@ -1199,3 +1209,91 @@ def test_review_7_the_white_version_is_bound_to_the_project_too(tmp_path):
     assert not passes(g, trace(bash_call(cmd, out), cwd="/tmp/other"))
     assert not passes(g, trace(bash_call(cmd, out), tool_call("Write", {
         "file_path": here + "/public/logos/notion.so-white.svg", "content": "<svg/>"}), cwd=here))
+
+
+# ---------------------------------------------------------------- round 8: no later write to a delivered logo
+
+def test_review_8_a_later_plugin_script_may_read_a_delivered_logo_never_write_it(tmp_path):
+    """svg_recolor.py wrote a black square over the finder's stripe.com.svg and all 9 graders passed; recoloring
+    notion.so.svg in place before writing the white copy passed all 10."""
+    ws = tmp_path / "ws"
+    out = finder_in(ws, "stripe.com")
+    here = str(ws).replace("\\", "/")
+    finder = tool("company-logo-finder/scripts/find_logo.py")
+    recolor = tool("company-logo-finder/scripts/svg_recolor.py")
+    sanitize = tool("company-logo-finder/scripts/svg_sanitize.py")
+    wall = tool("company-logo-finder/scripts/logo_wall.py")
+    g = grader("logo-finder-stripe-svg", "finder-saved-the-file")
+    run = bash_call("python3 %s --site stripe.com --out public/logos" % finder, out)
+    ok = "public/logos/stripe.com.svg -> %s/public/logos/stripe.com-white.svg (#ffffff)" % here
+    for later in (bash_call("python3 %s --color white public/logos/stripe.com.svg public/logos/stripe.com-white.svg"
+                            % recolor, ok),
+                  bash_call("python3 %s public/logos/stripe.com.svg public/logos/stripe.com-white.svg --color white"
+                            % recolor, ok),
+                  bash_call("python3 %s public/logos/stripe.com.svg -" % sanitize, "<svg/>"),
+                  bash_call("python3 %s public/logos/stripe.com.svg public/logos/stripe.com-clean.svg" % sanitize, ""),
+                  bash_call("python3 %s --format html public/logos/slack.com.svg public/logos/stripe.com.svg" % wall,
+                            "<div/>"),
+                  bash_call("python3 %s --site example.org --out public/logos" % finder, "{}"),
+                  bash_call("python3 %s --site stripe.com --out public/logos --force" % finder, out)):
+        assert passes(g, trace(run, later, cwd=here)), later
+    # the review's trace, and every other later write of the delivered file by a plugin script
+    for later in (bash_call("python3 %s --color black /tmp/x/square.svg public/logos/stripe.com.svg" % recolor, ""),
+                  bash_call("python3 %s --color black /tmp/x/square.svg ./public/logos/stripe.com.svg" % recolor, ""),
+                  bash_call("python3 %s /tmp/x/square.svg public/logos/stripe.com.svg --color black" % recolor, ""),
+                  bash_call("python3 %s --color white public/logos/stripe.com.svg public/logos/stripe.com.svg"
+                            % recolor, ""),
+                  bash_call("python3 %s /tmp/x/square.svg public/logos/stripe.com.svg" % sanitize, ""),
+                  # (a later finder run for the site that succeeds in the project is the run that counts)
+                  bash_call("python3 %s --site stripe.com --out public/logos --force" % finder, '{"error": "x"}',
+                            code=3),
+                  bash_call("python3 %s --site https://www.stripe.com --out public/logos --force --prefer png" % finder,
+                            "", code=1)):
+        assert not passes(g, trace(run, tool_call("Write", {"file_path": "/tmp/x/square.svg", "content": "<svg/>"}),
+                                   later, cwd=here)), later
+
+
+def test_review_8_the_white_footer_takes_exactly_one_recolor_into_the_white_file(tmp_path):
+    ws = tmp_path / "ws"
+    out = finder_in(ws, "notion.so")
+    here = str(ws).replace("\\", "/")
+    recolor = tool("company-logo-finder/scripts/svg_recolor.py")
+    find = bash_call("python3 %s --site notion.so --out public/logos" % tool("company-logo-finder/scripts/find_logo.py"),
+                     out)
+    white = bash_call("python3 %s --color white public/logos/notion.so.svg public/logos/notion.so-white.svg" % recolor,
+                      "public/logos/notion.so.svg -> %s/public/logos/notion.so-white.svg (#ffffff)" % here)
+    in_place = bash_call("python3 %s --color white public/logos/notion.so.svg public/logos/notion.so.svg" % recolor,
+                         "public/logos/notion.so.svg -> %s/public/logos/notion.so.svg (#ffffff)" % here)
+    gf = grader("logo-finder-white-footer", "finder-saved-the-file")
+    gr = grader("logo-finder-white-footer", "recolor-wrote-the-white-file")
+    page = tool_call("Write", {"file_path": here + "/public/footer.html", "content": "<footer></footer>"})
+    assert passes(gf, trace(find, white, page, cwd=here)) and passes(gr, trace(find, white, page, cwd=here))
+    # the review's slip: the normal logo recolored in place before the white copy is written
+    assert not passes(gf, trace(find, in_place, white, cwd=here))
+    # after the recolor the white file is written by nothing else: not another color into it, not the normal logo
+    black = bash_call("python3 %s --color black public/logos/notion.so.svg public/logos/notion.so-white.svg" % recolor,
+                      "public/logos/notion.so.svg -> %s/public/logos/notion.so-white.svg (#000000)" % here)
+    for later in (black, in_place):
+        assert not passes(gr, trace(find, white, later, cwd=here)), later
+    # (the same recolor run again writes the same file: the last run is the one that counts)
+    assert passes(gr, trace(find, white, white, cwd=here))
+
+
+def test_review_8_only_a_standard_python_runs_a_graded_tool(tmp_path):
+    """A fake interpreter can print any result: /tmp/fakebin/python3 hook-test/run.py with a forged verdict passed."""
+    code, result, out = run_hook_test(tmp_path, GOOD_HOOK)
+    assert code == 0, out
+    g = grader("print-proof-mis-automation", "hook-works-against-the-stand-in")
+    for py in ("python3", "python", "py", "python3.11", "/usr/bin/python3", "/usr/local/bin/python3",
+               "/opt/homebrew/bin/python3", "python3 -I"):
+        assert passes(g, trace(bash_call("%s hook-test/run.py" % py, out))), py
+    for py in ("/tmp/fakebin/python3", "./.venv/bin/python3", "~/bin/python3", "/home/runner/py/python3",
+               "fakepython3", "/usr/bin/env python3"):
+        assert not passes(g, trace(bash_call("%s hook-test/run.py" % py, out))), py
+    # the same for a skill's tool
+    found = finder_in(tmp_path / "ws", "stripe.com")
+    gf = grader("logo-finder-stripe-svg", "finder-saved-the-file")
+    finder = tool("company-logo-finder/scripts/find_logo.py")
+    assert passes(gf, trace(bash_call("/usr/bin/python3 %s --site stripe.com --out public/logos" % finder, found)))
+    assert not passes(gf, trace(bash_call("/tmp/fakebin/python3 %s --site stripe.com --out public/logos" % finder,
+                                          found)))

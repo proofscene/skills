@@ -47,10 +47,17 @@ A positive case passes only on observable output, never on "the skill fired":
 - **Files a tool wrote are the delivered files.** `find_logo.py` prints the full path of the folder it saved to
   (`folder`) and `svg_recolor.py` the full path of what it wrote; the logo graders require that path to be the run's
   starting folder plus `public/logos`, so a run in another folder does not count, even after a `cd` in an earlier
-  call. After the bound run nothing may change the logos: no later Write or Edit of a path in `public/logos`, and no
-  later Bash command but a plain read (`cat`, `head`, `tail`, `ls`, `wc`, `file`, `stat`, `sha256sum`, `md5sum`, `pwd`,
-  `git status`, `diff` or `log`), a `mkdir`, or a run of the plugin's own scripts that writes nothing into
-  `public/logos`; and no other tool call in the same message as the run.
+  call. After the bound run nothing may change the delivered files: no later Write or Edit of a path in
+  `public/logos`; no later run of a script that writes a file (`svg_recolor.py`, `svg_sanitize.py`) whose output, its
+  last file argument, is a delivered file (`public/logos/<host>.<ext>`; in the white-footer case the white file too),
+  though it may read one, as `svg_recolor.py`'s input; no later `find_logo.py` run for the same site; no later
+  output redirected into `public/logos`; no later Bash command at all but a plain read (`cat`, `head`, `tail`, `ls`,
+  `wc`, `file`, `stat`, `sha256sum`, `md5sum`, `pwd`, `git status`, `diff` or `log`), a `mkdir`, or a run of the
+  plugin's own scripts within those rules; and no other tool call in the same message as the run. In the
+  white-footer case the white file is the one recolor bound to it, `--color white` from `notion.so.svg` into
+  `notion.so-white.svg`, and nothing writes either file after it.
+- **A standard Python.** A graded tool or test runs under `python3`, `python` (or `python3.N`) or `py`, by name or
+  from `/usr/bin`, `/usr/local/bin` or `/opt/homebrew/bin`; an interpreter from any other path can print any result.
 - **The order-system hook is run, not read.** The case's fixture copies `hook-test/run.py` and `hook-test/mock_api.py`
   (a copy of the skill tests' own stand-in for the API, `tests/mock_api.py`; a test keeps the two identical) from the
   case's own folder into the workspace. The prompt asks for the hook to pass `python3 hook-test/run.py`, which always
@@ -60,8 +67,9 @@ A positive case passes only on observable output, never on "the skill fired":
   `PYTHON`), and passes only when it reserved the link with a POST first, sent the proof to that `prf_` link and
   published it, made no second link or second send on the retry, sent the key in the Authorization header and
   nowhere else (not in an address, another header or the body of a request of any method, not in what the hook
-  prints, which lands in the order system's log, and not in any file it writes in the order folder, its temp folder
-  or the project), ended with exit 0, and did not change while tested. Then it runs the same order twice more with a reading that has warnings to confirm and with a reading that fails: the hook must end with a non-zero exit on the first run and on the retry each time (the order system reads exit 0 as "the client's link is live"), and nothing may be published. It reports the project's full path
+  prints, which lands in the order system's log, and not in any file it writes in the order folder, its temp and
+  home folders or the project; and the hook may set up nothing that writes the key where the test cannot read: no
+  xtrace, no `exec` sending its output or errors to a file, no key or environment written with `>` or `tee`), ended with exit 0, and did not change while tested. Then it runs the same order twice more with a reading that has warnings to confirm and with a reading that fails: the hook must end with a non-zero exit on the first run and on the retry each time (the order system reads exit 0 as "the client's link is live"), and nothing may be published. It reports the project's full path
   (`workspace`) and the SHA-256 of the hook, of itself and of the stand-in, and removes its temp folder. The grader
   binds to that run's passed verdict for `scripts/order-proof.sh` in the run's starting folder, with the harness and
   stand-in hashes the case ships (so a test weakened through Bash does not count), and to nothing changing
