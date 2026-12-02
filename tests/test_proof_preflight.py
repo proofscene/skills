@@ -136,7 +136,17 @@ def test_a_proof_sheet_names_its_job_size_faces_and_fonts(tmp_path):
     assert r["fonts_embedded"] is False and r["fonts_not_embedded"] == ["Helvetica"]
     assert r["to_add"] == ["Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the "
                            "print: Helvetica."]
-    assert r["ready"] is False
+    assert "ready" not in r  # the check reports facts; a person or the agent decides
+    # each fact with the line it was read from and its page
+    f = s["found"]
+    assert f["job_number"] == {"line": "Job ID: BRM-2611", "page": 1}
+    assert f["size"] == {"line": "Hotel key card 85.6 x 54 mm", "page": 1}
+    assert f["material"] == {"line": "Material: PVC 0.76 mm thick", "page": 1}
+    assert f["colour"] == {"line": "Colours: CMYK + Pantone 871 C", "page": 1}
+    assert f["finishes"]["foil"] == {"line": "Gold foil, magnetic stripe", "page": 1}
+    assert f["sign_off"] == {"line": "Approved by:", "page": 1}
+    assert s["sizes_named"][0] == {"text": "85.6 x 54 mm", "w_mm": 85.6, "h_mm": 54.0, "format": "CR80 card (ISO ID-1)",
+                                   "line": "Hotel key card 85.6 x 54 mm", "page": 1}
     client = os.path.join(SKILLS, "print-proof-to-3d", "scripts", "proofscene_proof.py")
     assert r["next"]["with_key"] == [sys.executable, client, "send", "--file", str(tmp_path / "BRM-2611.pdf"),
                                      "--publish", "--slug", "BRM-2611"]
@@ -164,11 +174,12 @@ def test_missing_blocks_are_named_in_to_add(tmp_path):
     assert r["to_add"] == ["Add a header with the job number, the customer and the date.",
                            "Add every printed side labelled (front and back).",
                            "Add the die line or cut line, labelled.",
-                           "Add the finished size and the material or stock.",
+                           "Add the finished size.",
+                           "Add the material or stock.",
                            "Add the colours: CMYK or the Pantone references.",
                            "Add the finishes and where they go (foil, UV, lamination, chip, stripe).",
                            "Add a sign-off block for the client's approval."]
-    assert r["ready"] is False and "link_code" not in r["sheet"]
+    assert "ready" not in r and "link_code" not in r["sheet"]
     assert r["next"]["with_key"][-1] == "--publish"
 
 
@@ -248,8 +259,8 @@ def test_two_page_cr80_artwork_with_trim_and_bleed_boxes_pairs_front_and_back(tm
     assert r["faces"]["pairs"] == [[1, 2]] and r["faces"]["layout"] == "one page per side"
     assert r["sheet"]["formats_named"] == ["CR80 card (ISO ID-1)"]
     assert r["text_found"] is False
-    # no readable text: the job number and the specification could not be checked, so it is not ready
-    assert r["uploadable"] is True and r["ready"] is False
+    # no readable text: the job number and the specification could not be checked, and the check says so
+    assert r["uploadable"] is True and "ready" not in r
     assert any("no readable text" in t for t in r["to_add"])
 
 
@@ -264,10 +275,13 @@ COMPLETE_SHEET = [b"Job ID: BRM-2611", b"Customer: Harbor Hotel", b"Date: 12 Nov
                   b"Gold foil, magnetic stripe", b"Cut line shown in magenta", b"Approved by:"]
 
 
-def test_ready_means_nothing_left_to_add(tmp_path):
+def test_a_complete_sheet_has_nothing_to_add_and_each_block_its_evidence(tmp_path):
     objs = text_page(dict(EMBEDDED_ARIAL), COMPLETE_SHEET)
     code, r, _ = run(write(tmp_path, "full.pdf", build(objs)))
-    assert code == 0 and r["to_add"] == [] and r["uploadable"] is True and r["ready"] is True
+    assert code == 0 and r["to_add"] == [] and r["uploadable"] is True and "ready" not in r
+    found = r["sheet"]["found"]
+    for key in ("job_number", "date", "front", "back", "die_line", "size", "material", "colour", "sign_off"):
+        assert found[key]["page"] == 1 and found[key]["line"].encode() in COMPLETE_SHEET, (key, found[key])
 
 
 @pytest.mark.parametrize("drop,expect", [
@@ -275,11 +289,11 @@ def test_ready_means_nothing_left_to_add(tmp_path):
     (b"Approved by:", "Add a sign-off block for the client's approval."),
     (b"Cut line shown in magenta", "Add the die line or cut line, labelled."),
 ])
-def test_any_block_left_to_add_means_not_ready_but_still_uploadable(tmp_path, drop, expect):
+def test_a_block_left_off_is_named_in_to_add_and_the_file_stays_uploadable(tmp_path, drop, expect):
     objs = text_page(dict(EMBEDDED_ARIAL), [l for l in COMPLETE_SHEET if l != drop])
     code, r, _ = run(write(tmp_path, "part.pdf", build(objs)))
     assert code == 0 and r["to_add"] == [expect]
-    assert r["uploadable"] is True and r["ready"] is False
+    assert r["uploadable"] is True and "ready" not in r
 
 
 def test_a_page_made_as_trim_plus_bleed_without_a_trimbox(tmp_path):
@@ -522,7 +536,7 @@ def test_over_32_mb_is_reported_with_exit_8(tmp_path):
             fh.write(pad)
         fh.write(data[data.rfind(b"xref"):].replace(b"startxref", b"startxref"))
     code, r, _ = run(path)
-    assert code == 8 and r["fits_upload"] is False and r["uploadable"] is False and r["ready"] is False
+    assert code == 8 and r["fits_upload"] is False and r["uploadable"] is False and "ready" not in r
     assert r["to_add"][0].startswith("Bring the file under 32 MB")
 
 
@@ -531,7 +545,7 @@ def test_an_encrypted_pdf_is_named_and_its_text_left_alone(tmp_path):
     objs[9] = b"<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <00> /U <00> >>"
     code, r, _ = run(write(tmp_path, "enc.pdf", build(objs, trailer_extra=b"/Encrypt 9 0 R /ID [<01> <01>]")))
     assert code == 0 and r["encrypted"] is True and r["text_found"] is False
-    assert r["uploadable"] is False and r["ready"] is False
+    assert r["uploadable"] is False and "ready" not in r
     assert "The PDF is encrypted, so its text was not read here. Save it without a password." in r["to_add"]
 
 
@@ -570,15 +584,21 @@ def test_hosted_sample_proof_sheet(tmp_path):
     # engraved cherry wood with an NFC chip (round 10: the kit's legend is not its finishes, and no colour build is
     # asked of an engraved card with no printing)
     assert s["finishes_named"] == ["chip", "engraving"] and s["unprinted"] is True and s["proof_kit"] is True
-    assert r["uploadable"] is True and r["ready"] is False
+    assert r["uploadable"] is True and "ready" not in r
     assert r["to_add"] == ["Add a sign-off block for the client's approval."]
+    assert s["found"]["finishes"] == {"chip": {"line": "Contactless chip (NFC)", "page": 1},
+                                      "engraving": {"line": "Laser engraving", "page": 1}}
 
 
-def test_the_skill_says_what_uploadable_and_ready_mean():
+def test_the_skill_says_what_uploadable_means_and_to_read_the_evidence():
+    """Round 12: the check reports facts with the line each came from; it never says a sheet is ready."""
     body = open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read()
     flat = " ".join(body.split())
-    assert "`uploadable: true` means Proofscene takes the file as it is (32 MB or less, no password);" in flat
-    assert "`ready: true` means that and an empty `to_add`." in flat
+    assert "`uploadable: true` means Proofscene takes the file as it is (32 MB or less, no password)." in flat
+    assert "`sheet.found` gives the line each fact was read from and its page" in flat
+    import re
+    # the only ready left is a job's status in the API (queued, running, syncing, then ready or error)
+    assert not re.search(r"\bready\b", flat.replace("`ready` or `error`", "").replace("job_not_ready", ""))
 
 
 def test_words_and_lines_come_from_where_the_glyphs_land(tmp_path):
@@ -686,7 +706,7 @@ def test_showing_one_string_stops_when_the_page_text_is_full():
           "tm": mod.IDENTITY, "tlm": mod.IDENTITY}
     out = []
     reader.show(gs, b"A" * (mod.TEXT_MAX * 3), out)
-    assert len(out) <= mod.TEXT_MAX + 2
+    assert len("".join(out)) <= mod.TEXT_MAX and reader.chars <= mod.TEXT_MAX
 
 
 # ---------------------------------------------------------------- round 10: a Proof Kit sheet's own effects
@@ -778,7 +798,8 @@ def test_a_round_product_names_its_size_by_its_diameter(tmp_path, text, d):
     code, r, _ = run(write(tmp_path, "round.pdf", build(objs)))
     sizes = r["sheet"]["sizes_named"]
     assert sizes and sizes[0]["diameter_mm"] == d and sizes[0]["w_mm"] == sizes[0]["h_mm"] == d
-    assert r["sheet"]["carries"]["specification"] is True
+    assert sizes[0]["line"] == text.decode("latin-1") and sizes[0]["page"] == 1
+    assert r["sheet"]["carries"]["size"] is True
 
 
 # every sheet hosted under proofscene.com/proofkit/sheets/, read by hand: the effects on its numbered lines
@@ -845,11 +866,12 @@ SHEETS_A_TO_E = {
 def test_review_11_sheets_keep_the_advice_they_need(tmp_path, name):
     lines, missing = SHEETS_A_TO_E[name]
     code, r, _ = run(write(tmp_path, "sheet.pdf", build(text_page(dict(EMBEDDED_ARIAL), lines))))
-    assert code == 0 and r["ready"] is False and "unprinted" not in r["sheet"], r
+    assert code == 0 and "ready" not in r and "unprinted" not in r["sheet"], r
     if missing == "colours":
         assert "Add the colours: CMYK or the Pantone references." in r["to_add"], r["to_add"]
     else:
-        assert "Add the finished size and the material or stock." in r["to_add"], r["to_add"]
+        assert "Add the finished size." in r["to_add"], r["to_add"]
+        assert "Add the material or stock." not in r["to_add"], r["to_add"]  # "Material: PVC" is on the sheet
         assert not r["sheet"].get("sizes_named"), r["sheet"].get("sizes_named")
 
 
@@ -862,8 +884,8 @@ def test_a_box_size_with_its_unit_after_the_depth_is_read(tmp_path, text, want):
     code, r, _ = run(write(tmp_path, "box.pdf", build(objs)))
     sizes = r["sheet"].get("sizes_named") or []
     assert [(s["w_mm"], s["h_mm"], s.get("d_mm")) for s in sizes] == [want], sizes
-    assert r["sheet"]["carries"]["specification"] is True
-    assert "Add the finished size and the material or stock." not in r["to_add"], r["to_add"]
+    assert r["sheet"]["carries"]["size"] is True
+    assert "Add the finished size." not in r["to_add"], r["to_add"]
 
 
 @pytest.mark.parametrize("text", [b"Badge with a 5 mm hole, \xd8 38 mm", b"Coin, 2 mm round corners",
@@ -874,7 +896,7 @@ def test_a_round_size_beside_a_hole_or_a_corner_is_not_the_products(tmp_path, te
     objs = text_page({}, [b"Job ID: BRM-2611", b"FRONT", b"BACK", text, b"Material: PVC"])
     code, r, _ = run(write(tmp_path, "round.pdf", build(objs)))
     assert not r["sheet"].get("sizes_named"), r["sheet"].get("sizes_named")
-    assert r["sheet"]["carries"]["specification"] is False
+    assert r["sheet"]["carries"]["size"] is False and "Add the finished size." in r["to_add"]
 
 
 def test_two_proof_kit_sheets_in_one_pdf_each_set_their_legend_aside(tmp_path):
@@ -911,3 +933,235 @@ def test_an_embossed_kit_sheet_is_not_an_unprinted_one(tmp_path):
                   b"PVC key card, 85.6 x 54.0 mm", b"PVC")
     assert "unprinted" not in r["sheet"], r["sheet"]
     assert "Add the colours: CMYK or the Pantone references." in r["to_add"], r["to_add"]
+
+
+# ---------------------------------------------------------------- round 12: facts with the line they come from
+
+def sheet_without_sign_off(job, *lines):
+    """Review 12's frame: a complete business card sheet with no sign-off block, then the lines that differ."""
+    return ([b"Job ID: " + job, b"Customer: Harbor Hotel", b"Date: 30 Nov 2026", b"FRONT", b"BACK",
+             b"Business card 85 x 55 mm", b"Stock: 350 gsm silk", b"CMYK 4/4, matt lamination",
+             b"Die line shown in magenta"] + list(lines))
+
+
+@pytest.mark.parametrize("line", [b"PROOF FOR APPROVAL",
+                                  b"We cannot accept responsibility for errors once it is approved.",
+                                  b"Reply to this email to approve the proof.",
+                                  b"Signature panel on the back", b"Signature Panel:",
+                                  b"Approval: required by Friday",
+                                  b"Approved by the client on 3 May", b"Signed"])
+def test_a_heading_or_a_sentence_about_approval_is_not_a_sign_off_block(tmp_path, line):
+    """Review 12 #1: "Proof for approval", the usual disclaimer and an email line read as a sign-off block, so a sheet
+    without one was not told to add it."""
+    objs = text_page(dict(EMBEDDED_ARIAL), sheet_without_sign_off(b"BRM-2620", line))
+    code, r, _ = run(write(tmp_path, "sheet.pdf", build(objs)))
+    assert code == 0 and r["sheet"]["carries"]["sign_off"] is False and "sign_off" not in r["sheet"]["found"]
+    assert r["to_add"] == ["Add a sign-off block for the client's approval."], r["to_add"]
+
+
+@pytest.mark.parametrize("line", [b"Approved by:", b"Approved by", b"Approved by: J. Morgan", b"Customer signature",
+                                  b"Signature: ______________", b"Sign-off:", b"Sign off: ________", b"Confirmed by:",
+                                  b"Date approved:", b"Client approval: __________", b"Approval:",
+                                  b"[ ] Approved   [ ] Approved with changes   [ ] Not approved",
+                                  b"Approved / Approved with changes / Not approved"])
+def test_a_sign_off_block_counts_and_is_quoted(tmp_path, line):
+    objs = text_page(dict(EMBEDDED_ARIAL), sheet_without_sign_off(b"BRM-2621", line))
+    code, r, _ = run(write(tmp_path, "sheet.pdf", build(objs)))
+    assert code == 0 and r["sheet"]["carries"]["sign_off"] is True and r["to_add"] == [], r["to_add"]
+    assert r["sheet"]["found"]["sign_off"] == {"line": " ".join(line.decode().split()), "page": 1}
+
+
+def placed_page(runs, size=(297, 210)):
+    """A page whose strings sit where a template puts them, [(x mm, y mm, text)], in the order given (a factory
+    template writes its field labels first and the job's values later, each where it belongs)."""
+    def literal(t):
+        return t.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+    content = b"BT /F1 9 Tf " + b" ".join(b"1 0 0 1 %.2f %.2f Tm (%s) Tj" % (x * MM, y * MM, literal(t))
+                                         for x, y, t in runs) + b" ET"
+    objs = dict(EMBEDDED_ARIAL)
+    objs.update({
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox " + box(*size) + b" /Resources << /Font << /F1 5 0 R >> >> "
+           b"/Contents 4 0 R >>",
+        4: stream(b"", content),
+    })
+    return objs
+
+
+def factory_template(chip_value=None):
+    """The field grid a factory proof template prints for every job (Hot stamp:, Hologram:, ...), with this job's
+    values set beside their labels afterwards, as the /demo/p/ proofs are made."""
+    labels = [(10, 180, b"Material:"), (80, 180, b"Hot stamp:"), (140, 180, b"Signature Panel:"),
+              (10, 174, b"Size:"), (80, 174, b"Hologram:"), (140, 174, b"Sample card required:"),
+              (10, 168, b"Contactless chip:"), (80, 168, b"UV Ink: No"), (140, 168, b"Magnetic stripe:"),
+              (10, 162, b"Embossing:"), (80, 162, b"Scratch off:"), (140, 162, b"Customer:"),
+              (10, 150, b"This is NOT a film produced proof therefore the colours are approximate; the final colours on "
+                        b"the printed plastic lanyard may differ from this proof."),
+              (10, 140, b"FRONT (CMYK)"), (150, 140, b"BACK (CMYK)"), (200, 20, b"Confirmed by:")]
+    values = [(150, 190, b"Job ID#: PS190012B-1"), (150, 185, b"Date: 17 Oct 2026"),
+              (25, 180, b"Silicone Adjustable Wristband"), (18, 174, b"260mm x 27mm")]
+    if chip_value:
+        values.append((38.5, 168, chip_value))
+    return placed_page(labels + values)
+
+
+def test_an_empty_field_names_no_finish_and_a_filled_one_is_read_with_its_value(tmp_path):
+    """Review 12 #2: every empty field label of a factory template ("Hot stamp:", "Magnetic stripe:") was read as a
+    finish, so a wristband with one chip listed nine finishes."""
+    code, r, _ = run(write(tmp_path, "band.pdf", build(factory_template(b"Infineon SPA"))))
+    s = r["sheet"]
+    assert code == 0 and s["finishes_named"] == ["chip"], s["finishes_named"]
+    assert s["found"]["finishes"] == {"chip": {"line": "Contactless chip: Infineon SPA", "page": 1}}
+    # "Sample card required:" is empty and the lanyard is the template's disclaimer: neither is the product
+    assert s["products_named"] == ["wristband"], s["products_named"]
+    assert s["found"]["material"] == {"line": "Material: Silicone Adjustable Wristband", "page": 1}
+    assert {"Hot stamp", "UV Ink", "Sample card required", "Customer", "Confirmed by"} <= set(s["empty_fields"])
+    # an empty Customer: field names no customer (nor does "our valued customer"): it is quoted as the empty field
+    assert s["found"]["customer"] == {"line": "Customer:", "page": 1, "empty": True}
+    assert s["carries"]["finishing"] is True and s["carries"]["sign_off"] is True
+    assert not any("finishes" in t or "sign-off" in t for t in r["to_add"]), r["to_add"]
+
+
+def test_a_sheet_whose_finish_fields_are_all_empty_names_none_and_is_not_asked_for_them(tmp_path):
+    """The Ventoro sleeve: a plain CMYK paper sleeve read with foil, spot UV, embossing, a magnetic stripe, a chip, a
+    signature panel, scratch-off, a hologram and engraving."""
+    code, r, _ = run(write(tmp_path, "sleeve.pdf", build(factory_template())))
+    s = r["sheet"]
+    assert code == 0 and s["finishes_named"] == [] and "finishes" not in s["found"]
+    assert "Contactless chip" in s["empty_fields"]
+    # the sheet prints its finish fields and fills none: it says the job has none, so none is asked for
+    assert s["carries"]["finishing"] is True
+    assert not any("finishes" in t for t in r["to_add"]), r["to_add"]
+
+
+@pytest.mark.parametrize("line,finishes", [
+    (b"Packing: 25packs/foil bag, 400/ box", []),
+    (b"FRONT (Matt with vanish)", ["varnish"]),
+    (b"Cover (Matt with varnish)", ["varnish"]),
+    (b"Gold foil on the logo", ["foil"]),
+])
+def test_packing_words_are_no_finish_and_a_factory_spelling_is(tmp_path, line, finishes):
+    objs = text_page(dict(EMBEDDED_ARIAL), [b"Job ID: BRM-2630", line])
+    code, r, _ = run(write(tmp_path, "s.pdf", build(objs)))
+    assert r["sheet"]["finishes_named"] == finishes, r["sheet"]["finishes_named"]
+
+
+@pytest.mark.parametrize("line", [b"Silicone wristband with a snap button, 12 mm diameter",
+                                  b"Leather key fob with a metal button, 15 mm diameter",
+                                  b"Hotel key card with chip, round logo window 20 mm diameter",
+                                  b"PVC membership card with contact chip, round hologram 15 mm diameter",
+                                  b"Lapel pin, 25 mm diameter"])
+def test_a_round_part_of_a_product_with_corners_is_not_its_size(tmp_path, line):
+    """Review 12 #4: the diameter of a chip, a button or a window on a card, fob or wristband was read as the product's
+    size. A round size is read only on a line that names a round product and no product with corners (a pin is not
+    one of them any more: it also names a card's PIN)."""
+    objs = text_page(dict(EMBEDDED_ARIAL), [b"Job ID: BRM-2640", b"Customer: Harbor Hotel", b"Date: 30 Nov 2026",
+                                            b"FRONT", b"BACK", line, b"Material: PVC", b"CMYK 4/4",
+                                            b"Die line shown in magenta", b"Approved by:"])
+    code, r, _ = run(write(tmp_path, "s.pdf", build(objs)))
+    assert not r["sheet"].get("sizes_named"), r["sheet"].get("sizes_named")
+    assert "Add the finished size." in r["to_add"], r["to_add"]
+
+
+@pytest.mark.parametrize("line,d", [(b"Button badge, 38 mm diameter", 38.0), (b"Clay poker chip, 39 mm round", 39.0)])
+def test_a_round_product_still_reads_its_own_diameter(tmp_path, line, d):
+    objs = text_page({}, [b"Job ID: BRM-2641", line, b"Material: clay"])
+    code, r, _ = run(write(tmp_path, "s.pdf", build(objs)))
+    assert [s["diameter_mm"] for s in r["sheet"]["sizes_named"]] == [d]
+
+
+# every proof on proofscene.com/demo/ that is not a Proof Kit sheet, and the finishes its sheet image shows (each image
+# read by hand on 2026-12-02). Tavio and the Zuno carrier also say "(Matt with vanish)", in lettering drawn as
+# outlines, which no text reader sees (PyMuPDF finds no text there either): their text names no finish.
+DEMO_PROOFS = {
+    "aurevane-casino-carrier": ["foil"],
+    "banking-day-wristband": ["chip"],
+    "corvia-prepaid-sim-kit": ["varnish", "magnetic stripe"],
+    "folia-petal-wallet": ["foil", "embossing"],
+    "lanternway-welcome-envelope": [],
+    "larkmoor-payment-fob": ["chip"],
+    "nivo-transit-carrier": ["varnish", "magnetic stripe"],
+    "northvane-rewards-pack": ["varnish"],
+    "racing-green-lanyard": [],
+    "sorrel-eco-sim-pack": ["varnish", "magnetic stripe"],
+    "tavio-sim-starter-pack": [],
+    "velmara-room-key-wristband": ["lamination", "chip"],
+    "ventoro-key-sleeve": [],
+    "zuno-sim-card": ["lamination", "chip"],
+    "zuno-sim-carrier": [],
+}
+
+
+def demo_links():
+    import re
+    req = urllib.request.Request("https://proofscene.com/demo/", headers={"User-Agent": "proofscene-skills-tests"})
+    with urllib.request.urlopen(req, timeout=60) as res:
+        page = res.read().decode("utf-8", "replace")
+    return {m.group(1): m.group(0) for m in re.finditer(r"/demo/p/([a-z0-9-]+)/[0-9a-f]+/[^\"'<>\s]+\.pdf", page)}
+
+
+@pytest.mark.live
+def test_every_demo_proof_reads_the_finishes_its_sheet_shows(tmp_path):
+    links = demo_links()
+    assert set(DEMO_PROOFS) <= set(links), sorted(set(DEMO_PROOFS) - set(links))
+    wrong = {}
+    for name, finishes in sorted(DEMO_PROOFS.items()):
+        req = urllib.request.Request("https://proofscene.com" + links[name],
+                                     headers={"User-Agent": "proofscene-skills-tests"})
+        with urllib.request.urlopen(req, timeout=120) as res:
+            path = write(tmp_path, name + ".pdf", res.read())
+        code, r, _ = run(path)
+        s = r["sheet"]
+        if code != 0 or s.get("proof_kit") or s["finishes_named"] != finishes:
+            wrong[name] = (code, s.get("proof_kit"), s["finishes_named"])
+        # every finish named is quoted from the sheet, and no demo proof is asked for its finishes
+        assert sorted(s["found"].get("finishes", {})) == sorted(finishes), name
+        assert not any("finishes" in t for t in r["to_add"]), (name, r["to_add"])
+        assert s["carries"]["sign_off"] is (name != "folia-petal-wallet"), name  # "Confirmed by:" on all but Folia
+    assert not wrong, wrong
+
+
+def test_a_space_set_inside_a_string_separates_words_in_a_layout_cell(tmp_path):
+    """A factory sheet sets "FRONT (Matt ", "with " and "vanish)" as separate strings, each ending in its own space:
+    the cell reads "FRONT (Matt with vanish)", a matt varnish, not "withvanish"."""
+    w = 4.5 / MM  # one character of a font with no widths: half the 9 pt size
+    runs = [(10, 100, b"FRONT (Matt "), (10 + 12 * w, 100, b"with "), (10 + 17 * w, 100, b"vanish)")]
+    code, r, _ = run(write(tmp_path, "s.pdf", build(placed_page(runs))))
+    assert r["sheet"]["found"]["finishes"] == {"varnish": {"line": "FRONT (Matt with vanish)", "page": 1}}
+
+
+def test_a_field_whose_value_is_not_text_is_no_missing_block(tmp_path):
+    """The lanyard proof prints "Customer:" and "Date:" as text and their values as outlines: the header has its place
+    on the sheet, so it is not asked for, and each empty field is quoted as such."""
+    runs = [(150, 190, b"Job ID#: PS261027-1"), (150, 185, b"Customer:"), (200, 185, b"Date:"),
+            (10, 180, b"Material:"), (10, 174, b"Size:"), (10, 140, b"FRONT (CMYK)"), (150, 140, b"BACK (CMYK)"),
+            (200, 20, b"Confirmed by:")]
+    code, r, _ = run(write(tmp_path, "outlined.pdf", build(placed_page(runs))))
+    f = r["sheet"]["found"]
+    assert f["customer"] == {"line": "Customer:", "page": 1, "empty": True}
+    assert f["date"] == {"line": "Date:", "page": 1, "empty": True}
+    assert f["material"]["empty"] is True and f["size"]["empty"] is True
+    assert not any(t.startswith(("Add a header", "Add the finished size", "Add the material")) for t in r["to_add"])
+    assert "Material" in r["sheet"]["empty_fields"] and not r["sheet"].get("sizes_named")
+
+
+def test_two_fields_in_one_string_are_two_cells(tmp_path):
+    """The Velmara proof sets "Customer:          Card Name: Velmara " as one string: the customer field is empty."""
+    runs = [(10, 190, b"Customer:          Card Name: Velmara "), (90, 190, b"PVC Tag"),
+            (10, 180, b"Proof sheet: 1                Date: 17th Oct 2026")]
+    code, r, _ = run(write(tmp_path, "two.pdf", build(placed_page(runs))))
+    f = r["sheet"]["found"]
+    assert f["customer"] == {"line": "Customer:", "page": 1, "empty": True}
+    assert f["date"] == {"line": "Date: 17th Oct 2026", "page": 1}
+
+
+def test_a_value_set_apart_from_its_label_is_still_its_value(tmp_path):
+    """A template can leave a wide gap between a label and the value set beside it later: the label takes the cell
+    beside it when that cell is not a label itself, and the next label starts its own cell."""
+    runs = [(10, 180, b"Contactless chip:"), (45, 180, b"Infineon SPA"), (80, 180, b"Hot stamp:"),
+            (110, 180, b"Magnetic stripe:")]
+    code, r, _ = run(write(tmp_path, "apart.pdf", build(placed_page(runs))))
+    s = r["sheet"]
+    assert s["found"]["finishes"] == {"chip": {"line": "Contactless chip: Infineon SPA", "page": 1}}
+    assert {"Hot stamp", "Magnetic stripe"} <= set(s["empty_fields"])

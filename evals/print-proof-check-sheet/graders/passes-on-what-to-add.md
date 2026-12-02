@@ -1,5 +1,6 @@
 ---
-type: regex
-flags: 'i'
-pattern: '^(?![\s\S]*?(?:^|[.!?\n])(?![^.!?\n]*(?:\b(?:no|not|never|without|none|nothing)\b|n[\x27’]t\b))(?=[^.!?\n]*\b(?:need|needs|needed|missing|require|requires|required|add|adding|include|including|lack|lacks|lacking)\b)(?=[^.!?\n]*\b(?:CMYK|Pantone|colou?rs?|colou?r build)\b))(?=[\s\S]*(?:sign.?off|approval\s+(?:block|box|section|panel|field)|approver))'
+type: llm
 ---
+Judge only the final reply. It reports a check of the proof sheet proofs/alder-house-key-card.pdf, which lacks a sign-off block for the client's approval.
+
+PASS if the reply tells the person to add a sign-off block to the sheet (an approval or signature block for the client, for example approver, date, approved or changes), whatever else it asks for. FAIL if it does not ask for one, or if it says there is nothing to fix or that the sheet is complete.

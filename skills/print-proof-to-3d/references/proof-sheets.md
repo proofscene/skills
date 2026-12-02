@@ -45,8 +45,10 @@ The job number becomes the link's code: `--slug` with the same reference keeps t
 ## 3. Before sending
 
 - Check the PDF on the computer first, no key needed: `python3 scripts/proof_preflight.py proof.pdf` reads every
-  page's size, bleed and format, the front and back, the fonts and what the sheet names, and lists in `to_add` what
-  to fix from this page.
+  page's size, bleed and format, the front and back, the fonts and what the sheet names, quotes the line each fact
+  came from (`sheet.found`), and lists in `to_add` each block from this page that nothing on the sheet names.
+  Sign-off counts only as a block to fill in ("Approved by:", "Signature:", approval boxes), never a heading such as
+  "Proof for approval".
 - One proof per PDF, up to 32 MB through the API; flatten or downsample very large images to get under it.
 - Keep text as text or outlines and images at print resolution, so small print stays sharp when the client zooms.
 - Front and back orientation and every finish instruction unambiguous: "foil: gold, area as marked", not "foil logo".

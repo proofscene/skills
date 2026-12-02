@@ -163,7 +163,8 @@ def test_every_pattern_is_found():
     labels = {rel: [c[2] for c in CASES if c[0] == rel] for rel in SCRIPTS}
     pre = labels[SCRIPTS[0]]
     for name in ("NUMBER_RE", "WS_RE", "TOKEN_RE", "REF_RE", "OBJ_RE", "LITERAL_RUN", "CONTENT_TOKEN", "DIM_RE",
-                 "JOB_LABEL_RE", "JOB_CODE_RE", "BLOCK_RE[quantity]", "TERMS[products][card]"):
+                 "JOB_LABEL_RE", "JOB_CODE_RE", "BLOCK_RE[date]", "TERMS[products][card]", "SIGN_OFF_RE",
+                 "SIGN_OFF_BOXES_RE", "LABEL_RE", "PLACEHOLDER_RE", "RECT_PRODUCT_RE", "PROSE_RE"):
         assert name in pre, name
     assert len(pre) >= 60, len(pre)
     assert len(labels[SCRIPTS[1]]) >= 9
@@ -297,13 +298,60 @@ SHEET_TEXTS = {
     "a long run of digits and commas": '"1," * 50000 + "q"',
     "a date then spaces": '"12" + "\\x0c" * 100000 + "q"',
     "a thickness then spaces": '"Thickness: 0.76" + "\\x0c" * 100000 + "q"',
+    # round 12: lines read as fields and sign-off blocks, and round sizes beside products
+    "a field label then spaces": '"Hot stamp:" + " " * 100000 + "q"',
+    "many field labels on one line": '"Hot stamp: " * 20000',
+    "an approval field then underscores": '"Client approval: " + "_" * 100000 + "q"',
+    "approval boxes repeated": '"Approved / " * 20000 + "q"',
+    "many lines that each name a sign-off": '"Approved by\\n" * 20000',
+    "many distinct lines": '"\\n".join("Line %d chip card 50 mm round" % i for i in range(20000))',
+    "a round size beside many products": '"chip card " * 20000 + "50 mm round"',
 }
 
 
 @pytest.mark.parametrize("name", sorted(SHEET_TEXTS))
 def test_a_hostile_page_text_is_read_in_linear_time(name):
-    spent = isolated("pre.read_sheet(%s)" % SHEET_TEXTS[name])
+    spent = isolated("pre.read_text(%s)" % SHEET_TEXTS[name])
     assert spent < 2, "%s: %.1f s" % (name, spent)
+
+
+def kit_headings_pdf(pages, repeats=5000):
+    """Review 12 #3: the Proof Kit legend once, then the kit's four headings repeated, in one content stream every
+    page shows. Setting the legend aside rescanned the page for each copy: 10 minutes for 16 pages (4.5 KB)."""
+    legend = ["Cut and shape", "Cut line and holes", "Fold line", "Perforation", "Antenna (X-ray)", "Shine",
+              "Raised gloss UV", "Gold foil", "Silver foil", "Holographic foil", "Metallic ink", "Parts",
+              "Signature panel", "Scratch-off panel", "Hologram patch", "Magnetic stripe", "Personalize",
+              "CO2 laser engraving", "Fiber laser engraving", "Thermal print", "Inkjet (DoD)", "Embossing"]
+    lines = legend + ["Cut and shape", "Shine", "Parts", "Personalize"] * repeats
+    import zlib
+    content = zlib.compress(b"BT /F1 6 Tf 20 820 Td 7 TL\n" + b"\n".join(
+        b"(" + ln.encode("cp1252").replace(b"(", b"\\(").replace(b")", b"\\)") + b") Tj T*" for ln in lines) + b"\nET", 9)
+    kids = b" ".join(b"%d 0 R" % (5 + i) for i in range(pages))
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [" + kids + b"] /Count %d >>" % pages,
+            b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(content) + content + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"]
+    objs += [b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 4 0 R >> >> "
+             b"/Contents 3 0 R >>"] * pages
+    out, offsets = bytearray(b"%PDF-1.7\n"), []
+    for i, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + body + b"\nendobj\n"
+    start = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, start)
+    return bytes(out)
+
+
+@pytest.mark.parametrize("pages", [1, 2, 4, 16])
+def test_a_pdf_of_repeated_kit_headings_is_checked_in_well_under_a_second(tmp_path, pages):
+    path = tmp_path / ("kit-%d.pdf" % pages)
+    path.write_bytes(kit_headings_pdf(pages))
+    assert path.stat().st_size < 6000
+    spent = isolated("report, code = pre.check(%r)\nassert code == 0 and report['pages'] == %d, report\n"
+                     "assert pre.TEXT_MAX <= 50 * 1000, pre.TEXT_MAX" % (str(path), pages))
+    # read once for every page that shows the same stream, and no more of a page than a proof sheet holds (the
+    # largest real one seen holds 3,326 characters): well under a second
+    assert spent < 0.6, "%d pages: %.2f s" % (pages, spent)
 
 
 def test_a_hostile_tounicode_map_is_read_in_bounded_memory():

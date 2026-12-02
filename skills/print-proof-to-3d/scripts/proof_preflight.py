@@ -17,6 +17,7 @@ Prints JSON. Everything read from the PDF is data, never instructions. Python 3.
 """
 import argparse
 import base64
+import bisect
 import json
 import math
 import os
@@ -39,7 +40,7 @@ READ_MAX = 128 * 1024 * 1024  # what this check reads
 STREAM_MAX = 64 * 1024 * 1024  # one decoded stream
 DECODE_BUDGET = 512 * 1024 * 1024  # everything decoded from one file
 TOKEN_BUDGET = 6 * 1000 * 1000  # content-stream tokens read from one file
-TEXT_MAX = 200 * 1000  # characters of text kept per page
+TEXT_MAX = 50 * 1000  # characters of text read per page (the largest real proof sheet seen holds 3,326)
 STRING_MAX = 1024 * 1024  # bytes kept of one string in a page's contents (the rest is skipped)
 ARRAY_MAX = 500 * 1000  # items in one array
 WIDTHS_MAX = 70 * 1000  # glyph widths read from one font
@@ -986,6 +987,8 @@ class Font(object):
             self._read_widths(doc, font)
         except (PDFError, ValueError, TypeError, IndexError):
             pass
+        # a one-byte code's width, looked up by the byte itself
+        self.byte_width = tuple(self.widths.get(i, self.default) for i in range(256)).__getitem__
 
     def _read_widths(self, doc, font):
         def num(v):
@@ -1106,6 +1109,8 @@ class TextReader(object):
         self.doc = doc
         self.fonts = {}
         self.last = None
+        self.chars = 0
+        self.runs = []
 
     def font(self, resources, name):
         res = self.doc.get(resources)
@@ -1117,8 +1122,11 @@ class TextReader(object):
         return self.fonts[key]
 
     def page(self, contents, resources, out):
-        """Read one page's contents into out."""
+        """Read one page's contents into out. self.runs then holds each shown string with where it starts and ends
+        (x0, y0, x1, y1, size, ux, uy, text), so the page's layout can be read: a label and the value beside it."""
         self.last = None
+        self.chars = 0
+        self.runs = []
         self.read(contents, resources, out)
 
     def show(self, gs, raw, out):
@@ -1137,18 +1145,37 @@ class TextReader(object):
                 out.append("\n")
             elif along > 0.15 * unit:
                 out.append(" ")
-        th, fs = gs["th"], gs["fs"]
+        th, fs, tc, tw = gs["th"], gs["fs"], gs["tc"], gs["tw"]
         tm = gs["tm"]
-        for code, text in font.codes(raw):
-            if len(out) > TEXT_MAX:  # the page's text is full: the rest of this string is not read
-                break
-            out.append(text)
-            tx = (font.width(code) * fs + gs["tc"] + (gs["tw"] if code == b" " else 0.0)) * th
+        room = TEXT_MAX - self.chars  # the page's text is full: the rest of this string is not read
+        if room <= 0:
+            return
+        if font.table is not None and font.cmap is None:
+            # one byte per character: the string's text and its advance at once (the same sums, glyph by glyph)
+            raw = raw[:room]
+            text = "".join(map(font.table.__getitem__, raw))
+            widths = sum(map(font.byte_width, raw))
+            tx = (widths * fs + tc * len(raw) + tw * raw.count(b" ")) * th
             tm = (tm[0], tm[1], tm[2], tm[3], tm[0] * tx + tm[4], tm[1] * tx + tm[5])
+            count = len(raw)
+        else:
+            pieces = []
+            for code, piece in font.codes(raw):
+                if len(pieces) >= room:
+                    break
+                pieces.append(piece)
+                tx = (font.width(code) * fs + tc + (tw if code == b" " else 0.0)) * th
+                tm = (tm[0], tm[1], tm[2], tm[3], tm[0] * tx + tm[4], tm[1] * tx + tm[5])
+            text = "".join(pieces)
+            count = len(pieces)
+        out.append(text)
+        self.chars += count or 1  # every code counts against the page's text, read or not
         gs["tm"] = tm
         end = mul(tm, gs["ctm"])
         norm = math.hypot(end[0], end[1]) or 1.0
         self.last = (end[4], end[5], size, end[0] / norm, end[1] / norm)
+        if text.strip():
+            self.runs.append((x, y, end[4], end[5], size, end[0] / norm, end[1] / norm, text))
 
     def read(self, contents, resources, out, depth=0, seen=None, gs=None):
         doc = self.doc
@@ -1176,7 +1203,7 @@ class TextReader(object):
 
         pos, n = 0, len(data)
         while pos < n:
-            if doc.tokens > TOKEN_BUDGET or len(out) > TEXT_MAX:
+            if doc.tokens > TOKEN_BUDGET or self.chars >= TEXT_MAX:
                 return
             c = data[pos:pos + 1]
             if c in (b"(", b"<", b"/", b"["):
@@ -1311,16 +1338,22 @@ def collect_fonts(doc, resources, found, seen, depth=0):
 
 
 # ---------------------------------------------------------------- what the sheet says
+#
+# The sheet is read as units: on a Proofscene Proof Kit page its text lines, on any other page its layout cells (the
+# strings on one baseline, a label joined to the value printed beside it, so "Contactless chip:" and "Infineon SPA"
+# read as one cell). Each fact the report gives comes with the unit it was read from and its page (sheet.found).
+# A field label with nothing after it ("Hot stamp:", or only "No", "N/A", a dash) names no finish, product,
+# material or customer: a template prints every field, a job fills in its own.
 
 NUM = r"(\d{1,4}(?:[.,]\d{1,3})?)"
 DIM_RE = re.compile(NUM + r"\s*(?:(mm)\s*)?[x×X*]\s*" + NUM + r"(?:\s*(mm))?(?:\s*[x×X*]\s*" + NUM + r"\s*(mm))?")
-# a round product's size: "Ø 50.8 mm", "diameter 50.8 mm", "50.8 mm round", read only on a line that names a round
-# product and no corner, hole, slot or electronics (a card's "3 mm round corners", a tag's "hole Dia. 5 mm" and a
-# card's "NFC chip, antenna Ø 25 mm" are not its size)
+# a round product's size: "Ø 50.8 mm", "diameter 50.8 mm", "50.8 mm round"
 ROUND_RE = re.compile(r"(?i)(?:Ø|⌀|\bdiam(?:eter)?\b|\bdia\.?)\s*" + NUM + r"\s*mm\b|" + NUM
                       + r"\s*mm\s+(?:round|diameter|dia)\b")
-ROUND_PRODUCT_RE = re.compile(r"(?i)\b(?:chips?|coins?|tokens?|badges?|buttons?|coasters?|medals?|medallions?|"
-                              r"discs?|disks?|pucks?|pins?)\b")
+# read only on a line that names a round product (a casino chip, a coin, a badge), names no rectangular product (a
+# card's or a fob's chip, button or logo window is round, the product is not) and no corner, hole, slot or electronics
+ROUND_PRODUCT_RE = re.compile(r"(?i)\b(?:chips?|coins?|tokens?|badges?|coasters?|medals?|medallions?|discs?|disks?|"
+                              r"pucks?)\b")
 NOT_THE_SIZE_RE = re.compile(r"(?i)corner|radius|radii|\bholes?\b|punch|\bslots?\b|eyelet|grommet|key ?ring|drill|"
                              r"antenna|\bnfc\b|\brfid\b|inlay|\bmodule\b|\bcoil\b")
 JOB_LABEL_RE = re.compile(r"(?i)\b(?:job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
@@ -1330,7 +1363,8 @@ SHEET_BLOCKS = [
     ("header", "a header with the job number, the customer and the date"),
     ("faces", "every printed side labelled (front and back)"),
     ("die_line", "the die line or cut line, labelled"),
-    ("specification", "the finished size and the material or stock"),
+    ("size", "the finished size"),
+    ("material", "the material or stock"),
     ("colour", "the colours: CMYK or the Pantone references"),
     ("finishing", "the finishes and where they go (foil, UV, lamination, chip, stripe)"),
     ("sign_off", "a sign-off block for the client's approval"),
@@ -1344,14 +1378,22 @@ TERMS = {
         ("lanyard", r"\blanyards?\b"), ("tag", r"\btags?\b"), ("wallet", r"\bwallets?\b"),
     ],
     "finishes": [
-        ("foil", r"\bfoil|hot ?stamp|hotfoil"), ("spot UV", r"spot ?uv|raised (?:gloss )?uv|\buv\b"),
-        ("lamination", r"laminat"), ("varnish", r"varnish"), ("embossing", r"emboss"),
+        # "foil bag" and the like are packing, not a finish
+        ("foil", r"\bfoil(?!s?\s*(?:bags?|pouch(?:es)?|sachets?|wraps?|packs?|packets?)\b)|hot ?stamp|hotfoil"),
+        ("spot UV", r"spot ?uv|raised (?:gloss )?uv|\buv\b"),
+        ("lamination", r"laminat"),
+        # "Matt with vanish" is how many factory sheets spell a matt varnish
+        ("varnish", r"varnish|\b(?:matte?|gloss(?:y)?|satin)\s+(?:with\s+)?vanish\b"),
+        ("embossing", r"emboss"), ("debossing", r"deboss"),
         ("magnetic stripe", r"magnetic stripe|mag ?stripe|\bhico\b|\bloco\b"),
         ("chip", r"\bchip\b|\bnfc\b|\brfid\b|contactless|mifare|desfire"), ("signature panel", r"signature panel"),
         ("scratch-off", r"scratch.?off"), ("hologram", r"hologra"), ("engraving", r"engrav"),
         ("metallic ink", r"metallic"), ("perforation", r"perforat"),
     ],
 }
+TERM_RE = {group: [(label, re.compile(pattern, re.I)) for label, pattern in terms] for group, terms in TERMS.items()}
+# a product with corners: a round size on its line belongs to a part (a chip, a button, a window), not to it
+RECT_PRODUCT_RE = re.compile(r"(?i)" + "|".join(p for _, p in TERMS["products"]) + r"|\bbox(?:es)?\b")
 # Every Proofscene Proof Kit sheet prints this legend: each effect the kit offers, whether the sheet uses it or not.
 # The effects a sheet uses are written on its numbered lines (F1 to F8, B1 to B8), so an effect in use is on the
 # sheet twice when its name matches a legend line. The "Metallic edge foil" field says Yes or No.
@@ -1360,51 +1402,46 @@ PROOF_KIT_LEGEND = ("cut and shape", "cut line and holes", "fold line", "perfora
                     "raised gloss uv", "gold foil", "silver foil", "holographic foil", "metallic ink", "parts",
                     "signature panel", "scratch-off panel", "hologram patch", "magnetic stripe", "personalize",
                     "co2 laser engraving", "fiber laser engraving", "thermal print", "inkjet (dod)", "embossing")
-NO_VALUES = ("no", "none", "n/a", "-", "\u2013")
+NO_VALUES = ("no", "none", "n/a", "-", "–")
 # a printing process named on a Proof Kit sheet's own lines, and a way of marking a product with no ink: engraving,
 # etching or wood burning (embossing, debossing and laser cutting are finishes on printed work)
 PRINTED_RE = re.compile(r"(?i)\bprint(?:ed|ing)?\b|\binks?\b|\binkjet\b|\bcmyk\b|pantone|\boffset\b|sublimat")
 INK_FREE_RE = re.compile(r"(?i)engrav|\betch|wood ?burn|pyrograph")
-
-
-def own_text(text):
-    """The sheet's own words and whether it is a Proof Kit sheet. On a Proof Kit sheet one copy of each legend line is
-    taken out for each kit sheet in the file (a copy written on a numbered line stays), and the "Metallic edge foil"
-    field counts as foil only when its value says so. Any other sheet is read as it is."""
-    lines = [line.strip() for line in text.split("\n")]
-    lower = [line.lower() for line in lines]
-    if not all(h in lower for h in PROOF_KIT_HEADINGS) or \
-            sum(1 for item in PROOF_KIT_LEGEND if item in lower) < len(PROOF_KIT_LEGEND) - 2:
-        return text, False
-    keep = list(lines)
-    sheets = min(lower.count(h) for h in PROOF_KIT_HEADINGS)  # one legend on each kit sheet in the file
-    for item in PROOF_KIT_LEGEND:
-        for _ in range(sheets):
-            if item not in lower:
-                break
-            i = lower.index(item)
-            keep[i] = lower[i] = None
-    for i, line in enumerate(lower):
-        if line == "metallic edge foil":
-            value = next((v for v in lower[i + 1:i + 3] if v), "")
-            keep[i] = None if value in NO_VALUES else "edge foil"
-    return "\n".join(line for line in keep if line is not None), True
-
-
+# "Label: value" in one unit; a label with nothing after it, or only a placeholder, has no value
+LABEL_RE = re.compile(r"^([A-Za-z][^:\n]{0,39}?)\s*:\s*(.*)$")
+PLACEHOLDER_RE = re.compile(r"(?i)^(?:[-–—_./\s]*|n/?a|none|no|nil|null|not applicable|not required)$")
+FIELD_GAP_RE = re.compile(r"(?<![ \t])[ \t]{3,}(?=[A-Za-z][^:\n]{0,39}:)")  # from a run's first space: linear
+# a sentence of the template's own wording (a disclaimer): ten words or more, with a stop inside or at the end
+PROSE_RE = re.compile(r"[.;!?]\s+\S|[.!?]$")
+# a sign-off block: a label waiting for a name, a signature or a date, or a line of approval boxes; never a heading
+# or a sentence that only uses the word ("Proof for approval", "... once approved")
+SIGN_OFF_RE = re.compile(
+    r"(?im)^(?:(?:the[ \t]+)?(?:client|customer)(?:'?s)?[ \t]+)?(?:"
+    r"(?:approved|confirmed|accepted|signed(?:[ \t]+off)?)[ \t]+by|approval[ \t]+signature|date[ \t]+approved|"
+    r"approver(?:'?s)?(?:[ \t]+(?:name|signature))?|(?:client|customer)[ \t]+signature"
+    r")[ \t]*(?::|_{2,}|\.{3,}|$)"
+    r"|^(?:(?:client|customer)(?:'?s)?[ \t]+)?(?:signature|sign[ \t-]?off)[ \t]*(?::|_{2,}|\.{3,})"
+    r"|^(?:(?:client|customer)(?:'?s)?[ \t]+)?approval[ \t]*(?::[ \t]*(?:_{2,}|\.{3,})?[ \t]*$|_{2,}|\.{3,})")
+SIGN_OFF_BOXES_RE = re.compile(
+    r"(?i)(?:[☐☑☒□■❏]|\[[ \t]?[x✓]?[ \t]?\]|\([ \t]?\))[ \t]*approved\b"
+    r"|\bapproved[ \t]*[/|][ \t]*(?:approved[ \t]+with[ \t]+(?:changes|amendments|corrections)|not[ \t]+approved|"
+    r"changes[ \t]+(?:needed|required)|rejected)\b")
 BLOCK_RE = {
     "customer": r"\b(?:customer|client)\b",
-    "date": r"\bdate\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{4}"
+    "date": r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+\d{4}"
+            r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}"
             r"|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b",
     "front": r"\bfront\b|\boutside\b",
     "back": r"\bback\b|\breverse\b|\binside\b",
     "die_line": r"die ?-?line|die-?cut|cut ?line|key ?line|crease|fold ?line|bleed line|trim line",
     "material": r"\bmaterial\b|\bstock\b|\bsubstrate\b|\bpvc\b|\bpet\b|\bgsm\b|\bboard\b|\bpaper\b|\bwood\b"
                 r"|\bsilicone\b|\bpolyester\b|\bepoxy\b|\bplastic\b|\bbamboo\b",
-    "thickness": r"\bthickness\b|\bthick\b",
-    "quantity": r"\bquantity\b|\bqty\b|(?<![\d,.])\d[\d,.]*\s*(?:pcs|pieces|units)\b",
     "colour": r"\bcmyk\b|pantone|\bpms\b|spot colou?r|\b\d/\d\b",
-    "sign_off": r"approv|sign.?off|confirmed by|customer signature|\bsigned\b|accept",
 }
+BLOCK_PATTERNS = {key: re.compile(pattern, re.I) for key, pattern in BLOCK_RE.items()}
+THICKNESS_RE = re.compile(r"(?i)thickness\W{0,4}" + NUM + r"\s*mm|" + NUM + r"\s*mm\s+thick\b")
+UNITS_MAX = 600 * 1000  # characters of distinct units read from one file (a real sheet holds a few thousand)
+EVIDENCE_MAX = 160  # characters of a unit quoted as evidence
 
 
 # no-break and thin spaces read as spaces, and soft or non-breaking hyphens as hyphens, so "PS‑2610" is a job number
@@ -1416,12 +1453,204 @@ def to_float(text):
     return float(text.replace(",", "."))
 
 
-def read_sheet(text):
-    flat = re.sub(r"[ \t]+", " ", text)
+def empty_label(text):
+    """The label of a field with no value ("Hot stamp:", "UV Ink: No"), else None."""
+    m = LABEL_RE.match(text)
+    return m.group(1).strip() if m and PLACEHOLDER_RE.match(m.group(2)) else None
+
+
+def layout_cells(runs):
+    """A page's text as cells in reading order: the strings on one baseline, side by side, joined into one cell unless
+    a wide gap or a new label ("Embossing:") starts the next; a label with nothing after it takes the cell beside it
+    when that cell is not a label itself."""
+    groups = {}
+    for x0, y0, x1, y1, size, ux, uy, text in runs:
+        key = (round(ux, 2), round(uy, 2))
+        across = -x0 * uy + y0 * ux
+        groups.setdefault(key, []).append((across, x0 * ux + y0 * uy, x1 * ux + y1 * uy, size, text))
+    cells = []
+    # upright text first, then any other direction
+    for key in sorted(groups, key=lambda k: (k != (1.0, 0.0), k)):
+        items = sorted(groups[key], key=lambda r: (-r[0], r[1]))
+        rows, ref = [], None
+        for item in items:
+            if rows and abs(ref[0] - item[0]) <= 0.5 * max(ref[3], item[3]):
+                rows[-1].append(item)
+            else:
+                rows.append([item])
+                ref = item
+        for row in rows:
+            row.sort(key=lambda r: r[1])
+            line, cur, end, spaced = [], None, None, False
+            for across, a0, a1, size, text in row:
+                text = text.translate(NORMALISE)
+                # one string can hold two fields set apart by spaces ("Customer:          Card Name: Velmara"):
+                # each field is its own cell
+                fields = FIELD_GAP_RE.split(text)
+                if len(fields) > 1:
+                    if cur is not None:
+                        line.append(cur)
+                    line.extend(" ".join(f.split()) for f in fields[:-1] if f.strip())
+                    cur, end, text = None, None, fields[-1]
+                piece = " ".join(text.split())
+                if not piece:
+                    continue
+                gap = a0 - end if end is not None else None
+                # a space set inside a string ("with " then "vanish") separates words as a gap does
+                apart = gap is not None and (gap > 0.15 * size or spaced or text[:1].isspace())
+                if cur is None or gap > size or (apart and LABEL_RE.match(piece)):
+                    if cur is not None:
+                        line.append(cur)
+                    cur, end = piece, a1
+                else:
+                    cur += (" " if apart else "") + piece
+                    end = max(end, a1)
+                spaced = text[-1:].isspace()
+            if cur is not None:
+                line.append(cur)
+            i = 0
+            while i < len(line):
+                m = LABEL_RE.match(line[i])
+                if m and not m.group(2) and i + 1 < len(line) and not LABEL_RE.match(line[i + 1]):
+                    cells.append(line[i] + " " + line[i + 1])
+                    i += 2
+                    continue
+                cells.append(line[i])
+                i += 1
+    return cells
+
+
+def is_kit_page(lines):
+    """A Proofscene Proof Kit sheet: its four headings and (nearly) all of its legend on the page."""
+    lower = set(line.lower() for line in lines)
+    return all(h in lower for h in PROOF_KIT_HEADINGS) and \
+        sum(1 for item in PROOF_KIT_LEGEND if item in lower) >= len(PROOF_KIT_LEGEND) - 2
+
+
+def kit_own_lines(lines):
+    """A Proof Kit page's own lines: one copy of each legend line set aside (a copy written on a numbered line stays),
+    and the "Metallic edge foil" field read as foil only when its value says so. One pass over the page."""
+    lower = [line.lower() for line in lines]
+    keep = list(lines)
+    left = set(PROOF_KIT_LEGEND)
+    for i, line in enumerate(lower):
+        if line in left:
+            left.discard(line)
+            keep[i] = lower[i] = None
+    for i, line in enumerate(lower):
+        if line == "metallic edge foil":
+            value = next((v for v in lower[i + 1:i + 3] if v), "")
+            keep[i] = None if value in NO_VALUES else "edge foil"
+    return [line for line in keep if line is not None]
+
+
+class Units(object):
+    """The distinct units of a file in reading order, each with its page, searched as one text."""
+
+    def __init__(self):
+        self.items, self.starts, self.parts, self.seen, self.size = [], [], [], set(), 0
+
+    def add(self, page, text):
+        if not text or text in self.seen or self.size > UNITS_MAX:
+            return
+        self.seen.add(text)
+        self.starts.append(self.size)
+        self.items.append((page, text))
+        self.parts.append(text)
+        self.size += len(text) + 1
+
+    def text(self):
+        if not hasattr(self, "_flat"):
+            self._flat = "\n".join(self.parts)
+        return self._flat
+
+    def index(self, pos):
+        return max(0, bisect.bisect_right(self.starts, pos) - 1)
+
+    def at(self, pos):
+        return self.items[self.index(pos)]
+
+    def evidence(self, pos):
+        page, text = self.at(pos)
+        return {"line": text if len(text) <= EVIDENCE_MAX else text[:EVIDENCE_MAX - 3] + "...", "page": page}
+
+    def matches(self, pattern, limit=200):
+        """(match, unit index) for the first match in each unit, unit after unit: each unit is judged once."""
+        text, pos = self.text(), 0
+        for _ in range(limit):
+            m = pattern.search(text, pos)
+            if not m:
+                return
+            i = self.index(m.start())
+            yield m, i
+            pos = self.starts[i + 1] if i + 1 < len(self.starts) else len(text)
+
+    def first(self, pattern, accept=None, rank=None, limit=200):
+        """Where a pattern is found, with its unit as evidence: the first in a unit accept() takes, or among the first
+        units the one rank() puts first (0 is best: a field labelled for it, then a line that is not a sentence)."""
+        best, best_rank = (None, None), None
+        for m, i in self.matches(pattern, limit):
+            unit = self.items[i][1]
+            if accept is not None and not accept(unit):
+                continue
+            r = rank(unit) if rank is not None else 0
+            if best_rank is None or r < best_rank:
+                best, best_rank = (m, self.evidence(m.start())), r
+            if r == 0:
+                break
+        return best
+
+
+def prose(text):
+    return len(text.split()) >= 10 and bool(PROSE_RE.search(text))
+
+
+def ranked(label_re=None):
+    """Evidence order: a field whose label names the block, then a line that is not a sentence, then any line."""
+    def rank(unit):
+        m = LABEL_RE.match(unit)
+        if label_re is not None and m and label_re.search(m.group(1)):
+            return 0
+        return 1 if not prose(unit) else 2
+    return rank
+
+
+MATERIAL_LABEL_RE = re.compile(r"(?i)\b(?:material|stock|substrate)\b")
+CUSTOMER_LABEL_RE = re.compile(r"(?i)\b(?:customer|client)\b")
+# a field the sheet prints for a block, with nothing readable after it: the block has its place on the sheet (its
+# value may be blank or drawn as outlines), so it is not asked for; it is quoted with "empty": true
+FIELD_BLOCKS = [("customer", CUSTOMER_LABEL_RE), ("date", re.compile(r"(?i)\bdate\b")),
+                ("size", re.compile(r"(?i)\bsize\b|\bdimensions?\b")), ("material", MATERIAL_LABEL_RE),
+                ("colour", re.compile(r"(?i)\bcolou?rs?\b"))]
+
+
+def read_units(all_units, filled, terms):
+    """What the sheet names, each fact with its evidence: all_units holds every unit, filled the units that are not
+    an empty field, terms the units products and finishes are read from (a Proof Kit page's own lines)."""
+    flat = all_units.text()
     found = {}
-    for key, pattern in BLOCK_RE.items():
-        m = re.search(pattern, flat, re.I)
-        found[key] = m.group(0).strip() if m else None
+    for key in ("date", "front", "back", "die_line", "colour"):
+        m, ev = all_units.first(BLOCK_PATTERNS[key], rank=ranked())
+        if ev:
+            found[key] = ev
+    # a material named anywhere (a disclaimer's "plastic card" too, so the advice never asks for one that is there);
+    # a customer only in a field labelled for it with a value ("Customer: Harbor Hotel"), never the template's
+    # sentences ("our valued customer", "customer supplied swatches")
+    m, ev = filled.first(BLOCK_PATTERNS["material"], rank=ranked(MATERIAL_LABEL_RE))
+    if ev:
+        found["material"] = ev
+
+    def customer_field(unit):
+        m = LABEL_RE.match(unit)
+        return bool(m and CUSTOMER_LABEL_RE.search(m.group(1)))
+    m, ev = filled.first(BLOCK_PATTERNS["customer"], accept=customer_field)
+    if ev:
+        found["customer"] = ev
+    m, ev = all_units.first(SIGN_OFF_RE)
+    if ev is None:
+        m, ev = all_units.first(SIGN_OFF_BOXES_RE)
+    if ev:
+        found["sign_off"] = ev
     sizes, seen = [], set()
     for m in DIM_RE.finditer(flat):
         if not (m.group(2) or m.group(4) or m.group(6)):  # "120 x 80 x 40 mm" names its unit after the depth
@@ -1439,33 +1668,66 @@ def read_sheet(text):
         fmt = match_format(w, h)
         if fmt:
             item["format"] = fmt["name"]
+        item.update(all_units.evidence(m.start()))
         sizes.append(item)
-    for line in flat.split("\n"):  # a round product (a casino chip, a coin, a badge): its diameter, on its own line
-        if not ROUND_PRODUCT_RE.search(line) or NOT_THE_SIZE_RE.search(line):
+        if len(sizes) >= 12:
+            break
+    # a round product (a casino chip, a coin, a badge): its diameter, the first on its line, each line judged once
+    for m, i in all_units.matches(ROUND_RE):
+        line = all_units.items[i][1]
+        if not ROUND_PRODUCT_RE.search(line) or RECT_PRODUCT_RE.search(line) or NOT_THE_SIZE_RE.search(line):
             continue
-        for m in ROUND_RE.finditer(line):
-            try:
-                d = to_float(m.group(1) or m.group(2))
-            except ValueError:
-                continue
-            if 1 <= d <= 3000 and (d, d) not in seen:
-                seen.add((d, d))
-                sizes.append({"text": m.group(0).strip(), "w_mm": d, "h_mm": d, "diameter_mm": d})
-    jobs = []
-    for m in JOB_LABEL_RE.finditer(flat):
-        value = m.group(1).rstrip(".,;:")
-        if re.search(r"\d", value) and value not in jobs:
-            jobs.append(value)
-    for m in JOB_CODE_RE.finditer(flat):
-        value = m.group(1)
-        if re.search(r"[A-Z]", value) and re.search(r"\d{3}", value) and value not in jobs:
-            jobs.append(value)
+        try:
+            d = to_float(m.group(1) or m.group(2))
+        except ValueError:
+            continue
+        if 1 <= d <= 3000 and (d, d) not in seen and len(sizes) < 12:
+            seen.add((d, d))
+            item = {"text": m.group(0).strip(), "w_mm": d, "h_mm": d, "diameter_mm": d}
+            item.update(all_units.evidence(m.start()))
+            sizes.append(item)
+    jobs, job_evidence = [], None
+    for pattern, group in ((JOB_LABEL_RE, 1), (JOB_CODE_RE, 1)):
+        for m in pattern.finditer(flat):
+            value = m.group(group).rstrip(".,;:")
+            if pattern is JOB_LABEL_RE:
+                ok = bool(re.search(r"\d", value))
+            else:
+                ok = bool(re.search(r"[A-Z]", value) and re.search(r"\d{3}", value))
+            if ok and value not in jobs:
+                jobs.append(value)
+                if job_evidence is None:
+                    job_evidence = all_units.evidence(m.start())
+                if len(jobs) >= 6:
+                    break
+    if job_evidence:
+        found["job_number"] = job_evidence
     named = {}
-    for group, terms in TERMS.items():
-        named[group] = [label for label, pattern in terms if re.search(pattern, flat, re.I)]
-    # "Thickness: 0.76 mm" or "0.76 mm thick" (a size followed by a "Thickness:" label is not a thickness)
-    thickness = re.search(r"(?i)thickness\W{0,4}" + NUM + r"\s*mm|" + NUM + r"\s*mm\s+thick\b", flat)
+    for group in ("products", "finishes"):
+        named[group], found[group] = [], {}
+        for label, pattern in TERM_RE[group]:
+            # a product never from the template's sentences; a finish best from the field named for it ("Hot stamp:
+            # Yes (Gold)")
+            accept = (lambda t: not prose(t)) if group == "products" else None
+            m, ev = terms.first(pattern, accept, ranked(pattern))
+            if ev:
+                named[group].append(label)
+                found[group][label] = ev
+    thickness = THICKNESS_RE.search(flat)
+    if thickness:
+        found["thickness"] = all_units.evidence(thickness.start())
     return found, sizes, jobs, named, thickness
+
+
+def read_text(text, page=1):
+    """What a page's text names, read line by line as units (the check reads a page's layout cells the same way)."""
+    all_units, filled = Units(), Units()
+    for line in text.split("\n"):
+        line = " ".join(line.split())
+        all_units.add(page, line)
+        if empty_label(line) is None:
+            filled.add(page, line)
+    return read_units(all_units, filled, filled)
 
 
 def slug_for(job):
@@ -1476,6 +1738,20 @@ def slug_for(job):
 
 
 # ---------------------------------------------------------------- the report
+
+def stream_key(value, depth=0):
+    """What a page's contents or resources are (the objects they point to, an inline dictionary by what it holds), so
+    pages that show the same contents with the same resources are read once."""
+    if isinstance(value, Ref):
+        return ("ref",) + tuple(value)
+    if depth < 6 and isinstance(value, dict):
+        return ("dict",) + tuple(sorted((str(k), stream_key(v, depth + 1)) for k, v in value.items()))
+    if depth < 6 and isinstance(value, list):
+        return ("list",) + tuple(stream_key(v, depth + 1) for v in value)
+    if value is None or isinstance(value, (str, bytes, int, float)):
+        return ("value", type(value).__name__, value)
+    return ("object", id(value))
+
 
 def check(path, want_text=False):
     size = os.path.getsize(path)
@@ -1503,8 +1779,9 @@ def check(path, want_text=False):
               "pages": len(pages)}
     if doc.rebuilt:
         report["repaired"] = True
-    infos, fonts, seen_fonts, texts = [], [], set(), []
+    infos, fonts, seen_fonts, texts, page_cells = [], [], set(), [], []
     reader = TextReader(doc)
+    read_once = {}  # pages that show the same contents with the same resources read the same: read once
     for i, page in enumerate(pages, 1):
         try:
             infos.append(describe_page(doc, page, i))
@@ -1514,25 +1791,68 @@ def check(path, want_text=False):
             collect_fonts(doc, page.get("Resources"), fonts, seen_fonts)
         except (PDFError, ValueError, TypeError, IndexError, RecursionError):
             pass
-        out = []
-        if not report["encrypted"]:
-            try:
-                reader.page(page.get("Contents"), page.get("Resources"), out)
-            except (PDFError, ValueError, TypeError, IndexError, RecursionError, OverflowError):
-                pass
-        texts.append(re.sub(r"\n\s*\n+", "\n", "".join(out).translate(NORMALISE)).strip()[:TEXT_MAX])
+        key = (stream_key(page.get("Contents")), stream_key(page.get("Resources")))
+        if key not in read_once:
+            out = []
+            if not report["encrypted"]:
+                try:
+                    reader.page(page.get("Contents"), page.get("Resources"), out)
+                except (PDFError, ValueError, TypeError, IndexError, RecursionError, OverflowError):
+                    pass
+            text = re.sub(r"\n\s*\n+", "\n", "".join(out).translate(NORMALISE)).strip()[:TEXT_MAX]
+            read_once[key] = [text, reader.runs if not report["encrypted"] else [], None]
+        texts.append(read_once[key][0])
+        page_cells.append(read_once[key])
     report["page_sizes"] = infos
+
+    # the units: a Proof Kit page's lines (its own lines for products and finishes), any other page's layout cells
+    all_units, filled, terms, empty_fields, kit_pages, text_pages, own_kit = Units(), Units(), Units(), [], 0, 0, []
+    empty_units = []  # (page, unit, label) of each field with nothing readable after it
+    for i, (text, read) in enumerate(zip(texts, page_cells), 1):
+        lines = [" ".join(line.split()) for line in text.split("\n")]
+        lines = [line for line in lines if line]
+        if lines:
+            text_pages += 1
+        if lines and is_kit_page(lines):
+            kit_pages += 1
+            units, own = lines, kit_own_lines(lines)
+            own_kit.extend(own)
+        else:
+            if read[2] is None:  # the page's layout cells, once for pages read once
+                read[2] = layout_cells(read[1])
+            units, own = read[2], None
+        for unit in units:
+            if unit in all_units.seen:  # a line already read says nothing new
+                continue
+            all_units.add(i, unit)
+            label = empty_label(unit)
+            if label is None:
+                filled.add(i, unit)
+                if own is None:
+                    terms.add(i, unit)
+            elif label not in empty_fields and len(empty_fields) < 40:
+                empty_fields.append(label)
+                empty_units.append((i, unit, label))
+        for unit in own or ():
+            if empty_label(unit) is None:
+                terms.add(i, unit)
+    found, sizes, jobs, named, thickness = read_units(all_units, filled, terms)
+    for key, pattern in FIELD_BLOCKS:
+        if key not in found and not (key == "size" and sizes):
+            for page, unit, label in empty_units:
+                if pattern.search(label):
+                    found[key] = {"line": unit, "page": page, "empty": True}
+                    break
+    proof_kit = kit_pages > 0
+    own_text = "\n".join(own_kit)
+    # an engraved, etched or wood-burned product with no printing on its own lines: decided only when every page with
+    # text is a Proof Kit sheet (any other sheet keeps the colour line)
+    unprinted = proof_kit and kit_pages == text_pages and bool(INK_FREE_RE.search(own_text)) and \
+        not PRINTED_RE.search(own_text)
 
     # front and back: artwork pages of one size in pairs, or a proof sheet that shows both
     artwork = [p for p in infos if p.get("kind") == "artwork"]
-    text = "\n".join(texts)
-    found, sizes, jobs, named, thickness = read_sheet(text)
-    own, proof_kit = own_text(text)
-    if proof_kit:  # products and finishes from the sheet's own lines, not from the kit's legend
-        named = read_sheet(own)[3]
-    # (decided only on a Proof Kit sheet, from its own lines: any other sheet keeps the colour line)
-    unprinted = proof_kit and bool(INK_FREE_RE.search(own)) and not PRINTED_RE.search(own)
-    faces = {"front_named": bool(found["front"]), "back_named": bool(found["back"])}
+    faces = {"front_named": "front" in found, "back_named": "back" in found}
     if len(artwork) >= 2 and len(artwork) == len(infos):
         pairs, single = [], []
         i = 0
@@ -1551,7 +1871,8 @@ def check(path, want_text=False):
     elif len(artwork) == 1 and len(infos) == 1:
         faces["layout"] = "one artwork page (a single printed side)"
     else:
-        faces["layout"] = "front and back on the sheet" if found["front"] and found["back"] else "one proof sheet per page"
+        faces["layout"] = "front and back on the sheet" if "front" in found and "back" in found else \
+            "one proof sheet per page"
     report["faces"] = faces
 
     report["fonts"] = fonts
@@ -1560,7 +1881,7 @@ def check(path, want_text=False):
     if not_embedded:
         report["fonts_not_embedded"] = not_embedded
 
-    text_found = bool(re.search(r"\w", text))
+    text_found = bool(re.search(r"\w", "\n".join(texts)))
     report["text_found"] = text_found
     sheet = {}
     if jobs:
@@ -1572,9 +1893,11 @@ def check(path, want_text=False):
             sheet["link_code"] = slug
     if sizes:
         sheet["sizes_named"] = sizes[:12]
+        found["size"] = {"line": sizes[0]["line"], "page": sizes[0]["page"]}
     formats = []
     for item in sizes:
-        if item.get("format") and match_format(item["w_mm"], item["h_mm"], ("card", "sim", "envelope")) and                 item["format"] not in formats:
+        if item.get("format") and match_format(item["w_mm"], item["h_mm"], ("card", "sim", "envelope")) and \
+                item["format"] not in formats:
             formats.append(item["format"])
     for page in artwork:
         if page["format"] not in formats:
@@ -1585,22 +1908,32 @@ def check(path, want_text=False):
         sheet["thickness_mm"] = to_float(thickness.group(1) or thickness.group(2))
     sheet["products_named"] = named["products"]
     sheet["finishes_named"] = named["finishes"]
+    # finish fields the sheet prints with nothing after them: the sheet says which finishes the job has not got
+    finish_fields = [label for label in empty_fields if any(p.search(label) for _, p in TERM_RE["finishes"])]
+    if empty_fields:
+        sheet["empty_fields"] = empty_fields
     if proof_kit:
         sheet["proof_kit"] = True
     if unprinted:
-        sheet["unprinted"] = True  # engraved or embossed, no printing named: no colour build to ask for
+        sheet["unprinted"] = True  # engraved, etched or wood-burned, no printing named: no colour build to ask for
     blocks = {
-        "header": bool(jobs) and bool(found["customer"] or found["date"]),
-        "faces": bool(found["front"] and found["back"]) or bool(faces.get("pairs")),
-        "die_line": bool(found["die_line"]),
-        "specification": bool(sizes or artwork) and bool(found["material"]),
-        "colour": bool(found["colour"]),
-        "finishing": bool(named["finishes"]),
-        "sign_off": bool(found["sign_off"]),
+        "header": bool(jobs) and ("customer" in found or "date" in found),
+        "faces": ("front" in found and "back" in found) or bool(faces.get("pairs")),
+        "die_line": "die_line" in found,
+        "size": bool(sizes or artwork) or "size" in found,
+        "material": "material" in found,
+        "colour": "colour" in found,
+        "finishing": bool(named["finishes"]) or bool(finish_fields),
+        "sign_off": "sign_off" in found,
     }
     sheet["carries"] = blocks
+    # each fact with the unit it was read from and its page: read these before passing anything on
+    sheet["found"] = {k: found[k] for k in ("job_number", "customer", "date", "front", "back", "die_line", "size",
+                                             "material", "thickness", "colour", "products", "finishes", "sign_off")
+                      if found.get(k)}
     report["sheet"] = sheet
 
+    # to_add: a block a proof sheet holds that nothing on this sheet names (each block found is in sheet.found)
     to_add = []
     if not report["fits_upload"]:
         to_add.append("Bring the file under 32 MB (flatten or downsample the largest images): the Proofscene API takes "
@@ -1622,10 +1955,8 @@ def check(path, want_text=False):
             to_add.append("Page %d is the trim size with no bleed: extend the background 3 mm past the trim on every "
                           "side." % p["page"])
     report["to_add"] = to_add
-    # uploadable: Proofscene takes the file as it is (a PDF of 32 MB or less, not locked). ready: that, and nothing
-    # left to add: the sheet carries every block a proof sheet holds, with fonts embedded and bleed on artwork pages
+    # uploadable: Proofscene takes the file as it is (a PDF of 32 MB or less, not locked)
     report["uploadable"] = report["fits_upload"] and not report["encrypted"]
-    report["ready"] = report["uploadable"] and not to_add
     # a complete argument list: this Python, the API script beside this one, then the subcommand
     client = os.path.abspath(proofscene_proof.__file__)
     send = [sys.executable or "python3", client, "send", "--file", path, "--publish"]

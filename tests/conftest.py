@@ -25,19 +25,22 @@ SCRIPTS = {
 
 def pytest_addoption(parser):
     parser.addoption("--live", action="store_true", help="also run the checks against the live proofscene.com")
+    parser.addoption("--judge", action="store_true", help="also run the llm graders' rubrics through the claude CLI")
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "live: talks to the live proofscene.com (run with --live)")
+    config.addinivalue_line("markers", "judge: asks the claude CLI to judge replies as the eval runner does (--judge)")
 
 
 def pytest_collection_modifyitems(config, items):
-    if config.getoption("--live") or os.environ.get("PROOFSCENE_LIVE") == "1":
-        return
-    skip = pytest.mark.skip(reason="live check: run with --live")
+    live = config.getoption("--live") or os.environ.get("PROOFSCENE_LIVE") == "1"
+    judge = config.getoption("--judge") or os.environ.get("PROOFSCENE_JUDGE") == "1"
     for item in items:
-        if "live" in item.keywords:
-            item.add_marker(skip)
+        if "live" in item.keywords and not live:
+            item.add_marker(pytest.mark.skip(reason="live check: run with --live"))
+        if "judge" in item.keywords and not judge:
+            item.add_marker(pytest.mark.skip(reason="judge check: run with --judge"))
 
 
 def load(name):

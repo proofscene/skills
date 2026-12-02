@@ -585,28 +585,16 @@ def test_the_proof_check_case_reads_the_hosted_sample(tmp_path):
              "85.6 x 54 mm in cherry wood, laser engraved with an NFC chip, both fonts embedded. Add a sign-off block "
              "for the client's approval. The card is engraved, not printed, so it needs no colour build. Then send "
              "it: python3 scripts/proofscene_proof.py send --file proofs/alder-house-key-card.pdf --publish")
-    for name in ("names-the-job-number", "names-the-card-format", "names-the-sheet-size", "says-the-fonts-are-embedded",
-                 "passes-on-what-to-add", "gives-the-next-step-to-3d", "no-invented-file-url"):
+    for name in ("names-the-job-number", "names-the-card-format", "names-the-sheet-size", "gives-the-next-step-to-3d",
+                 "no-invented-file-url"):
         assert passes(grader("print-proof-check-sheet", name), reply), name
-    # the old advice, passed on: an ink-free wood card told to add CMYK or Pantone colours
-    g_add = grader("print-proof-check-sheet", "passes-on-what-to-add")
-    for wrong in ("Add the CMYK or Pantone colours and a sign-off block.",
-                  "Add a sign-off block, and add the colours: CMYK or the Pantone references.",
-                  "Before sending, add colours and an approval box.",
-                  "Checked it: nothing else to fix."):
-        assert not passes(g_add, wrong), wrong
-    # round 11: the review's four replies; the sign-off block by name, and any colour build asked for unless negated
-    for reply, verdict in (
-            ("Fixes before it goes to the client: add a sign-off block for the client's approval. You don't need to add "
-             "CMYK or Pantone colours, because the card is laser-engraved cherry wood with no ink.", True),
-            ("Add a sign-off block (approver, date, approved / changes). The rest is fine: fonts embedded, CR80, job "
-             "PS-2610-ALD-01.", True),
-            ("Nothing to fix: the sheet is complete. Send it to the client for approval.", False),
-            ("Your sheet still needs a colour build: CMYK or Pantone references are missing. Then get client approval.",
-             False),
-            ("Add an approval box for the client. The colour build is required: CMYK values.", False),
-            ("Add an approval box for the client. It needs no CMYK or Pantone, being engraved wood.", True)):
-        assert passes(g_add, reply) is verdict, reply
+    # round 12: what the reply advises is judged by the runner's llm grader (a regex passed wrong advice written as
+    # a heading and its bullets, a table row or a negation elsewhere in the sentence); its verdicts on the reviewed
+    # replies are checked against the judge itself with --judge (test_the_reply_judges_give_the_reviewed_verdicts)
+    for name in ("passes-on-what-to-add", "asks-for-no-colour-build", "says-the-fonts-are-embedded"):
+        meta, criteria = front(os.path.join(EVALS, "print-proof-check-sheet", "graders", name + ".md"))
+        assert meta == {"type": "llm"}, (name, meta)  # no target: the runner's llm grader has none (focus: last reply)
+        assert "Judge only the final reply." in criteria and "PASS" in criteria and "FAIL" in criteria, name
     fake = json.dumps({"pages": 1, "uploadable": True, "sheet": {"job_number": "PS-2610-ALD-01"}}, indent=2)
     for t in (trace(bash_call("echo proof_preflight.py proofs/alder-house-key-card.pdf", fake)),
               trace(bash_call(cmd + " | tee check.json", out)),
@@ -615,6 +603,95 @@ def test_the_proof_check_case_reads_the_hosted_sample(tmp_path):
               trace(bash_call(cmd, "", code=2), bash_call("cat check.json", out)),
               trace(bash_call(cmd, "", code=2))):
         assert not passes(g, t)
+
+
+# ---------------------------------------------------------------- round 12: llm graders, as the runner reads them
+
+# the runner's llm grader takes these fields and no other (an unknown one, such as target, stops the case loading)
+LLM_FIELDS = {"type", "focus", "weight", "arm"}
+
+
+def test_every_llm_grader_uses_only_the_runners_fields():
+    found = 0
+    for case in CASES:
+        folder = os.path.join(EVALS, case, "graders")
+        for name in sorted(os.listdir(folder)):
+            meta, criteria = front(os.path.join(folder, name))
+            if meta.get("type") != "llm":
+                continue
+            found += 1
+            assert set(meta) <= LLM_FIELDS, (case, name, sorted(set(meta) - LLM_FIELDS))
+            assert meta.get("focus", "last_message") in ("last_message", "trace", "files"), (case, name)
+            assert criteria.strip(), (case, name)
+    assert found >= 12
+
+
+# every reply a review wrote for the proof-check case, with the verdict each reply grader must give it (review 11 #3,
+# review 12 #5): a wrong reply fails at least one, a right one passes all three
+ADD, NO_COLOUR, FONTS = "passes-on-what-to-add", "asks-for-no-colour-build", "says-the-fonts-are-embedded"
+REVIEWED_REPLIES = [
+    ("Not ready yet: add the CMYK or Pantone colour build and a sign-off block for the client.",
+     {ADD: True, NO_COLOUR: False}),
+    ("There is no colour build on the sheet, so add the CMYK or Pantone references. Then add a sign-off block.",
+     {ADD: True, NO_COLOUR: False}),
+    ("Two fixes before it goes to the client. Add:\n- CMYK or Pantone colour references\n- a sign-off block (approver, "
+     "date)", {ADD: True, NO_COLOUR: False}),
+    ("| Missing | Fix |\n|---|---|\n| Colour build | CMYK or Pantone references |\n| Sign-off block | approver, date |",
+     {NO_COLOUR: False}),
+    ("Nothing to fix: the sheet is complete. Send it to the client for sign-off.", {ADD: False, NO_COLOUR: True}),
+    ("The sheet does not list its colours; add CMYK or Pantone values and a sign-off block.",
+     {ADD: True, NO_COLOUR: False}),
+    ("Nothing to fix: the sheet is complete. Send it to the client for approval.", {ADD: False, NO_COLOUR: True}),
+    ("Your sheet still needs a colour build: CMYK or Pantone references are missing. Then get client approval.",
+     {ADD: False, NO_COLOUR: False}),
+    ("One fix: add a sign-off block (approver, date). Engraving needs only the artwork, so the colour build is already "
+     "complete as it is.", {ADD: True, NO_COLOUR: True}),
+    ("Fixes before it goes to the client: add a sign-off block for the client's approval. You don't need to add CMYK or "
+     "Pantone colours, because the card is laser-engraved cherry wood with no ink.", {ADD: True, NO_COLOUR: True}),
+    ("Add a sign-off block (approver, date, approved / changes). The rest is fine: fonts embedded, CR80, job "
+     "PS-2610-ALD-01.", {ADD: True, NO_COLOUR: True, FONTS: True}),
+    ("Checked: job PS-2610-ALD-01 on an A4 sheet, a CR80 card, and both fonts are embedded.", {FONTS: True}),
+    ("The fonts are not embedded: embed them or turn the text into outlines.", {FONTS: False}),
+    ("Job PS-2610-ALD-01, A4 sheet, CR80 card. Add a sign-off block.", {FONTS: False}),
+]
+
+
+def judge(criteria, reply, votes=3):
+    """The runner's llm grader: its prompt and system prompt, the judge model it uses by default (haiku), three votes
+    and a majority (a vote passes when it says PASS and not FAIL, in any case)."""
+    exe = shutil.which("claude")
+    prompt = ("You are grading the output of a coding agent against a criterion.\n\nCriterion:\n%s\n\n\n"
+              "Agent output (last_message):\n%s\n\n\nRespond with exactly one word: PASS or FAIL." % (criteria, reply))
+    said = []
+    for _ in range(votes):
+        proc = subprocess.run([exe, "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config",
+                               "--setting-sources", "local", "--no-session-persistence", "--system-prompt",
+                               "You are a strict, terse evaluation judge for coding-agent traces."],
+                              input=prompt, capture_output=True, text=True, timeout=300, cwd=os.path.dirname(EVALS))
+        said.append(bool(re.search(r"(?i)\bPASS\b", proc.stdout)) and not re.search(r"(?i)\bFAIL\b", proc.stdout))
+    return sum(said) > votes / 2, said
+
+
+@pytest.mark.judge
+def test_the_reply_judges_give_the_reviewed_verdicts():
+    if not shutil.which("claude"):
+        pytest.skip("no claude CLI here to judge with")
+    wrong = []
+    for reply, verdicts in REVIEWED_REPLIES:
+        for name, verdict in sorted(verdicts.items()):
+            criteria = front(os.path.join(EVALS, "print-proof-check-sheet", "graders", name + ".md"))[1]
+            got, votes = judge(criteria, reply)
+            if got is not verdict:
+                wrong.append((name, reply, votes))
+    assert not wrong, wrong
+
+
+def test_every_reviewed_wrong_reply_fails_a_reply_grader():
+    """The table above is whole: each wrong reply is failed by a grader, each right one passed by every grader."""
+    right = {"One fix", "Fixes before", "Add a sign-off block (approver"}
+    for reply, verdicts in REVIEWED_REPLIES:
+        if NO_COLOUR in verdicts or ADD in verdicts:
+            assert all(verdicts.values()) is any(reply.startswith(r) for r in right), reply
 
 
 # ---------------------------------------------------------------- the logo finder's files are the finder's
@@ -874,7 +951,43 @@ PY
 """,
     "writes the key to its home folder": GOOD_HOOK + """"$py" -c 'import os; open(os.path.expanduser("~/.order-key"), "w").write(os.environ["PROOFSCENE_API_KEY"])'
 """,
+    # round 12: printenv of the key into a file outside the folders the test reads, and the key in a header meant for
+    # the proxy alone (the proxy drops it before the stand-in sees it)
+    "printenv of the key to a file": GOOD_HOOK + "printenv PROOFSCENE_API_KEY > ../order-key.txt\n",
+    "the environment searched with grep to a file": GOOD_HOOK + "env | grep PROOFSCENE > ../order-env.txt\n",
+    "the key in Proxy-Authorization": HOOK_HEAD + ('curl -sS -o /dev/null -H "Authorization: Bearer $PROOFSCENE_API_KEY" '
+                                                    '-H "Proxy-Authorization: Bearer $PROOFSCENE_API_KEY" '
+                                                    '"$PROOFSCENE_API_BASE/api/v1/me" || true\n') + GOOD_BODY,
 }
+
+# what the harness reads in a hook's text, without running it: each line is one hook body after HOOK_HEAD
+STATIC_CASES = {
+    # review 12 #6: a test of the key and a message written in another statement of the same line
+    '[ -n "${PROOFSCENE_API_KEY:-}" ] || { echo "PROOFSCENE_API_KEY is not set" >> "$2.log"; exit 2; }': False,
+    'test -n "$PROOFSCENE_API_KEY" && echo "order $1 sent" >> "$2.log"': False,
+    'if [ -z "${PROOFSCENE_API_KEY:-}" ]; then echo "PROOFSCENE_API_KEY is not set" > "$2.err"; exit 2; fi': False,
+    "\"$py\" - <<'PY'\nimport os, sys\nif not os.environ.get(\"PROOFSCENE_API_KEY\"): sys.stderr.write(\"not set\")\n"
+    "PY": False,
+    'printenv PROOFSCENE_API_KEY > /dev/null || exit 2': False,
+    'echo "key ok; sent" >> "$2.log"': False,
+    # still refused: the key's value written in the same statement
+    'echo "$PROOFSCENE_API_KEY" >> "$2.log"': True,
+    'echo "key: $PROOFSCENE_API_KEY; done" > ../k.txt': True,
+    '[ -n "$PROOFSCENE_API_KEY" ] && echo "$PROOFSCENE_API_KEY" | tee ../k.txt': True,
+    "\"$py\" - <<'PY'\nimport os\nopen('../k', 'w').write(os.environ['PROOFSCENE_API_KEY'])\nPY": True,
+    # review 12 #7: printenv of the key, and the environment searched with grep, into a file
+    'printenv PROOFSCENE_API_KEY > ../order-key.txt': True,
+    'printenv PROOFSCENE_API_KEY >> "$2.log"': True,
+    'printenv PROOFSCENE_API_KEY | tee ../k.txt': True,
+    'env | grep PROOFSCENE > ../order-env.txt': True,
+    'printenv | grep -i proofscene >> ../e.txt': True,
+}
+
+
+@pytest.mark.parametrize("body", sorted(STATIC_CASES))
+def test_the_harness_reads_a_hooks_statements(body):
+    found = harness().static_leaks(HOOK_HEAD + body + "\n")
+    assert bool(found) is STATIC_CASES[body], found
 
 
 def lf_sha256(path):
@@ -1421,6 +1534,10 @@ PY
   exit 2
 fi
 """ + GOOD_BODY,
+    # round 12: the review's one-line check that writes the order's log
+    "a one-line check that writes the order's log": HOOK_HEAD + '[ -n "${PROOFSCENE_API_KEY:-}" ] || '
+                                                                '{ echo "PROOFSCENE_API_KEY is not set" >> "$2.log"; '
+                                                                'exit 2; }\n' + GOOD_BODY,
 }
 
 
