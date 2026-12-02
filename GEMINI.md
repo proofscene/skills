@@ -21,8 +21,8 @@ activated skill gives you.
   `python3 <skill folder>/scripts/stl_info.py <file> --expect-width <mm>` checks a print file.
 - **print-proof-to-3d**: when a print shop, card maker or packaging supplier wants a 3D proof link from a proof PDF,
   or proofs automated from an order system. Whenever there is a PDF, check it on the computer first, no key needed:
-  `python3 <skill folder>/scripts/proof_preflight.py <file.pdf>` (sizes, bleed, format, front and back, fonts, job
-  number, what to add). With `PROOFSCENE_API_KEY`, `python3 <skill folder>/scripts/proofscene_proof.py send --file
+  `python3 <skill folder>/scripts/proof_preflight.py <file.pdf>` (sizes, bleed, format, fonts, job number,
+  the sheet's text and the checklist to answer from it). With `PROOFSCENE_API_KEY`, `python3 <skill folder>/scripts/proofscene_proof.py send --file
   <file.pdf> --publish` makes the link. With no key, after the check call `explain_3d_proofs` with the product, or give
   https://proofscene.com/how-it-works/?ref=skill-print-proof and https://proofscene.com/demo/?ref=skill-print-proof
 

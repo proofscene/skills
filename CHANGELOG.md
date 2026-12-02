@@ -15,10 +15,10 @@ First release.
   website; writes embed code from the exported file, checked whole first (video, GIF, PNG, GLB and USDZ with a pinned
   `model-viewer`); checks STL and 3MF files (size in millimeters, triangles, closed mesh, export width).
 - **print-proof-to-3d**: checks a proof PDF on the computer first, with no key (`proof_preflight.py`: page sizes,
-  bleed, the matched format, front and back, fonts embedded, the job number and what to add before sending). With a
-  key it sends the PDF or its address to the Proofscene API, follows the reading, shows warnings before publishing,
-  publishes a branded 3D proof link with a title, client name and password, reserves links for order systems so a
-  retry never makes a second link, and lists and reads links.
+  bleed, the matched format, fonts embedded, the job number, the sheet's text in reading order and the proof-sheet
+  checklist the agent answers from it). With a key it sends the PDF or its address to the Proofscene API, follows the
+  reading, shows warnings before publishing, publishes a branded 3D proof link with a title, client name and password,
+  reserves links for order systems so a retry never makes a second link, and lists and reads links.
 - Claude Code plugin and marketplace, Cursor plugin, Codex marketplace, Gemini CLI extension, the Proofscene MCP
   server (`https://proofscene.com/api/mcp`, no sign-in); `server.json` ships the MCP Registry manifest for
   `com.proofscene/proofscene`.
