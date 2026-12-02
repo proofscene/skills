@@ -31,7 +31,8 @@ EPILOG = """exit codes:
   1  unexpected error
   2  a file is missing, damaged or cut short, or its size could not be read (named in the message); or
      --src-prefix is a path on this computer (in Git Bash, a value that starts with / and is not under Git's own
-     folder: put MSYS_NO_PATHCONV=1 in front of the command)
+     folder, or is under a folder Git Bash shows at two places, such as /bin and /usr/bin: put MSYS_NO_PATHCONV=1
+     in front of the command)
 
 examples:
   python3 logo_wall.py public/logos/*.svg --height 32 --format html
@@ -545,6 +546,40 @@ def _msys_roots():
     return [r.replace("\\", "/").rstrip("/") + "/" for r in roots]
 
 
+def _msys_mounts():
+    """(Windows folder, where Git Bash shows it) for each line of its mount table, read with the mount.exe beside
+    cygpath (never Windows' own mount command); [] when there is no table to read."""
+    cygpath = shutil.which("cygpath")
+    mount = os.path.join(os.path.dirname(cygpath), "mount.exe") if cygpath else None
+    if not mount or not os.path.isfile(mount):
+        return []
+    try:
+        table = subprocess.run([mount], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out = []
+    for line in table.splitlines():
+        folder, sep, rest = line.partition(" on ")
+        if sep and rest.startswith("/"):
+            out.append((folder.strip().replace("\\", "/"), rest.partition(" type ")[0]))
+    return out
+
+
+def _twice_shown(root):
+    """{folder below Git's own folder (root): its second place} for each folder Git Bash shows twice: Git for Windows
+    shows usr/bin at /bin too, and its mount table may add others (usr/lib at /lib). A value rewritten from either
+    place arrives the same, so which one was written cannot be told."""
+    found = {"usr/bin": "/bin"}
+    base = root.rstrip("/").lower()
+    for folder, shown in _msys_mounts():
+        folder = folder.rstrip("/")
+        if shown != "/" and folder.lower().startswith(base + "/"):
+            below = folder[len(base) + 1:]
+            if "/" + below.lower() != shown.rstrip("/").lower():
+                found[below] = shown
+    return found
+
+
 def web_path_arg(value, option):
     """(the web path as written, a note or None). Git Bash on Windows rewrites an argument that starts with / into a
     path on this computer before python starts (/logos arrives as C:/Program Files/Git/logos); a value under Git's own
@@ -554,7 +589,14 @@ def web_path_arg(value, option):
     written = value.replace("\\", "/")
     for root in _msys_roots():
         if (written + "/").lower().startswith(root.lower()):
-            fixed = "/" + written[len(root):]
+            rest = written[len(root):]
+            for below, other in _twice_shown(root).items():
+                if (rest + "/").lower().startswith(below.lower() + "/"):
+                    raise ValueError("%s %s cannot be turned back: Git Bash shows that folder at two places (/%s and %s),"
+                                     " so which web path was written cannot be told. Run the command with "
+                                     "MSYS_NO_PATHCONV=1 in front, or give the web path the page uses, such as %s"
+                                     % (option, value, below, other, WEB_PATH_EXAMPLES.get(option, "/logos")))
+            fixed = "/" + rest
             return fixed, "Git Bash rewrote %s %s as %s; it is read as %s" % (option, fixed, value, fixed)
     raise ValueError("%s %s is a path on this computer, not a web path. Git Bash rewrites a value that starts with / "
                      "before the script sees it: run the command with MSYS_NO_PATHCONV=1 in front, or give the web "
