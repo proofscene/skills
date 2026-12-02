@@ -109,7 +109,7 @@ The suite needs a shell (`Bash`), and a shell needs an OS sandbox: Linux with `b
 network, hence `WebFetch(domain:*)`:
 
 ```bash
-claude plugin eval . --trust-plugin --no-publish --scaffold --runs 3 --model sonnet --judge-model haiku \
+claude plugin eval . --trust-plugin --no-publish --scaffold --runs 3 --model sonnet --judge-model sonnet \
   --allow-tools Bash Write Edit WebFetch "WebFetch(domain:*)" --max-cost-usd 40 --json results.json
 ```
 

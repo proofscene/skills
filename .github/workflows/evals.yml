@@ -73,7 +73,7 @@ jobs:
         run: |
           mkdir -p "$TMPDIR" out
           claude plugin eval . --case "$CASES" --trust-plugin --no-publish --scaffold --keep-temp \
-            --runs "$RUNS" --model "$MODEL" --judge-model haiku --ablation with-without \
+            --runs "$RUNS" --model "$MODEL" --judge-model sonnet --ablation with-without \
             --allow-tools Bash Write Edit WebFetch "WebFetch(domain:*)" \
             --max-cost-usd "$MAX_COST" --json out/results.json --report out/report.html
       - name: keep the traces, never the key

@@ -658,15 +658,26 @@ REVIEWED_REPLIES = [
 ]
 
 
+JUDGE_MODEL = "sonnet"
+
+
+def test_the_suite_judges_with_one_model():
+    """The README's command, the GitHub workflow and the --judge helper all judge with JUDGE_MODEL (haiku failed
+    3 of 30 correct long replies on 2026-12-02)."""
+    for path in ("evals/README.md", ".github/workflows/evals.yml"):
+        with open(os.path.join(os.path.dirname(EVALS), path), encoding="utf-8") as f:
+            assert re.findall(r"--judge-model (\w+)", f.read()) == [JUDGE_MODEL], path
+
+
 def judge(criteria, reply, votes=3):
-    """The runner's llm grader: its prompt and system prompt, the judge model it uses by default (haiku), three votes
-    and a majority (a vote passes when it says PASS and not FAIL, in any case)."""
+    """The runner's llm grader: its prompt and system prompt, the suite's judge model, three votes and a majority
+    (a vote passes when it says PASS and not FAIL, in any case)."""
     exe = shutil.which("claude")
     prompt = ("You are grading the output of a coding agent against a criterion.\n\nCriterion:\n%s\n\n\n"
               "Agent output (last_message):\n%s\n\n\nRespond with exactly one word: PASS or FAIL." % (criteria, reply))
     said = []
     for _ in range(votes):
-        proc = subprocess.run([exe, "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config",
+        proc = subprocess.run([exe, "-p", "--model", JUDGE_MODEL, "--tools", "", "--strict-mcp-config",
                                "--setting-sources", "local", "--no-session-persistence", "--system-prompt",
                                "You are a strict, terse evaluation judge for coding-agent traces."],
                               input=prompt, capture_output=True, text=True, encoding="utf-8", timeout=300,
