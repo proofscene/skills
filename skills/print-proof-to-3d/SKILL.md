@@ -152,21 +152,18 @@ use `list` or a reserved `--proof-id` so the proof is not sent twice. An answer 
 python3 scripts/proof_preflight.py proofs/CG1042.pdf
 ```
 
-   It reads the PDF and prints JSON: `page_sizes` (each page in mm from its MediaBox, TrimBox and BleedBox, the
-   format it matches, such as a CR80 card or an A4 proof sheet, and its bleed), `faces` (front and back, or the page
-   pairs), `fonts` (each one embedded or not), and `sheet`: the `job_number` and the `link_code` to publish under, the
-   sizes and formats the sheet names, thickness, products, finishes, and which blocks of a proof sheet it `carries`.
-   `sheet.found` gives the line each fact was read from and its page (`"Contactless chip: Infineon SPA"`, page 1):
-   read those lines before passing anything on. A field the sheet prints with nothing after it ("Hot stamp:") names
-   nothing and is listed in `empty_fields`; one that holds a block's place is quoted with `"empty": true` (its value
-   may be blank or drawn as outlines: look at the sheet). On a Proofscene Proof Kit sheet (`proof_kit: true`)
-   products and finishes come from its numbered lines, F1 to B8, not from the kit's legend, and a kit sheet for an
-   engraved product with no printing (`unprinted: true`) needs no colour build.
-   `to_add` lists, in plain words, each block a proof sheet holds that nothing on this sheet names: the size,
-   material, die line and finishes the 3D reading uses, and the colour build and sign-off block that complete the
-   client's record. `uploadable: true` means Proofscene takes the file as it is (32 MB or less, no password).
-   Tell the person what it found, quoting the lines, what to add and why (`references/proof-sheets.md`). Exit 2:
-   missing or not a PDF; 3: too damaged to read; 8: over 32 MB.
+   It reads the PDF and prints JSON. The facts: `page_sizes` (each page in mm from its MediaBox, TrimBox and
+   BleedBox, the format it matches, such as a CR80 card or an A4 proof sheet, and its bleed), `faces` (artwork pages
+   paired by size), `fonts` (each one embedded or not), `to_fix` (what to fix in the file itself) and `sheet`: the
+   `job_number` with the line it is on (`job_number_line`: confirm it, it becomes the `link_code`), and on a
+   Proofscene Proof Kit sheet the effect beside each numbered line (`kit_effects`, F1 to F8 front, B1 to B8 back).
+   `uploadable: true` means Proofscene takes the file as it is (32 MB or less, no password).
+   The rest is yours to read: `sheet_text` holds the sheet's lines in reading order, and `checklist` the questions
+   from Proofscene's proof-sheet guide (`checklist_source`). Answer each item from `sheet_text`, quoting the line
+   that answers it. Tell the person what the check found (the sheet and product format, the fonts, the job number),
+   then only what is genuinely missing for their product: an engraved product that is not printed needs no colour
+   build, and a field with nothing after it may hold a value drawn as outlines, so check the sheet before asking for
+   it (`references/proof-sheets.md`). Exit 2: missing or not a PDF; 3: too damaged to read; 8: over 32 MB.
 2. **Then the 3D proof:**
    - With the Proofscene MCP server (a tool named `explain_3d_proofs` is available): call it with `product` (for
      example "hotel key cards") and share its three links: where to start, live 3D proofs and how it works.

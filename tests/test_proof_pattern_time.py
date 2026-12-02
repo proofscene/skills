@@ -162,11 +162,10 @@ def test_every_pattern_is_found():
     """The inventory sees the patterns the review named and every table, so a new pattern is checked too."""
     labels = {rel: [c[2] for c in CASES if c[0] == rel] for rel in SCRIPTS}
     pre = labels[SCRIPTS[0]]
-    for name in ("NUMBER_RE", "WS_RE", "TOKEN_RE", "REF_RE", "OBJ_RE", "LITERAL_RUN", "CONTENT_TOKEN", "DIM_RE",
-                 "JOB_LABEL_RE", "JOB_CODE_RE", "BLOCK_RE[date]", "TERMS[products][card]", "SIGN_OFF_RE",
-                 "SIGN_OFF_BOXES_RE", "LABEL_RE", "PLACEHOLDER_RE", "RECT_PRODUCT_RE", "PROSE_RE"):
+    for name in ("NUMBER_RE", "WS_RE", "TOKEN_RE", "REF_RE", "OBJ_RE", "LITERAL_RUN", "CONTENT_TOKEN",
+                 "JOB_LABEL_RE", "JOB_CODE_RE", "KIT_SLOT_RE", "GAP_RE"):
         assert name in pre, name
-    assert len(pre) >= 60, len(pre)
+    assert len(pre) >= 30, len(pre)
     assert len(labels[SCRIPTS[1]]) >= 9
 
 
@@ -288,30 +287,25 @@ def isolated(code, timeout=120):
 
 
 SHEET_TEXTS = {
-    # what a page's text can hold (a ToUnicode map can give any character, and read_sheet folds only spaces and tabs)
+    # what a page's text can hold (a ToUnicode map can give any character): read for job numbers, line by line, and
+    # tidied (spaces folded, a long run of spaces kept as one column gap)
     "a job label then form feeds": '"Job" + "\\x0c" * 100000 + "q"',
     "a job label then line separators": '"Order no" + "\\u2028" * 100000 + "?"',
-    "a size then vertical tabs": '"85" + "\\x0b" * 100000 + "q"',
-    "a size with mm then form feeds": '"85 mm" + "\\x0c" * 100000 + "q"',
     "a job code with a long run of digits": '"PS" + "1" * 100000 + "a"',
     "a long run of digits": '"1" * 100000',
     "a long run of digits and commas": '"1," * 50000 + "q"',
-    "a date then spaces": '"12" + "\\x0c" * 100000 + "q"',
-    "a thickness then spaces": '"Thickness: 0.76" + "\\x0c" * 100000 + "q"',
-    # round 12: lines read as fields and sign-off blocks, and round sizes beside products
-    "a field label then spaces": '"Hot stamp:" + " " * 100000 + "q"',
-    "many field labels on one line": '"Hot stamp: " * 20000',
-    "an approval field then underscores": '"Client approval: " + "_" * 100000 + "q"',
-    "approval boxes repeated": '"Approved / " * 20000 + "q"',
-    "many lines that each name a sign-off": '"Approved by\\n" * 20000',
-    "many distinct lines": '"\\n".join("Line %d chip card 50 mm round" % i for i in range(20000))',
-    "a round size beside many products": '"chip card " * 20000 + "50 mm round"',
+    "a job label then spaces": '"Job ID: " + " " * 100000 + "PS-1"',
+    "many job labels on one line": '"Job ID: " * 20000',
+    "many lines with a job code": '"\\n".join("PS-%d-%d" % (i, i) for i in range(20000))',
+    "a long run of spaces between words": '"a" + " " * 100000 + "b"',
+    "many column gaps": '"a   " * 50000',
 }
 
 
 @pytest.mark.parametrize("name", sorted(SHEET_TEXTS))
 def test_a_hostile_page_text_is_read_in_linear_time(name):
-    spent = isolated("pre.read_text(%s)" % SHEET_TEXTS[name])
+    text = SHEET_TEXTS[name]
+    spent = isolated("pre.job_numbers([(1, line) for line in (%s).split('\\n')])\npre.tidy(%s)" % (text, text))
     assert spent < 2, "%s: %.1f s" % (name, spent)
 
 
@@ -347,11 +341,55 @@ def test_a_pdf_of_repeated_kit_headings_is_checked_in_well_under_a_second(tmp_pa
     path = tmp_path / ("kit-%d.pdf" % pages)
     path.write_bytes(kit_headings_pdf(pages))
     assert path.stat().st_size < 6000
+    # every page that shows the shared stream is reported, read once (no page's text counts against the file twice)
     spent = isolated("report, code = pre.check(%r)\nassert code == 0 and report['pages'] == %d, report\n"
-                     "assert pre.TEXT_MAX <= 50 * 1000, pre.TEXT_MAX" % (str(path), pages))
+                     "assert len(report['sheet_text']) == %d, len(report['sheet_text'])\n"
+                     "assert pre.TEXT_MAX <= 50 * 1000, pre.TEXT_MAX" % (str(path), pages, pages))
     # read once for every page that shows the same stream, and no more of a page than a proof sheet holds (the
     # largest real one seen holds 3,326 characters): well under a second
     assert spent < 0.6, "%d pages: %.2f s" % (pages, spent)
+
+
+def strings_pdf(pages, strings=50000, tj=True):
+    """Review 13 #3: every page its own content object (the same bytes), each showing 50,000 one-letter strings, in
+    one TJ array or as one Tj each. Each page's strings were kept until the end: 14 s and 443 MB at 24 pages."""
+    import zlib
+    body = b"BT /F1 1 Tf 10 10 Td [" + b"(a)" * strings + b"] TJ ET" if tj else \
+        b"BT /F1 1 Tf 10 10 Td " + b"(a)Tj " * strings + b"ET"
+    content = zlib.compress(body, 9)
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", None,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"]
+    kids = []
+    for _ in range(pages):
+        objs.append(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(content) + content + b"\nendstream")
+        objs.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> "
+                    b"/Contents %d 0 R >>" % len(objs))
+        kids.append(b"%d 0 R" % len(objs))
+    objs[1] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count %d >>" % pages
+    out, offsets = bytearray(b"%PDF-1.7\n"), []
+    for i, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + body + b"\nendobj\n"
+    start = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, start)
+    return bytes(out)
+
+
+@pytest.mark.parametrize("pages,tj", [(24, True), (120, True), (8, False)], ids=["tj-24", "tj-120", "runs-8"])
+def test_a_pdf_of_many_strings_on_many_pages_is_checked_in_seconds_and_bounded_memory(tmp_path, pages, tj):
+    """Each page is laid out as soon as it is read and its strings dropped; each string shown counts against the token
+    budget; a file reads FILE_TEXT_MAX characters in all, so pages past it are not read."""
+    path = tmp_path / ("strings-%d.pdf" % pages)
+    path.write_bytes(strings_pdf(pages, tj=tj))
+    assert path.stat().st_size < 60 * 1024
+    run = "report, code = pre.check(%r)\nassert code == 0 and report['pages'] == %d, report\n" % (str(path), pages)
+    spent = isolated(run + "assert report['sheet_text_truncated'] is True")
+    assert spent < 5, "%d pages: %.1f s" % (pages, spent)
+    isolated("import tracemalloc\ntracemalloc.start()\n" + run +
+             "peak = tracemalloc.get_traced_memory()[1]\nassert peak < 16 * 1024 * 1024, peak", timeout=300)
+    # (about 10 MB traced: the strings of the page being read; keeping every page's strings until the end took 31 MB
+    # with the file limit, 443 MB without it)
 
 
 def test_a_hostile_tounicode_map_is_read_in_bounded_memory():

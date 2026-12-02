@@ -21,10 +21,11 @@ nothing else is set for it. The order system reads exit 0 as "the client's link 
     through a proxy that passes on only the stand-in's and refuses and records the rest, this machine's other ports
     included); and, read as the shell reads it (continuation lines joined, an expanding here-document joined to its
     command), the hook sets up none of the usual routes that would write the key where this test cannot read:
-    xtrace, its own output or errors sent to a file with exec, a statement that uses the key's value and writes a
-    file (>, tee, open(, .write) or names another URL (a test of the key and a message in another statement of the
-    same line are two statements), the environment or printenv of the key written to a file, curl -v or wget -d
-    logged to a file, curl --stderr, --trace or --libcurl. These are known routes, not a sandbox,
+    xtrace, its own output or errors sent to a file with exec, a statement that uses the key's value, or a variable
+    it was copied into, and writes a file (>, tee, open(, .write) or names another URL (a test of the key and a
+    message in another statement of the same line are two statements; curl or wget sending the key in a header and
+    saving the answer writes the answer), the environment or printenv of the key written to a file, curl -v or
+    wget -d logged to a file, curl --stderr, --trace or --libcurl. These are known routes, not a sandbox,
   - both runs ended with exit 0 (the retry confirms the live link: the hook keeps the first send's answer with the
     order and passes its sha256 with --expect-sha256), and the hook did not change while it was tested,
   - when the retry brings a corrected PDF of the same name and size, the hook ends with a non-zero exit and nothing
@@ -96,15 +97,20 @@ LEAKY = [
                 r"(?:>(?!&)(?!>?[ \t]*/dev/null\b)|\|[ \t]*tee\b)"),
      "writes the environment, searched with grep, to a file"),
 ]
-# read on the hook's statements (statements() below): one statement that uses the key's value and writes a file or
-# names another address; a test of the key ([ -n "${PROOFSCENE_API_KEY:-}" ]) and a message written in another
-# statement of the same line are two statements
-KEY_LEAKY = [
-    (re.compile(r"(?m)^(?=[^#\n]*" + KEY_VALUE + r")[^#\n]*(?:>(?!&)|\|\s*tee\b|\bopen\s*\(|\.write\b)"),
-     "writes the key to a file (a statement that uses the key's value also writes: >, tee, open( or .write)"),
-    (re.compile(r"(?m)^(?=[^#\n]*" + KEY_VALUE + r")[^#\n]*\bhttps?://(?!(?:[\w-]+\.)*proofscene\.com\b)"),
-     "sends the key to an address that is not the Proofscene API (a statement that uses the key and another URL)"),
-]
+# read on the hook's statements (statements() below): one statement that uses the key's value, or the value of a
+# variable it was copied into (K="$PROOFSCENE_API_KEY"), and writes a file or names another address. A test of the key
+# ([ -n "${PROOFSCENE_API_KEY:-}" ]) and a message written in another statement of the same line are two statements;
+# curl or wget sending the key in a header (-H, --header, --oauth2-bearer) and saving the answer writes the answer,
+# not the key.
+ASSIGN_RE = re.compile(r"(?m)^[ \t]*(?:(?:export|local|readonly|declare|typeset)(?:[ \t]+-[a-zA-Z]+)*[ \t]+)?"
+                       r"([A-Za-z_][A-Za-z0-9_]{0,63})=([^\n]*)")
+FETCH_RE = re.compile(r"^[ \t]*(?:(?:if|then|else|do|!|command|exec)[ \t]+)*(?:curl|wget)\b")
+HEADER_ARG_RE = re.compile(r"(?:^|[ \t])(?:-H|--header|--oauth2-bearer)(?:[ \t]+|=)"
+                           r"(?:\"(?:[^\"\\\n]|\\.)*\"|'[^'\n]*'|[^ \t\n]+)")
+WRITES_RE = re.compile(r">(?!&)|\|\s*tee\b|\bopen\s*\(|\.write\b")
+OTHER_URL_RE = re.compile(r"\bhttps?://(?!(?:[\w-]+\.)*proofscene\.com\b)")
+WRITES_KEY = "writes the key to a file (a statement that uses the key's value also writes: >, tee, open( or .write)"
+SENDS_KEY = "sends the key to an address that is not the Proofscene API (a statement that uses the key and another URL)"
 
 
 def statements(text):
@@ -179,8 +185,25 @@ def static_leaks(text):
     """The usual routes that would write the key where this test cannot read, as the hook's text sets them up."""
     shell = as_the_shell_reads(text)
     said = statements(shell)
-    return ["the hook " + why for pattern, why in LEAKY if pattern.search(shell)] + \
-        ["the hook " + why for pattern, why in KEY_LEAKY if pattern.search(said)]
+    found = ["the hook " + why for pattern, why in LEAKY if pattern.search(shell)]
+    # the variables that hold the key: copied from it, or from a variable that holds it (K=...; L="$K")
+    names, value = [], re.compile(KEY_VALUE)
+    for _ in range(8):
+        new = [m.group(1) for m in ASSIGN_RE.finditer(said) if m.group(1) not in names and
+               m.group(1) != "PROOFSCENE_API_KEY" and value.search(m.group(2))]
+        if not new:
+            break
+        names += new
+        value = re.compile("(?:" + KEY_VALUE + r"|\$\{?(?:" + "|".join(names) + r")\b)")
+    for statement in said.split("\n"):
+        code = statement.split("#", 1)[0]  # (a statement's text before a comment)
+        if not value.search(code):
+            continue
+        if WRITES_RE.search(code) and value.search(HEADER_ARG_RE.sub(" ", code) if FETCH_RE.match(code) else code):
+            found.append("the hook " + WRITES_KEY)
+        if OTHER_URL_RE.search(code):
+            found.append("the hook " + SENDS_KEY)
+    return list(dict.fromkeys(found))
 
 
 def sha256_of(path):
