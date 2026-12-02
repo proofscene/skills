@@ -24,7 +24,7 @@ sheets and blank templates: https://proofscene.com/proof-kit/?ref=skill-print-pr
 | Artwork | Every printed surface at true proportion: front and back, every panel, every version |
 | Die line or keyline | In a distinct non-printing color, labelled as such |
 | Specification | Finished size, flat size (folded work), substrate, printed sides (for example 4/1), quantity, process |
-| Color and ink | CMYK builds, every spot color by its Pantone reference, special inks (metallic, fluorescent, opaque white) |
+| Color and ink | CMYK builds, every spot color by its Pantone reference, special inks (metallic, fluorescent, opaque white); an engraved product with no printing needs none |
 | Finishing | Lamination and which sides; spot UV, foil and embossing with their exact areas; die cutting and creasing |
 | Sign-off | Approver, role, company, date, the version approved, and the options: approved, approved with changes, new proof |
 

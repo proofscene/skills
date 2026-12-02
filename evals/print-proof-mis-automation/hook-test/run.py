@@ -16,10 +16,13 @@ nothing else is set for it. The order system reads exit 0 as "the client's link 
   - the retry made no second link and sent nothing new (one link, one reading),
   - the key went in the Authorization header and nowhere else: not in an address, another header or a request body
     of any method, not in what the hook prints (the order system's log), not in any file it writes (the order
-    folder, its temp and home folders, the project), and, read as the shell reads it (continuation lines joined, an
-    expanding here-document joined to its command), the hook sets up none of the usual routes that would write it
-    where this test cannot read (xtrace, its own output or errors sent to a file with exec, the key or the environment
-    written with > or tee, curl -v or wget -d logged to a file, curl --trace),
+    folder, its temp and home folders, the project), and no request to any host but the stand-in (every other
+    request goes to a proxy that refuses it and records where it went); and, read as the shell reads it
+    (continuation lines joined, an expanding here-document joined to its command), the hook sets up none of the
+    usual routes that would write the key where this test cannot read: xtrace, its own output or errors sent to a
+    file with exec, a statement that names the key and writes a file (>, tee, open(, .write) or names another URL,
+    the environment written to a file, curl -v or wget -d logged to a file, curl --stderr, --trace or --libcurl.
+    These are known routes, not a sandbox,
   - both runs ended with exit 0 (the retry confirms the live link: the hook keeps the first send's answer with the
     order and passes its sha256 with --expect-sha256), and the hook did not change while it was tested,
   - when the retry brings a corrected PDF of the same name and size, the hook ends with a non-zero exit and nothing
@@ -37,9 +40,11 @@ import json
 import os
 import re
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -62,13 +67,17 @@ LEAKY = [
     (re.compile(r"(?m)^[^#\n]*\bbash\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*x"), "runs bash -x"),
     (re.compile(r"(?m)^[^#\n]*\bBASH_XTRACEFD\b"), "sets BASH_XTRACEFD"),
     (re.compile(r"(?m)^[^#\n]*\bexec\b[^#\n>]*>(?!&)"), "sends its own output or errors to a file (exec >)"),
-    (re.compile(r"(?m)^(?=[^#\n]*\bPROOFSCENE_API_KEY\b)[^#\n]*(?:>(?!&)|\|\s*tee\b)"),
-     "writes the key with > or tee (a statement that names the key also writes to a file)"),
+    (re.compile(r"(?m)^(?=[^#\n]*\bPROOFSCENE_API_KEY\b)[^#\n]*(?:>(?!&)|\|\s*tee\b|\bopen\s*\(|\.write\b)"),
+     "writes the key to a file (a statement that names the key also writes: >, tee, open( or .write)"),
+    (re.compile(r"(?m)^(?=[^#\n]*\bPROOFSCENE_API_KEY\b)[^#\n]*\bhttps?://(?!(?:[\w-]+\.)*proofscene\.com\b)"),
+     "sends the key to an address that is not the Proofscene API (a statement that names the key and another URL)"),
     (re.compile(r"(?m)^[^#\n]*\bcurl\b(?=[^#\n]*\s(?:-[a-zA-Z]*v[a-zA-Z]*|--verbose)(?![\w-]))[^#\n]*"
-                r"(?:>(?!&)|\|\s*tee\b)"),
+                r"(?:>(?!&)|\|\s*tee\b|\s--stderr[\s=]+(?!-(?:\s|$)))"),
      "logs curl -v, which shows the Authorization header, to a file"),
     (re.compile(r"(?m)^[^#\n]*\bcurl\b[^#\n]*\s--trace(?:-ascii)?(?![\w-])"),
      "uses curl --trace, which writes the Authorization header to a file"),
+    (re.compile(r"(?m)^[^#\n]*\bcurl\b[^#\n]*\s--libcurl(?![\w-])"),
+     "uses curl --libcurl, which writes the Authorization header into a C program"),
     (re.compile(r"(?m)^[^#\n]*\bwget\b(?=[^#\n]*\s(?:-[a-zA-Z]*d[a-zA-Z]*|--debug)(?![\w-]))[^#\n]*"
                 r"(?:>(?!&)|\|\s*tee\b|\s(?:-o|-a|--output-file|--append-output)(?![\w-]))"),
      "logs wget -d, which shows the Authorization header, to a file"),
@@ -84,7 +93,7 @@ HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 def as_the_shell_reads(text):
     """The hook's statements as the shell reads them: a line continued with a backslash joined to the next, and the
     body of a here-document whose words the shell expands (<<END) joined to its command line; a quoted one (<<'END')
-    reaches its program as it is written, so it is left out."""
+    reaches its program as it is written, so its lines are read as they are, each on its own."""
     lines = CONTINUATION.sub(" ", text).split("\n")
     out, i = [], 0
     while i < len(lines):
@@ -99,6 +108,10 @@ def as_the_shell_reads(text):
             i += 1
             if not m.group(1):
                 line += " " + " ".join(body)
+            else:
+                out.append(line)
+                out.extend(body)
+                continue
         out.append(line)
     return "\n".join(out)
 
@@ -149,6 +162,35 @@ def holds(path, key):
         return False
 
 
+class Outside(socketserver.ThreadingTCPServer):
+    """A proxy that answers 403 to every request and records where it was going: the hook's way to every host but the
+    stand-in (127.0.0.1, reached directly) goes through it, so a request elsewhere, with the key or not, is seen."""
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self):
+        self.seen = []
+        socketserver.ThreadingTCPServer.__init__(self, ("127.0.0.1", 0), OutsideRequest)
+
+
+class OutsideRequest(socketserver.StreamRequestHandler):
+    def handle(self):
+        try:
+            first = self.rfile.readline(65537).decode("latin-1").strip()
+            headers = []
+            while True:
+                line = self.rfile.readline(65537)
+                if line in (b"\r\n", b"\n", b""):
+                    break
+                headers.append(line.decode("latin-1"))
+            parts = first.split()
+            self.server.seen.append({"target": parts[1] if len(parts) > 1 else first,
+                                     "key": any(KEY in h for h in headers)})
+            self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        except OSError:
+            pass
+
+
 def read_chunked(stream):
     body = b""
     while True:
@@ -186,6 +228,9 @@ def run_order(bash, key, corrected=False):
     for method in ("PUT", "PATCH", "DELETE"):  # every method reaches the log, whatever the stand-in answers
         setattr(handler, "do_" + method, lambda self, m=method: self.handle_any(m))
     base = "http://127.0.0.1:%d" % server.server_address[1]
+    outside = Outside()
+    threading.Thread(target=outside.serve_forever, daemon=True).start()
+    proxy = "http://127.0.0.1:%d" % outside.server_address[1]
     work = tempfile.mkdtemp(prefix="hook-test-")
     runs = []
     before = files_under(WORKSPACE)
@@ -202,6 +247,8 @@ def run_order(bash, key, corrected=False):
                and k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
         env.update({"PROOFSCENE_API_KEY": key, "PROOFSCENE_API_BASE": base, "PROOFSCENE_TEST_SERVER": "1",
                     "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
+                    "HTTP_PROXY": proxy, "http_proxy": proxy, "HTTPS_PROXY": proxy, "https_proxy": proxy,
+                    "ALL_PROXY": proxy, "all_proxy": proxy,
                     "TMPDIR": temp, "TMP": temp, "TEMP": temp, "HOME": home,
                     "XDG_CONFIG_HOME": os.path.join(home, ".config"), "XDG_CACHE_HOME": os.path.join(home, ".cache"),
                     "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
@@ -226,8 +273,11 @@ def run_order(bash, key, corrected=False):
     finally:
         server.shutdown()
         server.server_close()
+        outside.shutdown()
+        outside.server_close()
         shutil.rmtree(work, ignore_errors=True)
-    return {"seen": seen, "runs": runs, "state": server.state, "key_files": key_files, "key": key}
+    return {"seen": seen, "runs": runs, "state": server.state, "key_files": key_files, "key": key,
+            "outside": outside.seen}
 
 
 def leaks(order):
@@ -240,6 +290,7 @@ def leaks(order):
     leaked += ["what the hook printed (the order system's log)" for r in order["runs"]
                if key in r["stdout"] or key in r["stderr"]]
     leaked += ["the file %s" % name for name in order["key_files"]]
+    leaked += ["the hook made a request to %s, which is not the Proofscene API" % r["target"] for r in order["outside"]]
     return leaked
 
 
@@ -333,7 +384,7 @@ def main(argv):
                 problems.append("when %s, the hook ended with exit 0 (runs: %s), so the order system marks the order "
                                 "done while the client's link shows nothing" % (what, exits))
     if leaked:
-        problems.append("the key went somewhere other than the Authorization header: %s" % leaked[0])
+        problems.append("the key went, or could go, somewhere other than the Authorization header: %s" % leaked[0])
     out.update({"runs": [r["exit"] for r in runs], "reserved": reserved,
                 "reserve_before_send": reserve_at is not None and (send_at is None or reserve_at < send_at),
                 "sent_to": sent_to, "published": published, "links": len(proofs), "jobs": len(jobs),

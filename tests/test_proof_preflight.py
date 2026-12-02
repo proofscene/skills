@@ -566,10 +566,12 @@ def test_hosted_sample_proof_sheet(tmp_path):
     assert s["formats_named"] == ["CR80 card (ISO ID-1)"] and s["thickness_mm"] == 1.8
     assert r["faces"]["front_named"] and r["faces"]["back_named"]
     assert r["next"]["with_key"][-2:] == ["--slug", "PS-2610-ALD-01"]
-    # Proofscene's own sample reads in 3D as it is; as a client record it still lacks the colour build and sign-off
+    # Proofscene's own sample reads in 3D as it is; as a client record it still lacks a sign-off block. It is laser
+    # engraved cherry wood with an NFC chip (round 10: the kit's legend is not its finishes, and no colour build is
+    # asked of an engraved card with no printing)
+    assert s["finishes_named"] == ["chip", "engraving"] and s["unprinted"] is True and s["proof_kit"] is True
     assert r["uploadable"] is True and r["ready"] is False
-    assert r["to_add"] == ["Add the colours: CMYK or the Pantone references.",
-                           "Add a sign-off block for the client's approval."]
+    assert r["to_add"] == ["Add a sign-off block for the client's approval."]
 
 
 def test_the_skill_says_what_uploadable_and_ready_mean():
@@ -685,3 +687,130 @@ def test_showing_one_string_stops_when_the_page_text_is_full():
     out = []
     reader.show(gs, b"A" * (mod.TEXT_MAX * 3), out)
     assert len(out) <= mod.TEXT_MAX + 2
+
+
+# ---------------------------------------------------------------- round 10: a Proof Kit sheet's own effects
+
+# the legend every Proof Kit sheet prints, as the sheet lays it out: every effect the kit offers
+KIT_LEGEND = [b"Cut and shape", b"Cut line and holes", b"Fold line", b"Perforation", b"Antenna (X-ray)", b"Shine",
+              b"Raised gloss UV", b"Gold foil", b"Silver foil", b"Holographic foil", b"Metallic ink", b"Parts",
+              b"Signature panel", b"Scratch-off panel", b"Hologram patch", b"Magnetic stripe", b"Personalize",
+              b"CO2 laser engraving", b"Fiber laser engraving", b"Thermal print", b"Inkjet (DoD)", b"Embossing"]
+
+
+def kit_sheet(tmp_path, effects, product, material, edge_foil=b"No", job=b"PS-2610-ALD-01", legend_first=True):
+    """A one-page Proof Kit-style sheet: the F/B labels, the instructions, the legend, the sheet's own effect lines
+    and its spec block, in the order the hosted sheets' text reads."""
+    labels = [b"Front"] + [b"F%d" % i for i in range(1, 9)] + [b"Back Shown turned over like a page"] + \
+        [b"B%d" % i for i in range(1, 9)]
+    howto = [b"Replace the artwork", b"Your design goes on the Artwork", b"layers, front and back.", b"Add an effect",
+             b"Name it on a free line, then draw it", b"in that line's color on the same side.", b"Upload the PDF",
+             b"Save as PDF and drop it into the", b"Proofscene 3D Studio.", b"Proof Date Scale", b"1:1"]
+    spec = [product, job + b" 21 Oct 2026", b"Material", material, b"Thickness", b"1.8 mm", b"Edge color",
+            b"Natural wood", b"Metallic edge foil", edge_foil]
+    lines = labels + howto + (KIT_LEGEND + effects if legend_first else effects + KIT_LEGEND) + spec
+    objs = text_page(dict(EMBEDDED_ARIAL), lines)
+    code, r, _ = run(write(tmp_path, "kit.pdf", build(objs)))
+    assert code == 0
+    return r
+
+
+def test_a_proof_kit_sheet_names_only_its_own_effects(tmp_path):
+    """The Alder sample read the legend as its finishes: 11 named, 2 real (laser engraving and the NFC chip), and asked
+    an ink-free cherry wood card for CMYK or Pantone colours."""
+    r = kit_sheet(tmp_path, [b"Laser engraving", b"Contactless chip (NFC)", b"Laser engraving"],
+                  b"Cherry wood key card, 85.6 x 54.0 mm, contactless", b"Cherry wood")
+    s = r["sheet"]
+    assert s["proof_kit"] is True and s["unprinted"] is True
+    assert s["finishes_named"] == ["chip", "engraving"], s["finishes_named"]
+    assert {"key card", "card"} <= set(s["products_named"])
+    assert s["carries"]["finishing"] is True and s["carries"]["colour"] is False
+    assert r["to_add"] == ["Add a sign-off block for the client's approval."], r["to_add"]
+
+
+@pytest.mark.parametrize("legend_first", [True, False])
+def test_an_effect_named_like_a_legend_line_still_counts(tmp_path, legend_first):
+    """Meridian's own lines include Gold foil, Raised gloss UV and Embossing (gold tipping), which the legend also
+    lists: one copy is the sheet's, wherever it comes in the text."""
+    r = kit_sheet(tmp_path, [b"Full color print (CMYK)", b"Semi-matte lamination", b"Gold foil", b"Raised gloss UV",
+                             b"Holographic foil", b"Embossing (gold tipping)", b"Thermal print (silver)",
+                             b"Contact chip (6-pin, gold)", b"Magnetic stripe (HiCo)", b"Signature panel",
+                             b"Hologram patch", b"Fiber laser engraving", b"Inkjet (DoD)", b"Contactless chip (NFC)"],
+                  b"PVC payment card, 85.6 x 54.0 mm, chip and contactless", b"PVC", legend_first=legend_first)
+    s = r["sheet"]
+    assert set(s["finishes_named"]) == {"foil", "spot UV", "lamination", "embossing", "magnetic stripe", "chip",
+                                        "signature panel", "hologram", "engraving"}, s["finishes_named"]
+    assert "scratch-off" not in s["finishes_named"] and "perforation" not in s["finishes_named"]
+    assert "unprinted" not in s and s["carries"]["colour"] is True
+
+
+def test_the_blank_template_and_the_edge_foil_field(tmp_path):
+    r = kit_sheet(tmp_path, [b"Full color print (CMYK)", b"High gloss lamination", b"Full color print (CMYK)",
+                             b"High gloss lamination"], b"PVC card, 85.6 x 54.0 mm,", b"PVC", job=b"")
+    assert r["sheet"]["finishes_named"] == ["lamination"] and r["sheet"]["proof_kit"] is True
+    # the field says Yes: an edge foil
+    r = kit_sheet(tmp_path, [b"Laser engraving"], b"Cherry wood key card, 85.6 x 54.0 mm", b"Cherry wood",
+                  edge_foil=b"Yes")
+    assert r["sheet"]["finishes_named"] == ["foil", "engraving"]
+
+
+def test_any_other_sheet_is_read_as_it_is(tmp_path):
+    """A sheet without the kit's legend: every finish it names counts, and an engraved one with no printing named is
+    not asked for a colour build; one that also names printing is."""
+    objs = text_page({}, [b"Job ID: BRM-2611", b"Customer: Harbor Hotel", b"FRONT", b"BACK", b"Walnut wood key card "
+                          b"85.6 x 54 mm", b"Material: walnut 1.8 mm thick", b"Laser engraving both sides, NFC chip",
+                          b"Cut line shown in magenta", b"Approved by:"])
+    code, r, _ = run(write(tmp_path, "wood.pdf", build(objs)))
+    s = r["sheet"]
+    assert "proof_kit" not in s and s["unprinted"] is True and set(s["finishes_named"]) == {"engraving", "chip"}
+    assert not any("colours" in t for t in r["to_add"]), r["to_add"]
+    objs = text_page({}, [b"Job ID: BRM-2611", b"FRONT", b"BACK", b"PVC key card 85.6 x 54 mm", b"Material: PVC",
+                          b"Laser engraving and UV print", b"Approved by:"])
+    code, r, _ = run(write(tmp_path, "pvc.pdf", build(objs)))
+    assert "unprinted" not in r["sheet"]
+    assert "Add the colours: CMYK or the Pantone references." in r["to_add"]
+
+
+@pytest.mark.parametrize("text,d", [(b"Bamboo casino chip, 50.8 mm round, contactless", 50.8),
+                                    (b"Badge \xd8 38 mm", 38.0), (b"Coin, diameter 40 mm", 40.0)])
+def test_a_round_product_names_its_size_by_its_diameter(tmp_path, text, d):
+    objs = text_page({}, [b"Job ID: BRM-2611", b"FRONT", b"BACK", text, b"Material: bamboo"])
+    code, r, _ = run(write(tmp_path, "round.pdf", build(objs)))
+    sizes = r["sheet"]["sizes_named"]
+    assert sizes and sizes[0]["diameter_mm"] == d and sizes[0]["w_mm"] == sizes[0]["h_mm"] == d
+    assert r["sheet"]["carries"]["specification"] is True
+
+
+# every sheet hosted under proofscene.com/proofkit/sheets/, read by hand: the effects on its numbered lines
+HOSTED_SHEETS = {
+    "alder-house-cherry-card": (["chip", "engraving"], True),
+    "aurevane-bamboo-casino-chip": (["chip", "engraving"], True),
+    "avium-cherry-sim-fob": (["chip", "engraving"], True),
+    "bluewake-pearl-pick-tag": (["lamination", "chip"], False),
+    "card-template": (["lamination"], False),
+    "hesper-crystal-pay-fob": (["lamination", "chip"], False),
+    "key-fob-template": (["lamination"], False),
+    "meridian-payment-card": (["foil", "spot UV", "lamination", "embossing", "magnetic stripe", "chip",
+                               "signature panel", "hologram", "engraving"], False),
+    "nivo-transit-card": (["lamination", "magnetic stripe", "chip"], False),
+    "velmara-room-key-tag": (["lamination", "chip"], False),
+    "ventoro-key-card": (["lamination", "magnetic stripe", "chip"], False),
+}
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("name", sorted(HOSTED_SHEETS))
+def test_every_hosted_proof_kit_sheet_names_its_own_finishes(tmp_path, name):
+    req = urllib.request.Request("https://proofscene.com/proofkit/sheets/%s.pdf" % name,
+                                 headers={"User-Agent": "proofscene-skills-tests"})
+    with urllib.request.urlopen(req, timeout=120) as res:
+        path = write(tmp_path, name + ".pdf", res.read())
+    code, r, _ = run(path)
+    finishes, unprinted = HOSTED_SHEETS[name]
+    s = r["sheet"]
+    assert code == 0 and s["proof_kit"] is True
+    assert s["finishes_named"] == finishes, (name, s["finishes_named"])
+    assert s.get("unprinted", False) is unprinted
+    assert s.get("sizes_named"), name
+    assert not any("colours" in t for t in r["to_add"]), r["to_add"]
+    assert not any("finished size" in t or "finishes" in t for t in r["to_add"]), r["to_add"]
