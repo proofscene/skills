@@ -120,7 +120,8 @@ python3 scripts/logo_wall.py public/logos/*.svg --height 32 --format html
 
 Gives every logo equal visual weight: each is scaled by the square root of its aspect ratio, so a wide wordmark and a
 square mark take the same area. `--format css|html|react|json`, `--grayscale` for gray logos that turn to color on
-hover, `--max-width` to cap very wide marks, `--src-prefix /logos` for the web path. Layout advice:
+hover, `--max-width` to cap very wide marks, `--src-prefix /logos` for the web path (in Git Bash on Windows, start the
+command with `MSYS_NO_PATHCONV=1` so `/logos` arrives as written). Layout advice:
 `references/logo-walls.md`. A wall from a list of websites without a key:
 https://proofscene.com/tools/logo-wall-maker/?ref=skill-logo-finder
 

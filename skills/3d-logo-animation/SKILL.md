@@ -90,6 +90,9 @@ python3 scripts/embed_snippet.py public/media/acme-logo.glb --usdz public/media/
 python3 scripts/embed_snippet.py signature/acme-spin.gif --use email
 ```
 
+On Windows in Git Bash, start a command whose `--poster` or `--src-prefix` begins with `/` with `MSYS_NO_PATHCONV=1`, so
+Git Bash passes the web path on as written.
+
 - Hero video: `<video autoplay muted loop playsinline poster>` with the real width and height.
 - GLB or USDZ: `<model-viewer>` pinned to version 4.4.0, with AR on Android and iPhone.
 - GIF: sized for the page, or for an email signature (shown 320 px wide or smaller; the script prints an `ffmpeg`

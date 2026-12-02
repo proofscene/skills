@@ -44,13 +44,57 @@ EPILOG = """exit codes:
   2  the file is missing, cut off, empty or damaged (a video without a video track and its frames, a GIF or PNG
      without its image data or end, a GLB without a glTF 2.0 asset and a mesh, a USDZ that is not an uncompressed,
      aligned ZIP with a USD scene first), or its type is not one of MP4, WebM, MOV, GIF, PNG, GLB or USDZ; also a
-     --usdz file that does not exist or is not a USDZ
+     --usdz file that does not exist or is not a USDZ, and a --poster or --src-prefix that is a path on this
+     computer (in Git Bash, a value that starts with / and is not under Git's own folder: put
+     MSYS_NO_PATHCONV=1 in front of the command)
 
 examples:
   python3 embed_snippet.py public/media/logo-1920x1080.mp4 --poster /media/logo-poster.png
   python3 embed_snippet.py public/media/logo.glb --usdz public/media/logo.usdz --alt "Acme logo in 3D"
   python3 embed_snippet.py signature/logo-spin.gif --use email
 """
+
+
+_DRIVE_PATH_RE = re.compile(r"[A-Za-z]:[\\/]")
+WEB_PATH_EXAMPLES = {"--poster": "/media/acme-logo.png", "--src-prefix": "/logos"}
+
+
+def _msys_roots():
+    """Where Git Bash (MSYS) puts / on this computer, most certain first: what cygpath says, the folder above $EXEPATH
+    (Git Bash sets it to <Git>\\bin), then the usual Git for Windows installs."""
+    roots = []
+    cygpath = shutil.which("cygpath")
+    if cygpath:
+        try:
+            said = subprocess.run([cygpath, "-m", "/"], capture_output=True, text=True, timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            said = ""
+        if said:
+            roots.append(said)
+    if os.environ.get("EXEPATH"):
+        roots.append(os.path.dirname(os.environ["EXEPATH"].rstrip("\\/")))
+    for base in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        if os.environ.get(base):
+            roots.append(os.path.join(os.environ[base], "Git"))
+    if os.environ.get("LOCALAPPDATA"):
+        roots.append(os.path.join(os.environ["LOCALAPPDATA"], "Programs", "Git"))
+    return [r.replace("\\", "/").rstrip("/") + "/" for r in roots]
+
+
+def web_path_arg(value, option):
+    """(the web path as written, a note or None). Git Bash on Windows rewrites an argument that starts with / into a
+    path on this computer before python starts (/logos arrives as C:/Program Files/Git/logos); a value under Git's own
+    folder is turned back. ValueError for any other path on this computer: it cannot be the web path meant."""
+    if not value or not _DRIVE_PATH_RE.match(value):
+        return value, None
+    written = value.replace("\\", "/")
+    for root in _msys_roots():
+        if (written + "/").lower().startswith(root.lower()):
+            fixed = "/" + written[len(root):]
+            return fixed, "Git Bash rewrote %s %s as %s; it is read as %s" % (option, fixed, value, fixed)
+    raise ValueError("%s %s is a path on this computer, not a web path. Git Bash rewrites a value that starts with / "
+                     "before the script sees it: run the command with MSYS_NO_PATHCONV=1 in front, or give the web "
+                     "path the page uses, such as %s" % (option, value, WEB_PATH_EXAMPLES.get(option, "/logos")))
 
 
 def web_src(path, prefix):
@@ -1212,6 +1256,16 @@ def main(argv=None):
     p.add_argument("--src-prefix", help="the web path the file is served from (default: the path without public/ or static/)")
     p.add_argument("--version", action="version", version="%(prog)s " + VERSION)
     args = p.parse_args(argv)
+    for option in ("--poster", "--src-prefix"):
+        attr = option[2:].replace("-", "_")
+        try:
+            value, note = web_path_arg(getattr(args, attr), option)
+        except ValueError as e:
+            sys.stderr.write("%s: %s\n" % (p.prog, e))
+            return 2
+        setattr(args, attr, value)
+        if note:
+            sys.stderr.write("%s: %s\n" % (p.prog, note))
 
     path = args.file
     if not os.path.isfile(path):
