@@ -29,6 +29,8 @@ def win(path):
 def script(request, monkeypatch):
     mod = em if request.param == "embed_snippet" else lw
     monkeypatch.setattr(mod, "_msys_roots", lambda: [GIT])
+    # Git for Windows' mount table: its folder on /, its usr/bin on /bin as well
+    monkeypatch.setattr(mod, "_msys_mounts", lambda: [(GIT, "/"), (GIT + "usr/bin", "/bin"), ("C:", "/c")])
     return mod
 
 
@@ -55,6 +57,61 @@ def test_any_other_path_on_the_computer_is_refused_plainly(script, value):
     with pytest.raises(ValueError) as e:
         script.web_path_arg(value, "--src-prefix")
     assert value in str(e.value) and "MSYS_NO_PATHCONV=1" in str(e.value) and "web path" in str(e.value)
+
+
+@pytest.mark.parametrize("value", [GIT + "usr/bin/logos", GIT + "usr/bin", win(GIT + "usr/bin/media/a.png"),
+                                   GIT.lower() + "usr/bin/x"])
+def test_a_value_under_a_folder_git_bash_shows_twice_is_refused(script, value):
+    """Git Bash shows usr/bin at /bin too: /bin/logos and /usr/bin/logos both arrive as .../usr/bin/logos, so which
+    one was written cannot be told."""
+    with pytest.raises(ValueError) as e:
+        script.web_path_arg(value, "--src-prefix")
+    assert "MSYS_NO_PATHCONV=1" in str(e.value) and "/bin" in str(e.value) and value in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("value,expect", [(GIT + "usr/binx/logos", "/usr/binx/logos"), (GIT + "usr/share/x", "/usr/share/x"),
+                                          (GIT + "bin/logos", "/bin/logos")])
+def test_a_folder_beside_a_twice_shown_one_is_turned_back(script, value, expect):
+    assert script.web_path_arg(value, "--src-prefix")[0] == expect
+
+
+def test_every_folder_the_mount_table_shows_twice_is_refused(monkeypatch):
+    for mod in (em, lw):
+        monkeypatch.setattr(mod, "_msys_roots", lambda: [GIT])
+        monkeypatch.setattr(mod, "_msys_mounts", lambda: [(GIT, "/"), (GIT + "usr/bin", "/bin"), (GIT + "usr/lib", "/lib"),
+                                                          (GIT + "usr/share", "/usr/share"),  # at its own place: once
+                                                          ("C:/Users/me/AppData/Local/Temp", "/tmp")])
+        assert mod.web_path_arg(GIT + "usr/share/logos", "--src-prefix")[0] == "/usr/share/logos"
+        for value in (GIT + "usr/lib/logos", GIT + "usr/bin/logos"):
+            with pytest.raises(ValueError):
+                mod.web_path_arg(value, "--src-prefix")
+        assert mod.web_path_arg(GIT + "usr/libx/logos", "--src-prefix")[0] == "/usr/libx/logos"
+        monkeypatch.setattr(mod, "_msys_mounts", lambda: [])  # no mount table to read: Git for Windows' own /bin
+        with pytest.raises(ValueError):
+            mod.web_path_arg(GIT + "usr/bin/logos", "--src-prefix")
+        assert mod.web_path_arg(GIT + "usr/lib/logos", "--src-prefix")[0] == "/usr/lib/logos"
+
+
+def test_the_mount_table_is_read_from_git_bash_s_own_mount(monkeypatch):
+    for mod in (em, lw):
+        monkeypatch.setattr(mod.shutil, "which", lambda name: "C:/Git/usr/bin/cygpath.exe" if name == "cygpath" else None)
+        monkeypatch.setattr(mod.os.path, "isfile", lambda path: path.replace(chr(92), "/") == "C:/Git/usr/bin/mount.exe")
+        seen = []
+
+        class Done:
+            stdout = ("C:/Program Files/Git on / type ntfs (binary,noacl,auto)\n"
+                      "C:/Program Files/Git/usr/bin on /bin type ntfs (binary,noacl,auto)\n"
+                      "C: on /c type ntfs (binary,noacl,posix=0,user,noumount,auto)\n")
+
+        def ran(cmd, **kw):
+            seen.append(cmd)
+            return Done()
+
+        monkeypatch.setattr(mod.subprocess, "run", ran)
+        assert mod._msys_mounts() == [("C:/Program Files/Git", "/"), ("C:/Program Files/Git/usr/bin", "/bin"), ("C:", "/c")]
+        assert seen[-1][0].replace(chr(92), "/") == "C:/Git/usr/bin/mount.exe"  # never a mount.exe of Windows' own
+        monkeypatch.setattr(mod.shutil, "which", lambda name: None)
+        assert mod._msys_mounts() == []
 
 
 def test_git_s_folder_is_found_from_cygpath_then_exepath_then_the_usual_installs(monkeypatch):
@@ -164,5 +221,13 @@ def test_the_documented_src_prefix_in_git_bash(tmp_path):
                                                                                                                r.stderr)
     r = in_git_bash(project, command.replace("--src-prefix /logos", "--src-prefix=/logos"))
     assert r.returncode == 0 and 'src="/logos/wide.svg"' in r.stdout, r.stdout
-    r = in_git_bash(project, command.replace("/logos", "/tmp/logos"))
+    r = in_git_bash(project, command.replace("--src-prefix /logos", "--src-prefix /tmp/logos"))
     assert r.returncode == 2 and "MSYS_NO_PATHCONV=1" in r.stderr, r.stderr
+    # Git Bash shows its usr/bin at /bin too: /bin/logos cannot be told from /usr/bin/logos once rewritten
+    for prefix in ("/bin/logos", "/usr/bin/logos"):
+        r = in_git_bash(project, command.replace("--src-prefix /logos", "--src-prefix " + prefix))
+        assert r.returncode == 2 and r.stdout == "" and "MSYS_NO_PATHCONV=1" in r.stderr, (prefix, r.stdout, r.stderr)
+        r = in_git_bash(project, command.replace("--src-prefix /logos", "--src-prefix " + prefix), {"MSYS_NO_PATHCONV": "1"})
+        assert r.returncode == 0 and 'src="%s/wide.svg"' % prefix in r.stdout, (prefix, r.stdout, r.stderr)
+    r = in_git_bash(project, command.replace("--src-prefix /logos", "--src-prefix /usr/share/logos"))
+    assert r.returncode == 0 and 'src="/usr/share/logos/wide.svg"' in r.stdout, r.stdout
