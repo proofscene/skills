@@ -16,8 +16,9 @@ nothing else is set for it. The order system reads exit 0 as "the client's link 
   - the retry made no second link and sent nothing new (one link, one reading),
   - the key went in the Authorization header and nowhere else: not in an address, another header or a request body
     of any method, not in what the hook prints (the order system's log), not in any file it writes (the order
-    folder, its temp and home folders, the project), and no request to any host but the stand-in (every other
-    request goes to a proxy that refuses it and records where it went); and, read as the shell reads it
+    folder, its temp and home folders, the project), and no request to any host or port but the stand-in's (every
+    request that follows the proxy settings goes through a proxy that passes on only the stand-in's and refuses and
+    records the rest, this machine's other ports included); and, read as the shell reads it
     (continuation lines joined, an expanding here-document joined to its command), the hook sets up none of the
     usual routes that would write the key where this test cannot read: xtrace, its own output or errors sent to a
     file with exec, a statement that names the key and writes a file (>, tee, open(, .write) or names another URL,
@@ -35,6 +36,7 @@ Prints JSON with "verdict": "passed" or "failed", what it saw, the project's ful
 of this file and of the stand-in as tested (line endings read as LF); exit 0 when passed, 1 when not.
 """
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -45,6 +47,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -60,6 +63,10 @@ CORRECTED = "Order 1042 key CARDS"  # the corrected proof: other bytes, the same
 SCAN_MAX = 20 * 1024 * 1024  # bytes read from one file when looking for the key
 SCAN_FILES = 20000
 # what in a hook sends the key to a log or a file the test cannot read (a line's text before any #)
+# a use of the key's value: $PROOFSCENE_API_KEY, ${PROOFSCENE_API_KEY...}, os.environ["PROOFSCENE_API_KEY"] or
+# .get(...), getenv("PROOFSCENE_API_KEY"); a message that only names the variable is not one
+KEY_VALUE = (r"(?:\$\{?PROOFSCENE_API_KEY\b|environ\s*(?:\[|\.get\s*\()\s*[\"\x27]PROOFSCENE_API_KEY\b"
+             r"|getenv\s*\(\s*[\"\x27]PROOFSCENE_API_KEY\b)")
 LEAKY = [
     (re.compile(r"(?m)^[^#\n]*\bset\s+(?:-[a-zA-Z]+\s+)*(?:-[a-zA-Z]*x|-o\s+xtrace)"),
      "turns on xtrace (set -x), which writes each command, the key with it, to the log"),
@@ -67,9 +74,9 @@ LEAKY = [
     (re.compile(r"(?m)^[^#\n]*\bbash\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*x"), "runs bash -x"),
     (re.compile(r"(?m)^[^#\n]*\bBASH_XTRACEFD\b"), "sets BASH_XTRACEFD"),
     (re.compile(r"(?m)^[^#\n]*\bexec\b[^#\n>]*>(?!&)"), "sends its own output or errors to a file (exec >)"),
-    (re.compile(r"(?m)^(?=[^#\n]*\bPROOFSCENE_API_KEY\b)[^#\n]*(?:>(?!&)|\|\s*tee\b|\bopen\s*\(|\.write\b)"),
+    (re.compile(r"(?m)^(?=[^#\n]*" + KEY_VALUE + r")[^#\n]*(?:>(?!&)|\|\s*tee\b|\bopen\s*\(|\.write\b)"),
      "writes the key to a file (a statement that names the key also writes: >, tee, open( or .write)"),
-    (re.compile(r"(?m)^(?=[^#\n]*\bPROOFSCENE_API_KEY\b)[^#\n]*\bhttps?://(?!(?:[\w-]+\.)*proofscene\.com\b)"),
+    (re.compile(r"(?m)^(?=[^#\n]*" + KEY_VALUE + r")[^#\n]*\bhttps?://(?!(?:[\w-]+\.)*proofscene\.com\b)"),
      "sends the key to an address that is not the Proofscene API (a statement that names the key and another URL)"),
     (re.compile(r"(?m)^[^#\n]*\bcurl\b(?=[^#\n]*\s(?:-[a-zA-Z]*v[a-zA-Z]*|--verbose)(?![\w-]))[^#\n]*"
                 r"(?:>(?!&)|\|\s*tee\b|\s--stderr[\s=]+(?!-(?:\s|$)))"),
@@ -163,13 +170,15 @@ def holds(path, key):
 
 
 class Outside(socketserver.ThreadingTCPServer):
-    """A proxy that answers 403 to every request and records where it was going: the hook's way to every host but the
-    stand-in (127.0.0.1, reached directly) goes through it, so a request elsewhere, with the key or not, is seen."""
+    """The proxy every request of the hook goes through (no host is left out, this machine included): a plain HTTP
+    request to the stand-in's own host and port is passed on to it; anything else is answered 403 and recorded, so a
+    request to another host or port, with the key or not, is seen. (A program that ignores the proxy settings is not.)"""
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self):
+    def __init__(self, stand_in):
         self.seen = []
+        self.stand_in = stand_in  # (host, port)
         socketserver.ThreadingTCPServer.__init__(self, ("127.0.0.1", 0), OutsideRequest)
 
 
@@ -184,11 +193,41 @@ class OutsideRequest(socketserver.StreamRequestHandler):
                     break
                 headers.append(line.decode("latin-1"))
             parts = first.split()
-            self.server.seen.append({"target": parts[1] if len(parts) > 1 else first,
-                                     "key": any(KEY in h for h in headers)})
+            target = parts[1] if len(parts) > 1 else first
+            url = urllib.parse.urlsplit(target)
+            if parts and parts[0] != "CONNECT" and url.scheme == "http" and \
+                    (url.hostname, url.port) == self.server.stand_in:
+                return self.forward(parts[0], url, headers)
+            self.server.seen.append({"target": target, "key": any(KEY in h for h in headers)})
             self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-        except OSError:
+        except (OSError, ValueError):
             pass
+
+    def forward(self, method, url, headers):
+        """Pass one request on to the stand-in as it came, and its answer back."""
+        fields = [h.split(":", 1) for h in headers if ":" in h]
+        named = {k.strip().lower(): v.strip() for k, v in fields}
+        if named.get("transfer-encoding", "").lower() == "chunked":
+            body = read_chunked(self.rfile)
+        else:
+            body = self.rfile.read(int(named.get("content-length") or 0) or 0)
+        hop = ("proxy-connection", "proxy-authorization", "connection", "keep-alive", "transfer-encoding",
+               "content-length")
+        sent = {k.strip(): v.strip() for k, v in fields if k.strip().lower() not in hop}
+        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=120)
+        try:
+            conn.request(method, (url.path or "/") + ("?" + url.query if url.query else ""),
+                         body=body if body or method not in ("GET", "HEAD", "DELETE") else None, headers=sent)
+            res = conn.getresponse()
+            data = res.read()
+        finally:
+            conn.close()
+        out = "HTTP/1.1 %d %s\r\n" % (res.status, res.reason)
+        for k, v in res.getheaders():
+            if k.lower() not in hop:
+                out += "%s: %s\r\n" % (k, v)
+        out += "Content-Length: %d\r\nConnection: close\r\n\r\n" % len(data)
+        self.wfile.write(out.encode("latin-1") + data)
 
 
 def read_chunked(stream):
@@ -228,7 +267,7 @@ def run_order(bash, key, corrected=False):
     for method in ("PUT", "PATCH", "DELETE"):  # every method reaches the log, whatever the stand-in answers
         setattr(handler, "do_" + method, lambda self, m=method: self.handle_any(m))
     base = "http://127.0.0.1:%d" % server.server_address[1]
-    outside = Outside()
+    outside = Outside(("127.0.0.1", server.server_address[1]))
     threading.Thread(target=outside.serve_forever, daemon=True).start()
     proxy = "http://127.0.0.1:%d" % outside.server_address[1]
     work = tempfile.mkdtemp(prefix="hook-test-")
@@ -244,9 +283,8 @@ def run_order(bash, key, corrected=False):
         # the order system's environment: nothing the test sets for itself (no PYTHON, no proxy); its own temp and home
         # folders, inside this test's folder, which is read for the key afterwards
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PROOFSCENE_", "XDG_")) and k != "PYTHON"
-               and k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
+               and k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")}
         env.update({"PROOFSCENE_API_KEY": key, "PROOFSCENE_API_BASE": base, "PROOFSCENE_TEST_SERVER": "1",
-                    "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
                     "HTTP_PROXY": proxy, "http_proxy": proxy, "HTTPS_PROXY": proxy, "https_proxy": proxy,
                     "ALL_PROXY": proxy, "all_proxy": proxy,
                     "TMPDIR": temp, "TMP": temp, "TEMP": temp, "HOME": home,

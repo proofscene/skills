@@ -157,8 +157,8 @@ python3 scripts/proof_preflight.py proofs/CG1042.pdf
    pairs), `fonts` (each one embedded or not), and `sheet`: the `job_number` and the `link_code` to publish under, the
    sizes and formats the sheet names, thickness, products, finishes, and which blocks of a proof sheet it `carries`.
    On a Proofscene Proof Kit sheet (`proof_kit: true`) products and finishes come from its numbered lines, F1 to B8,
-   not from the legend of every effect the kit offers; an engraved product with no printing (`unprinted: true`)
-   needs no colour build.
+   not from the legend of every effect the kit offers, and a kit sheet for an engraved product with no printing
+   (`unprinted: true`) needs no colour build.
    `to_add` lists, in plain words, every block still missing from what a proof sheet holds: the size, stock,
    thickness, die line and finishes the 3D reading uses, and the colour build and sign-off block that complete the
    client's record. `uploadable: true` means Proofscene takes the file as it is (32 MB or less, no password);

@@ -1314,9 +1314,15 @@ def collect_fonts(doc, resources, found, seen, depth=0):
 
 NUM = r"(\d{1,4}(?:[.,]\d{1,3})?)"
 DIM_RE = re.compile(NUM + r"\s*(?:(mm)\s*)?[x×X*]\s*" + NUM + r"(?:\s*(mm))?(?:\s*[x×X*]\s*" + NUM + r"\s*(mm))?")
-# a round product's size: "Ø 50.8 mm", "diameter 50.8 mm", "50.8 mm round"
+# a round product's size: "Ø 50.8 mm", "diameter 50.8 mm", "50.8 mm round", read only on a line that names a round
+# product and no corner, hole, slot or electronics (a card's "3 mm round corners", a tag's "hole Dia. 5 mm" and a
+# card's "NFC chip, antenna Ø 25 mm" are not its size)
 ROUND_RE = re.compile(r"(?i)(?:Ø|⌀|\bdiam(?:eter)?\b|\bdia\.?)\s*" + NUM + r"\s*mm\b|" + NUM
                       + r"\s*mm\s+(?:round|diameter|dia)\b")
+ROUND_PRODUCT_RE = re.compile(r"(?i)\b(?:chips?|coins?|tokens?|badges?|buttons?|coasters?|medals?|medallions?|"
+                              r"discs?|disks?|pucks?|pins?)\b")
+NOT_THE_SIZE_RE = re.compile(r"(?i)corner|radius|radii|\bholes?\b|punch|\bslots?\b|eyelet|grommet|key ?ring|drill|"
+                             r"antenna|\bnfc\b|\brfid\b|inlay|\bmodule\b|\bcoil\b")
 JOB_LABEL_RE = re.compile(r"(?i)\b(?:job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
                           r"(?:id\s*)?[#:.]+\s*([A-Z0-9][A-Z0-9._/-]{2,40})")
 JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}-?\d{3}[A-Z0-9]{0,40}(?:-[A-Z0-9]{1,8}){0,4})\b")
@@ -1355,23 +1361,27 @@ PROOF_KIT_LEGEND = ("cut and shape", "cut line and holes", "fold line", "perfora
                     "signature panel", "scratch-off panel", "hologram patch", "magnetic stripe", "personalize",
                     "co2 laser engraving", "fiber laser engraving", "thermal print", "inkjet (dod)", "embossing")
 NO_VALUES = ("no", "none", "n/a", "-", "\u2013")
-# a printing process named on the sheet, and a way of marking a product with no ink
+# a printing process named on a Proof Kit sheet's own lines, and a way of marking a product with no ink: engraving,
+# etching or wood burning (embossing, debossing and laser cutting are finishes on printed work)
 PRINTED_RE = re.compile(r"(?i)\bprint(?:ed|ing)?\b|\binks?\b|\binkjet\b|\bcmyk\b|pantone|\boffset\b|sublimat")
-UNINKED_RE = re.compile(r"(?i)engrav|\blaser\b|\betch|emboss|deboss|\bburn")
+INK_FREE_RE = re.compile(r"(?i)engrav|\betch|wood ?burn|pyrograph")
 
 
 def own_text(text):
     """The sheet's own words and whether it is a Proof Kit sheet. On a Proof Kit sheet one copy of each legend line is
-    taken out (a copy written on a numbered line stays), and the "Metallic edge foil" field counts as foil only when
-    its value says so. Any other sheet is read as it is."""
+    taken out for each kit sheet in the file (a copy written on a numbered line stays), and the "Metallic edge foil"
+    field counts as foil only when its value says so. Any other sheet is read as it is."""
     lines = [line.strip() for line in text.split("\n")]
     lower = [line.lower() for line in lines]
     if not all(h in lower for h in PROOF_KIT_HEADINGS) or \
             sum(1 for item in PROOF_KIT_LEGEND if item in lower) < len(PROOF_KIT_LEGEND) - 2:
         return text, False
     keep = list(lines)
+    sheets = min(lower.count(h) for h in PROOF_KIT_HEADINGS)  # one legend on each kit sheet in the file
     for item in PROOF_KIT_LEGEND:
-        if item in lower:
+        for _ in range(sheets):
+            if item not in lower:
+                break
             i = lower.index(item)
             keep[i] = lower[i] = None
     for i, line in enumerate(lower):
@@ -1414,7 +1424,7 @@ def read_sheet(text):
         found[key] = m.group(0).strip() if m else None
     sizes, seen = [], set()
     for m in DIM_RE.finditer(flat):
-        if not (m.group(2) or m.group(4)):
+        if not (m.group(2) or m.group(4) or m.group(6)):  # "120 x 80 x 40 mm" names its unit after the depth
             continue
         try:
             w, h = to_float(m.group(1)), to_float(m.group(3))
@@ -1430,14 +1440,17 @@ def read_sheet(text):
         if fmt:
             item["format"] = fmt["name"]
         sizes.append(item)
-    for m in ROUND_RE.finditer(flat):  # a round product (a casino chip, a coin, a badge): its diameter
-        try:
-            d = to_float(m.group(1) or m.group(2))
-        except ValueError:
+    for line in flat.split("\n"):  # a round product (a casino chip, a coin, a badge): its diameter, on its own line
+        if not ROUND_PRODUCT_RE.search(line) or NOT_THE_SIZE_RE.search(line):
             continue
-        if 1 <= d <= 3000 and (d, d) not in seen:
-            seen.add((d, d))
-            sizes.append({"text": m.group(0).strip(), "w_mm": d, "h_mm": d, "diameter_mm": d})
+        for m in ROUND_RE.finditer(line):
+            try:
+                d = to_float(m.group(1) or m.group(2))
+            except ValueError:
+                continue
+            if 1 <= d <= 3000 and (d, d) not in seen:
+                seen.add((d, d))
+                sizes.append({"text": m.group(0).strip(), "w_mm": d, "h_mm": d, "diameter_mm": d})
     jobs = []
     for m in JOB_LABEL_RE.finditer(flat):
         value = m.group(1).rstrip(".,;:")
@@ -1517,7 +1530,8 @@ def check(path, want_text=False):
     own, proof_kit = own_text(text)
     if proof_kit:  # products and finishes from the sheet's own lines, not from the kit's legend
         named = read_sheet(own)[3]
-    unprinted = bool(UNINKED_RE.search(own)) and not PRINTED_RE.search(own)
+    # (decided only on a Proof Kit sheet, from its own lines: any other sheet keeps the colour line)
+    unprinted = proof_kit and bool(INK_FREE_RE.search(own)) and not PRINTED_RE.search(own)
     faces = {"front_named": bool(found["front"]), "back_named": bool(found["back"])}
     if len(artwork) >= 2 and len(artwork) == len(infos):
         pairs, single = [], []

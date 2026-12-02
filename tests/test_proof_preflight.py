@@ -755,15 +755,15 @@ def test_the_blank_template_and_the_edge_foil_field(tmp_path):
 
 
 def test_any_other_sheet_is_read_as_it_is(tmp_path):
-    """A sheet without the kit's legend: every finish it names counts, and an engraved one with no printing named is
-    not asked for a colour build; one that also names printing is."""
+    """A sheet without the kit's legend: every finish it names counts, and it keeps the colour line, engraved or not
+    (round 11: whether a sheet is unprinted is decided only on a Proof Kit sheet, from its own lines)."""
     objs = text_page({}, [b"Job ID: BRM-2611", b"Customer: Harbor Hotel", b"FRONT", b"BACK", b"Walnut wood key card "
                           b"85.6 x 54 mm", b"Material: walnut 1.8 mm thick", b"Laser engraving both sides, NFC chip",
                           b"Cut line shown in magenta", b"Approved by:"])
     code, r, _ = run(write(tmp_path, "wood.pdf", build(objs)))
     s = r["sheet"]
-    assert "proof_kit" not in s and s["unprinted"] is True and set(s["finishes_named"]) == {"engraving", "chip"}
-    assert not any("colours" in t for t in r["to_add"]), r["to_add"]
+    assert "proof_kit" not in s and "unprinted" not in s and set(s["finishes_named"]) == {"engraving", "chip"}
+    assert "Add the colours: CMYK or the Pantone references." in r["to_add"]
     objs = text_page({}, [b"Job ID: BRM-2611", b"FRONT", b"BACK", b"PVC key card 85.6 x 54 mm", b"Material: PVC",
                           b"Laser engraving and UV print", b"Approved by:"])
     code, r, _ = run(write(tmp_path, "pvc.pdf", build(objs)))
@@ -814,3 +814,100 @@ def test_every_hosted_proof_kit_sheet_names_its_own_finishes(tmp_path, name):
     assert s.get("sizes_named"), name
     assert not any("colours" in t for t in r["to_add"]), r["to_add"]
     assert not any("finished size" in t or "finishes" in t for t in r["to_add"]), r["to_add"]
+
+
+# ---------------------------------------------------------------- round 11: conservative on every other sheet
+
+def frame(job, *lines):
+    """The review's frame: job, customer, date, faces, the lines that differ, a die line and a sign-off block."""
+    return ([b"Job ID: " + job, b"Customer: Harbor Hotel", b"Date: 30 Nov 2026", b"FRONT", b"BACK"] + list(lines)
+            + [b"Die line shown in magenta", b"Approved by:"])
+
+
+SHEETS_A_TO_E = {
+    # A to C name no colour build: each must still be told to add the colours, whatever finish or name it carries
+    "A embossed card": (frame(b"BRM-2611", b"Business card 85 x 55 mm", b"Stock: 350 gsm silk",
+                              b"Embossed logo on the front, spot UV on the back"), "colours"),
+    "B Burns Bakery": ([b"Job ID: BRM-2612", b"Customer: Burns Bakery", b"Date: 30 Nov 2026", b"FRONT", b"BACK",
+                        b"Business card 85 x 55 mm", b"Stock: 350 gsm silk", b"Matt lamination, spot UV on the front",
+                        b"Die line shown in magenta", b"Approved by:"], "colours"),
+    "C laser cut window": (frame(b"BRM-2613", b"Folding carton 120 x 80 x 40 mm", b"Board: 350 gsm GC1",
+                                 b"Laser cut window, gloss varnish"), "colours"),
+    # D and E name no finished size: a corner radius or a hole is not the product's size
+    "D round corners": (frame(b"BRM-2614", b"PVC hotel key card, 3 mm round corners", b"Material: PVC",
+                              b"CMYK 4/4, gloss lamination, NFC chip"), "size"),
+    "E tag hole": (frame(b"BRM-2615", b"PVC key tag with a hole, Dia. 5 mm", b"Material: PVC",
+                         b"CMYK 4/4, gloss lamination, NFC chip"), "size"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SHEETS_A_TO_E))
+def test_review_11_sheets_keep_the_advice_they_need(tmp_path, name):
+    lines, missing = SHEETS_A_TO_E[name]
+    code, r, _ = run(write(tmp_path, "sheet.pdf", build(text_page(dict(EMBEDDED_ARIAL), lines))))
+    assert code == 0 and r["ready"] is False and "unprinted" not in r["sheet"], r
+    if missing == "colours":
+        assert "Add the colours: CMYK or the Pantone references." in r["to_add"], r["to_add"]
+    else:
+        assert "Add the finished size and the material or stock." in r["to_add"], r["to_add"]
+        assert not r["sheet"].get("sizes_named"), r["sheet"].get("sizes_named")
+
+
+@pytest.mark.parametrize("text, want", [(b"Folding carton 120 x 80 x 40 mm", (120.0, 80.0, 40.0)),
+                                        (b"Box 120x80x40mm", (120.0, 80.0, 40.0)),
+                                        (b"Mailer box 220 x 160 x 50mm", (220.0, 160.0, 50.0))])
+def test_a_box_size_with_its_unit_after_the_depth_is_read(tmp_path, text, want):
+    """Sheet C of review 11 names its carton as "120 x 80 x 40 mm" and was told to add its finished size."""
+    objs = text_page({}, [b"Job ID: BRM-2613", b"FRONT", b"BACK", text, b"Board: 350 gsm GC1"])
+    code, r, _ = run(write(tmp_path, "box.pdf", build(objs)))
+    sizes = r["sheet"].get("sizes_named") or []
+    assert [(s["w_mm"], s["h_mm"], s.get("d_mm")) for s in sizes] == [want], sizes
+    assert r["sheet"]["carries"]["specification"] is True
+    assert "Add the finished size and the material or stock." not in r["to_add"], r["to_add"]
+
+
+@pytest.mark.parametrize("text", [b"Badge with a 5 mm hole, \xd8 38 mm", b"Coin, 2 mm round corners",
+                                  b"Casino chip, punch Dia. 6 mm", b"Token on a key ring, diameter 30 mm",
+                                  b"Rivets, dia. 5 mm", b"PVC card, NFC chip, antenna \xd8 25 mm",
+                                  b"RFID chip module, diameter 12 mm"])
+def test_a_round_size_beside_a_hole_or_a_corner_is_not_the_products(tmp_path, text):
+    objs = text_page({}, [b"Job ID: BRM-2611", b"FRONT", b"BACK", text, b"Material: PVC"])
+    code, r, _ = run(write(tmp_path, "round.pdf", build(objs)))
+    assert not r["sheet"].get("sizes_named"), r["sheet"].get("sizes_named")
+    assert r["sheet"]["carries"]["specification"] is False
+
+
+def test_two_proof_kit_sheets_in_one_pdf_each_set_their_legend_aside(tmp_path):
+    """Round 11 #4: the Alder and Aurevane sheets in one PDF read 11 finishes, 2 real, and asked for colours."""
+    def page(product):
+        return ([b"Front"] + [b"F%d" % i for i in range(1, 9)] + [b"Back"] + [b"B%d" % i for i in range(1, 9)]
+                + KIT_LEGEND + [b"Laser engraving", b"Contactless chip (NFC)", b"Laser engraving", product,
+                                b"PS-2610-ALD-01 21 Oct 2026", b"Material", b"Cherry wood", b"Edge color",
+                                b"Natural wood", b"Metallic edge foil", b"No"])
+
+    def content(lines):
+        return b"BT /F1 9 Tf 40 500 Td " + b" ".join(b"(%s) Tj 0 -14 Td" % l for l in lines) + b" ET"
+
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox " + box(297, 210) +
+               b" /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+            4: stream(b"", content(page(b"Cherry wood key card, 85.6 x 54.0 mm, contactless"))),
+            8: b"<< /Type /Page /Parent 2 0 R /MediaBox " + box(297, 210) +
+               b" /Resources << /Font << /F1 5 0 R >> >> /Contents 9 0 R >>",
+            9: stream(b"", content(page(b"Bamboo casino chip, 50.8 mm round, contactless")))}
+    objs.update(EMBEDDED_ARIAL)
+    code, r, _ = run(write(tmp_path, "two.pdf", build(objs)))
+    s = r["sheet"]
+    assert code == 0 and r["pages"] == 2 and s["proof_kit"] is True
+    assert s["finishes_named"] == ["chip", "engraving"], s["finishes_named"]
+    assert len(s["sizes_named"]) == 2, s["sizes_named"]  # the card's 85.6 x 54 and the chip's 50.8 mm round
+    assert s["unprinted"] is True and not any("colours" in t for t in r["to_add"]), r["to_add"]
+
+
+def test_an_embossed_kit_sheet_is_not_an_unprinted_one(tmp_path):
+    """Embossing, debossing and laser cutting are finishes on printed work: only engraving, etching or wood burning
+    on a kit sheet's own lines make it unprinted."""
+    r = kit_sheet(tmp_path, [b"Embossing", b"Laser cut window", b"Contactless chip (NFC)"],
+                  b"PVC key card, 85.6 x 54.0 mm", b"PVC")
+    assert "unprinted" not in r["sheet"], r["sheet"]
+    assert "Add the colours: CMYK or the Pantone references." in r["to_add"], r["to_add"]
