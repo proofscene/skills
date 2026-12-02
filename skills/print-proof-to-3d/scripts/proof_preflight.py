@@ -1314,6 +1314,9 @@ def collect_fonts(doc, resources, found, seen, depth=0):
 
 NUM = r"(\d{1,4}(?:[.,]\d{1,3})?)"
 DIM_RE = re.compile(NUM + r"\s*(?:(mm)\s*)?[x×X*]\s*" + NUM + r"(?:\s*(mm))?(?:\s*[x×X*]\s*" + NUM + r"\s*(mm))?")
+# a round product's size: "Ø 50.8 mm", "diameter 50.8 mm", "50.8 mm round"
+ROUND_RE = re.compile(r"(?i)(?:Ø|⌀|\bdiam(?:eter)?\b|\bdia\.?)\s*" + NUM + r"\s*mm\b|" + NUM
+                      + r"\s*mm\s+(?:round|diameter|dia)\b")
 JOB_LABEL_RE = re.compile(r"(?i)\b(?:job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
                           r"(?:id\s*)?[#:.]+\s*([A-Z0-9][A-Z0-9._/-]{2,40})")
 JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}-?\d{3}[A-Z0-9]{0,40}(?:-[A-Z0-9]{1,8}){0,4})\b")
@@ -1343,6 +1346,41 @@ TERMS = {
         ("metallic ink", r"metallic"), ("perforation", r"perforat"),
     ],
 }
+# Every Proofscene Proof Kit sheet prints this legend: each effect the kit offers, whether the sheet uses it or not.
+# The effects a sheet uses are written on its numbered lines (F1 to F8, B1 to B8), so an effect in use is on the
+# sheet twice when its name matches a legend line. The "Metallic edge foil" field says Yes or No.
+PROOF_KIT_HEADINGS = ("cut and shape", "shine", "parts", "personalize")
+PROOF_KIT_LEGEND = ("cut and shape", "cut line and holes", "fold line", "perforation", "antenna (x-ray)", "shine",
+                    "raised gloss uv", "gold foil", "silver foil", "holographic foil", "metallic ink", "parts",
+                    "signature panel", "scratch-off panel", "hologram patch", "magnetic stripe", "personalize",
+                    "co2 laser engraving", "fiber laser engraving", "thermal print", "inkjet (dod)", "embossing")
+NO_VALUES = ("no", "none", "n/a", "-", "\u2013")
+# a printing process named on the sheet, and a way of marking a product with no ink
+PRINTED_RE = re.compile(r"(?i)\bprint(?:ed|ing)?\b|\binks?\b|\binkjet\b|\bcmyk\b|pantone|\boffset\b|sublimat")
+UNINKED_RE = re.compile(r"(?i)engrav|\blaser\b|\betch|emboss|deboss|\bburn")
+
+
+def own_text(text):
+    """The sheet's own words and whether it is a Proof Kit sheet. On a Proof Kit sheet one copy of each legend line is
+    taken out (a copy written on a numbered line stays), and the "Metallic edge foil" field counts as foil only when
+    its value says so. Any other sheet is read as it is."""
+    lines = [line.strip() for line in text.split("\n")]
+    lower = [line.lower() for line in lines]
+    if not all(h in lower for h in PROOF_KIT_HEADINGS) or \
+            sum(1 for item in PROOF_KIT_LEGEND if item in lower) < len(PROOF_KIT_LEGEND) - 2:
+        return text, False
+    keep = list(lines)
+    for item in PROOF_KIT_LEGEND:
+        if item in lower:
+            i = lower.index(item)
+            keep[i] = lower[i] = None
+    for i, line in enumerate(lower):
+        if line == "metallic edge foil":
+            value = next((v for v in lower[i + 1:i + 3] if v), "")
+            keep[i] = None if value in NO_VALUES else "edge foil"
+    return "\n".join(line for line in keep if line is not None), True
+
+
 BLOCK_RE = {
     "customer": r"\b(?:customer|client)\b",
     "date": r"\bdate\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{4}"
@@ -1392,6 +1430,14 @@ def read_sheet(text):
         if fmt:
             item["format"] = fmt["name"]
         sizes.append(item)
+    for m in ROUND_RE.finditer(flat):  # a round product (a casino chip, a coin, a badge): its diameter
+        try:
+            d = to_float(m.group(1) or m.group(2))
+        except ValueError:
+            continue
+        if 1 <= d <= 3000 and (d, d) not in seen:
+            seen.add((d, d))
+            sizes.append({"text": m.group(0).strip(), "w_mm": d, "h_mm": d, "diameter_mm": d})
     jobs = []
     for m in JOB_LABEL_RE.finditer(flat):
         value = m.group(1).rstrip(".,;:")
@@ -1468,6 +1514,10 @@ def check(path, want_text=False):
     artwork = [p for p in infos if p.get("kind") == "artwork"]
     text = "\n".join(texts)
     found, sizes, jobs, named, thickness = read_sheet(text)
+    own, proof_kit = own_text(text)
+    if proof_kit:  # products and finishes from the sheet's own lines, not from the kit's legend
+        named = read_sheet(own)[3]
+    unprinted = bool(UNINKED_RE.search(own)) and not PRINTED_RE.search(own)
     faces = {"front_named": bool(found["front"]), "back_named": bool(found["back"])}
     if len(artwork) >= 2 and len(artwork) == len(infos):
         pairs, single = [], []
@@ -1521,6 +1571,10 @@ def check(path, want_text=False):
         sheet["thickness_mm"] = to_float(thickness.group(1) or thickness.group(2))
     sheet["products_named"] = named["products"]
     sheet["finishes_named"] = named["finishes"]
+    if proof_kit:
+        sheet["proof_kit"] = True
+    if unprinted:
+        sheet["unprinted"] = True  # engraved or embossed, no printing named: no colour build to ask for
     blocks = {
         "header": bool(jobs) and bool(found["customer"] or found["date"]),
         "faces": bool(found["front"] and found["back"]) or bool(faces.get("pairs")),
@@ -1544,7 +1598,7 @@ def check(path, want_text=False):
         to_add.append("The PDF is encrypted, so its text was not read here. Save it without a password.")
     elif text_found:
         for key, what in SHEET_BLOCKS:
-            if not blocks[key]:
+            if not blocks[key] and not (key == "colour" and unprinted):
                 to_add.append("Add %s." % what)
     else:
         to_add.append("The sheet has no readable text (it may be all outlines): make sure the job number, size, "
