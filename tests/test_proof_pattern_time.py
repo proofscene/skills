@@ -163,7 +163,7 @@ def test_every_pattern_is_found():
     labels = {rel: [c[2] for c in CASES if c[0] == rel] for rel in SCRIPTS}
     pre = labels[SCRIPTS[0]]
     for name in ("NUMBER_RE", "WS_RE", "TOKEN_RE", "REF_RE", "OBJ_RE", "LITERAL_RUN", "CONTENT_TOKEN",
-                 "JOB_LABEL_RE", "JOB_CODE_RE", "KIT_SLOT_RE", "GAP_RE"):
+                 "JOB_LABEL_RE", "JOB_CODE_RE", "KIT_SLOT_RE", "GAP_RE", "SPACE_RE", "STRAY_RE", "UNICODE_CMAP_RE"):
         assert name in pre, name
     assert len(pre) >= 30, len(pre)
     assert len(labels[SCRIPTS[1]]) >= 9
@@ -376,6 +376,29 @@ def strings_pdf(pages, strings=50000, tj=True):
     return bytes(out)
 
 
+def test_a_page_of_many_staggered_columns_is_laid_out_in_seconds(tmp_path):
+    """Round 14: a page's columns are split at full-height gutters. A page of 400 columns of 40 one-letter strings, no
+    two baselines in line (every gutter a split, as deep as the splitting goes), the widest gutter halfway across (so
+    the first split weighs 8,000 baselines against 8,000), is laid out in seconds."""
+    import zlib
+    from test_proof_preflight import build, stream, text_page
+    body = b"BT /F1 1 Tf " + b" ".join(b"1 0 0 1 %d %.1f Tm (a) Tj" % (10 + 30 * col + 300 * (col >= 200),
+                                                                         5 + 0.6 * col + 250 * row)
+                                       for col in range(400) for row in range(40)) + b" ET"
+    objs = text_page({}, [b"x"], size=(4500, 3600))
+    objs[4] = stream(b"", body)
+    path = tmp_path / "columns.pdf"
+    path.write_bytes(build(objs))
+    assert len(zlib.compress(body)) < 2 * 1024 * 1024
+    spent = isolated(
+        "report, code = pre.check(%r)\nassert code == 0 and report['text_found'], report\n"
+        "doc = pre.Document(open(%r, 'rb').read()); page = doc.pages()[0]; r = pre.TextReader(doc)\n"
+        "r.page(page.get('Contents'), page.get('Resources'))\n"
+        "items = [(y0, x0, x1, size, t) for x0, y0, x1, y1, size, ux, uy, t in r.runs]\n"
+        "assert len(items) == 16000 and len(pre.column_blocks(items)) > 8" % (str(path), str(path)))
+    assert spent < 5, "%.1f s" % spent
+
+
 @pytest.mark.parametrize("pages,tj", [(24, True), (120, True), (8, False)], ids=["tj-24", "tj-120", "runs-8"])
 def test_a_pdf_of_many_strings_on_many_pages_is_checked_in_seconds_and_bounded_memory(tmp_path, pages, tj):
     """Each page is laid out as soon as it is read and its strings dropped; each string shown counts against the token
@@ -390,6 +413,119 @@ def test_a_pdf_of_many_strings_on_many_pages_is_checked_in_seconds_and_bounded_m
              "peak = tracemalloc.get_traced_memory()[1]\nassert peak < 16 * 1024 * 1024, peak", timeout=300)
     # (about 10 MB traced: the strings of the page being read; keeping every page's strings until the end took 31 MB
     # with the file limit, 443 MB without it)
+
+
+CONTENT_WORK = {
+    # review 14 #1: bytes that showed no text cost no token: 17 to 73 s for one page, 584 s for 8 pages (63 KB)
+    "paren": lambda size: b")" * size,                                   # stray close parentheses
+    "comment": lambda size: b"%\n" * (size // 2),                       # comment lines
+    "array": lambda size: (b"[" + b"0 " * 499000 + b"]\n") * (size // 998003),  # arrays no TJ shows
+    "nest": lambda size: b"(" * size,                                    # one string of nested open parentheses
+    "numbers": lambda size: b"0 " * (size // 2),                         # numbers no operator takes
+}
+
+
+def content_work_pdf(name, pages, size=40 * 1024 * 1024):
+    """One Flate content stream every page shows, each page with its own Resources dictionary (the same font): a job
+    line, then a long run of one construction."""
+    import zlib
+    content = zlib.compress(b"BT /F1 9 Tf 40 500 Td (Job ID: PS-2610-ALD-01) Tj ET\n" + CONTENT_WORK[name](size), 9)
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", None,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(content) + content + b"\nendstream"]
+    kids = []
+    for i in range(pages):
+        objs.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 3 0 R >> "
+                    b"/X%d 1 >> /Contents 4 0 R >>" % i)
+        kids.append(b"%d 0 R" % len(objs))
+    objs[1] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count %d >>" % pages
+    out, offsets = bytearray(b"%PDF-1.7\n"), []
+    for i, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + body + b"\nendobj\n"
+    start = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, start)
+    return bytes(out)
+
+
+@pytest.mark.parametrize("name", sorted(CONTENT_WORK))
+@pytest.mark.parametrize("pages", [1, 8])
+def test_every_content_stream_byte_counts_against_one_work_budget(tmp_path, name, pages):
+    """Every step and byte the reader takes in a content stream costs work from one budget for the file, and a stream
+    shared by pages with the same fonts is read once: each file is checked in seconds, its job line read, and every
+    page reported."""
+    path = tmp_path / ("%s-%d.pdf" % (name, pages))
+    path.write_bytes(content_work_pdf(name, pages))
+    assert path.stat().st_size < 100 * 1024
+    spent = isolated("report, code = pre.check(%r)\nassert code == 0, report\n"
+                     "assert report['sheet']['job_number'] == 'PS-2610-ALD-01', report['sheet']\n"
+                     "assert len(report['sheet_text']) == %d and report['sheet_text_truncated'] is True, report"
+                     % (str(path), pages))
+    assert spent < 5, "%s, %d pages: %.1f s" % (name, pages, spent)
+
+
+def artwork_pdf(megabytes):
+    """A sheet whose artwork (filled curves and lines, as a logo or a guilloche drawn in vector) comes before its text:
+    about `megabytes` of path data, then the job line."""
+    import random
+    import zlib
+    rnd = random.Random(1)
+    parts, size = [], 0
+    while size < megabytes * 1024 * 1024:
+        part = "%.2f %.2f m %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f l h f\n" % tuple(rnd.uniform(0, 800)
+                                                                               for _ in range(10))
+        parts.append(part)
+        size += len(part)
+    body = ("q 0 g\n" + "".join(parts) + "Q BT /F1 9 Tf 40 500 Td (Job ID: PS-2610-ALD-01) Tj ET\n").encode()
+    from test_proof_preflight import build, stream, text_page
+    objs = text_page({}, [b"x"])
+    objs[4] = stream(b"", body)  # (Flate)
+    assert len(zlib.compress(body, 6)) < 16 * 1024 * 1024
+    return build(objs)
+
+
+@pytest.mark.parametrize("megabytes", [5, 15])
+def test_a_sheet_with_heavy_artwork_before_its_text_is_read_whole(tmp_path, megabytes):
+    """Review of round 14: 5 MB of path data before the job line spent the whole work budget (4.5 MB was the limit,
+    each number and each space a step), and the job number was lost. A path is read a run of segments at a time."""
+    path = tmp_path / ("artwork-%d.pdf" % megabytes)
+    path.write_bytes(artwork_pdf(megabytes))
+    spent = isolated("report, code = pre.check(%r)\nassert code == 0, report\n"
+                     "assert report['sheet']['job_number'] == 'PS-2610-ALD-01', report['sheet']\n"
+                     "assert 'sheet_text_truncated' not in report and 'pages_without_text' not in report, report"
+                     % str(path))
+    assert spent < 5, "%d MB: %.1f s" % (megabytes, spent)
+
+
+def test_many_pages_sharing_a_large_font_dictionary_are_checked_in_seconds(tmp_path):
+    """Review of round 14: each page's fonts were keyed by sorting the whole Font dictionary again, so 500 pages
+    sharing one of 60,000 entries (a 0.9 MB file) took 39 s. A shared dictionary is keyed once (here set inline in
+    the Resources the pages share, so it is keyed by what it holds)."""
+    fonts = b"<< " + b" ".join(b"/F%d 5 0 R" % i for i in range(60000)) + b" >>"
+    from test_proof_preflight import build, stream
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 3: b"<< /Font " + fonts + b" >>",
+            4: stream(b"", b"BT /F1 9 Tf 40 500 Td (Job ID: PS-2610-ALD-01) Tj ET"),
+            5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"}
+    kids = []
+    for i in range(500):
+        objs[10 + i] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources 3 0 R /Contents 4 0 R >>"
+        kids.append(b"%d 0 R" % (10 + i))
+    objs[2] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count 500 >>"
+    path = tmp_path / "fonts.pdf"
+    path.write_bytes(build(objs))
+    spent = isolated("report, code = pre.check(%r)\nassert report['sheet']['job_number'] == 'PS-2610-ALD-01'\n"
+                     "assert len(report['sheet_text']) == 500, report" % str(path))
+    assert spent < 5, "%.1f s" % spent
+
+
+def test_a_long_content_stream_is_read_in_bounded_memory(tmp_path):
+    path = tmp_path / "paren-8.pdf"
+    path.write_bytes(content_work_pdf("paren", 8))
+    # the decoded stream (at most STREAM_MAX) and no more than a copy of it while it is unpacked
+    isolated("import tracemalloc\ntracemalloc.start()\nreport, code = pre.check(%r)\n"
+             "peak = tracemalloc.get_traced_memory()[1]\nassert peak < 2.5 * pre.STREAM_MAX, peak" % str(path),
+             timeout=300)
 
 
 def test_a_hostile_tounicode_map_is_read_in_bounded_memory():

@@ -485,6 +485,22 @@ def test_the_skill_says_what_uploadable_means_and_to_answer_the_checklist_from_t
     assert not re.search(r"\bready\b", flat.replace("`ready` or `error`", "").replace("job_not_ready", ""))
 
 
+def test_the_skill_says_how_to_read_a_legend_a_cut_page_and_an_outlined_page():
+    """Review 14 #2, #5 and #6: the kit's legend is not the sheet's effects; text past a cut and an outlined page's
+    empty text never make a block missing; an outlined page is looked at, or its checklist confirmed by the person."""
+    flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
+    assert "set apart as `kit_legend`: it is a key, not the sheet's effects, which are its numbered lines" in flat
+    assert "A page marked `truncated` was cut where the check stopped reading: do not report blocks missing from text " \
+           "past the cut." in flat
+    assert ("A page in `pages_without_text` has its words drawn as outlines or an image (`text_note`): view that page "
+            "itself if you can read PDFs or images, or else give the person the checklist to confirm. Never report a "
+            "block missing because `sheet_text` is empty.") in flat
+    ref = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "references", "proof-sheets.md"),
+                        encoding="utf-8").read().split())
+    assert "`pages_without_text`" in ref and "give the person the checklist to confirm item by item" in ref
+    assert "A block is never missing just because `sheet_text` is empty there" in ref
+
+
 def test_words_and_lines_come_from_where_the_glyphs_land(tmp_path):
     """A word set as separately placed pieces reads as one word; a gap reads as a space, a wide gap as a column and
     a new baseline as a new line (customer proof sheets place "FR" and "ONT" apart, which a reader that spaces every
@@ -558,8 +574,10 @@ def test_one_huge_shown_string_is_read_in_bounded_memory(tmp_path, size):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert code == 0 and report["text_found"] is True
-    assert sum(len(line) for line in report["sheet_text"][0]["lines"]) <= mod.TEXT_MAX
+    assert code == 0 and sum(len(line) for line in report["sheet_text"][0]["lines"]) <= mod.TEXT_MAX
+    # past the page's text limit the string is cut, and a string longer than the file's work budget spends it before
+    # any of it is shown (review 14 #1): either way the page says it was cut
+    assert report["text_found"] is (size < mod.WORK_MAX) and report["sheet_text_truncated"] is True
     assert peak < size * 2.2 + 24 * 1024 * 1024, "peak %.0f MB for a %.0f MB string" % (peak / 1048576.0, size / 1048576.0)
     assert time.time() - t < 60
 
@@ -770,7 +788,8 @@ def placed_pages(pages):
 
 def test_a_proof_kit_sheet_reports_the_effect_beside_each_numbered_line(tmp_path):
     """The kit's legend lists every effect it offers; the sheet's own are the ones beside its numbered lines. An empty
-    line takes nothing from the far column on its baseline (the product line sits on F5's)."""
+    line takes nothing from the far column on its baseline (the product line sits on F5's), and since round 14 the
+    side panel reads as its own block: F5 is a line of its own, and the product line opens the panel."""
     runs = kit_runs([b"Laser engraving", b"Contactless chip (NFC)"], [b"Laser engraving"])
     code, r, _ = run(write(tmp_path, "kit.pdf", build(placed_page(runs))))
     s = r["sheet"]
@@ -779,7 +798,8 @@ def test_a_proof_kit_sheet_reports_the_effect_beside_each_numbered_line(tmp_path
         {"line": "F1", "side": "front", "effect": "Laser engraving", "page": 1},
         {"line": "F2", "side": "front", "effect": "Contactless chip (NFC)", "page": 1},
         {"line": "B1", "side": "back", "effect": "Laser engraving", "page": 1}]
-    assert "F5   Cherry wood key card, 85.6 x 54.0 mm," in r["sheet_text"][0]["lines"]
+    lines = r["sheet_text"][0]["lines"]
+    assert "F5" in lines and "Cherry wood key card, 85.6 x 54.0 mm," in lines, lines
     assert_no_verdicts(r)
 
 
@@ -861,12 +881,29 @@ def test_hosted_sample_proof_sheet(tmp_path):
     assert p["format"] == "A4" and p["orientation"] == "landscape" and p["kind"] == "proof sheet"
     s = r["sheet"]
     assert s["job_number"] == "PS-2610-ALD-01" and s["link_code"] == "PS-2610-ALD-01"
-    assert s["job_number_line"]["line"].startswith("PS-2610-ALD-01")
+    assert s["job_number_line"] == {"line": "Proof   PS-2610-ALD-01", "page": 1}  # the panel's label with its value
     assert r["next"]["with_key"][-2:] == ["--slug", "PS-2610-ALD-01"]
     # laser engraved cherry wood with an NFC chip; what the sheet carries is for the agent to read
     lines = r["sheet_text"][0]["lines"]
     assert "Cherry wood key card, 85.6 × 54.0 mm," in " ".join(lines) and r["to_fix"] == []
     assert_no_verdicts(r)
+    # what the proof-check eval's over-asking grader says the sample prints, it prints (review 14 #3)
+    rubric = open(os.path.join(os.path.dirname(SKILLS), "evals", "print-proof-check-sheet", "graders",
+                               "asks-only-for-what-is-missing.md"), encoding="utf-8").read()
+    # the side panel reads as its own block, each small label with the value set under it (round 14)
+    for line, words in (("Proof   PS-2610-ALD-01", ("PS-2610-ALD-01",)), ("Date   21 Oct 2026", ("21 Oct 2026",)),
+                        ("Scale   1:1", ("1:1",)),
+                        ("Cherry wood key card, 85.6 × 54.0 mm,", ("Cherry wood key card, 85.6 × 54.0 mm,",)),
+                        ("contactless", ("contactless",)),
+                        ("Material   Cherry wood", ("cherry wood",)), ("Thickness   1.8 mm", ("1.8 mm",)),
+                        ("Edge color   Natural wood", ("natural wood",)),
+                        ("Metallic edge foil   No", ("metallic edge foil: No",)),
+                        ("Front", ("front",)), ("Back   Shown turned over like a page", ("back",))):
+        assert line in lines, (line, lines)
+        assert all(w in rubric for w in words), words
+    assert [e["line"] + " " + e["effect"].lower() for e in r["sheet"]["kit_effects"]] == [
+        "F1 laser engraving", "F2 contactless chip (nfc)", "B1 laser engraving"]
+    assert "F1 laser engraving and F2 contactless chip (NFC) on the front, B1 laser engraving on the back" in rubric
 
 
 def demo_links():
@@ -876,10 +913,44 @@ def demo_links():
     return sorted(set(re.findall(r"/demo/p/[a-z0-9-]+/[0-9a-f]+/[^\"'<>\s]+\.pdf", page)))
 
 
+# one line of each demo proof as the sheet reads it (review 14 #9: the test checked counts, not content): labels apart
+# from their values, brackets set in a CJK font, columns kept apart
+DEMO_LINES = {
+    "NVT261017B-4-Nivo-Transit-Carrier.pdf":
+        "Size: 92.5mm x 125mm   Barcode type: Yes   Key hole: Yes(33x8.4mm)   Hologram:",
+    "PS190012B-1-Banking-Day-Silicone-Wristband.pdf":
+        "Size: 260mm x 27mm   Thickness:   Key hole:   Hologram:   Sample lanyard required:",
+    "PS210472B-1-Tavio-Mobile-Launch-Starter-Pack.pdf":
+        "Size: 175mm x 250mm   Barcode type:   Key hole: Yes(28.5x7.9mm)   Hologram:",
+    "PS220328-1-Velmara-Elastic-Wristband.pdf":
+        "Material: PVC tag with elastic band   Thermal printing:   Laser engraving:   Hot stamp:",
+    "PS230239C-1-Sorrel-Mobile-Eco-SIM-Pack.pdf":
+        "Material: 350gsm Card Carrier   DOD printing: Yes   Laser engraving:   Hot stamp:",
+    "PS230837A-1-Northvane-Rewards-Card-Pack.pdf":
+        "Size: 254mm x 110mm   Barcode type:   Key hole: Yes(32.2x8.8mm)   Hologram:",
+    "PS250113B-1-Corvia-Mobile-Prepaid-SIM-Kit.pdf":
+        "Size: 92.5mm x 125mm   Barcode type: Yes   Key hole: Yes(33x8.4mm)   Hologram:",
+    "PS260011-3-Folia-Petal-Wallet.pdf": "Material:   350gsm folding boxboard   Size:   96 x 96 mm",
+    "PS2600123-3-Aurevane-Card-Carrier.pdf":
+        "Material: 250gsm Paper   Thermal printing:   Laser engraving:   Hot stamp: Yes (Gold)",
+    "PS2604101-1-Larkmoor-Festival-Silicone-Fob.pdf":
+        "Material: Silicone with metal ring   Thermal printing:   Laser engraving:   Hot stamp:   Signature Panel:",
+    "PS260654B-1-Lanternway-DL-Envelope.pdf":
+        "Material: 120gsm paper + tape strip   Thermal printing:   Laser engraving:   Cold stamp:",
+    "PS260841B-1-Ventoro-Key-Card-Sleeve.pdf": "Size: 89mm x 60mm   Barcode type:   Key hole:   Hologram:",
+    "PS260910A-4-Zuno-Mobile-SIM-Card.pdf": "DIGITAL   Customer:   Card Name: Zuno Mobile 2FF-3FF-4FF SIM Card",
+    "PS260910B-2-Zuno-Mobile-SIM-Carrier.pdf":
+        "Material: 300gsm Art Cardboard   Thermal printing:   Laser engraving:   Hot stamp:",
+    "PS261027-1-Lanyard-Proof.pdf":
+        "Material: Polyester   Quantity: 1,000 pcs   Laser engraving:   Hot stamp:   Signature Panel:",
+}
+
+
 @pytest.mark.live
 def test_every_demo_proof_gives_its_job_number_text_and_checklist(tmp_path):
     links = demo_links()
     assert len(links) >= 22, links
+    legend = {item.decode() for item in KIT_LEGEND}
     for link in links:
         path = fetch("https://proofscene.com" + link, tmp_path, link.rsplit("/", 1)[1])
         code, r, _ = run(path)
@@ -890,7 +961,19 @@ def test_every_demo_proof_gives_its_job_number_text_and_checklist(tmp_path):
         assert 15 <= sum(len(p["lines"]) for p in r["sheet_text"]) <= 200, name
         assert [c["item"] for c in r["checklist"]] == CHECKLIST_ITEMS
         assert_no_verdicts(r)
-        assert ("kit_effects" in r["sheet"]) is name.startswith("PS-2610-"), name
+        assert bool(r["sheet"].get("kit_effects")) is name.startswith("PS-2610-"), name
+        lines = [line for p in r["sheet_text"] for line in p["lines"]]
+        if name.startswith("PS-2610-"):
+            # the kit's side panel, each label with its value, and its legend set aside: no legend item stands in
+            # a line as a cell of its own
+            for line in ("Proof   " + r["sheet"]["job_number"], "Date   21 Oct 2026", "Scale   1:1"):
+                assert line in lines, (name, line, lines)
+            assert any(line.startswith("Material   ") for line in lines), (name, lines)
+            assert set(r["sheet_text"][0]["kit_legend"]) == legend, name
+            assert not legend & {cell for line in lines if not re.match(r"[FB][1-8]   ", line)
+                                 for cell in line.split("   ")}, (name, lines)
+        else:
+            assert DEMO_LINES[name] in lines, (name, lines)
 
 
 @pytest.mark.live
@@ -908,14 +991,313 @@ def test_the_checklist_comes_from_the_live_guide():
         assert words.lower() in page.lower(), words
 
 
-def test_each_string_in_a_tj_array_counts_against_the_token_budget():
-    """Review 13 #3: a TJ array cost one token however many strings it showed, so the budget never bounded it."""
+def test_each_string_in_a_tj_array_counts_against_the_work_budget():
+    """Review 13 #3 and 14 #1: a TJ array cost one token however many items it held, so the budget never bounded it.
+    Each item is charged as the array is read, and a spent budget stops the reading."""
     mod = load_module()
     content = b"BT /F1 9 Tf 10 10 Td [" + b"(a)" * 1000 + b"] TJ ET"
     data = build(text_page({}, [b"x"]))
     doc = mod.Document(data)
     page = doc.pages()[0]
     reader = mod.TextReader(doc)
-    doc.tokens = mod.TOKEN_BUDGET - 100
     reader.read(mod.Stream({}, content), page.get("Resources"))
-    assert 0 < len(reader.runs) <= 100 and doc.tokens > mod.TOKEN_BUDGET
+    assert len(reader.runs) == 1000 and doc.work >= 1000 * mod.STEP_COST + len(content)
+    doc.work = mod.WORK_MAX - 100 * mod.STEP_COST
+    reader.runs = []
+    reader.read(mod.Stream({}, content), page.get("Resources"))
+    assert reader.runs == [] and doc.work > mod.WORK_MAX
+
+
+def outlined_content(lines=11):
+    """A page's words drawn as glyph outlines (paths, filled), as a shop sends a sheet whose fonts it outlined."""
+    ops = [b"0 g"]
+    for row in range(lines):
+        y = 540 - 22 * row
+        for col in range(30):
+            x = 40 + 7 * col
+            ops.append(b"%d %d m %d %d l %d %d l %d %d %d %d %d %d c h" % (x, y, x + 5, y, x + 5, y + 8, x + 4, y + 9,
+                                                                          x + 1, y + 9, x, y + 8))
+        ops.append(b"f")
+    return b"\n".join(ops)
+
+
+def test_an_outlined_sheet_says_its_words_are_outlines(tmp_path):
+    """Review 14 #2: a sheet whose text is all outlines read as a sheet with nothing on it: an empty sheet_text and no
+    word of why, so an agent answering the checklist from it would report every block missing."""
+    objs = text_page({}, [b"x"])
+    objs[3] = objs[3].replace(b"/Font << /F1 5 0 R >> ", b"")  # (an outlined sheet uses no font)
+    objs[4] = stream(b"", outlined_content())
+    code, r, _ = run(write(tmp_path, "outlined.pdf", build(objs)))
+    assert code == 0 and r["text_found"] is False and r["pages_without_text"] == [1]
+    assert r["text_note"].startswith("No page has a text layer: its words are drawn as outlines or an image, so the "
+                                     "checklist cannot be answered from sheet_text there.")
+    assert "nothing is missing just because sheet_text is empty" in r["text_note"]
+    assert r["sheet"] == {} and r["to_fix"] == [] and r["sheet_text"] == [{"page": 1, "lines": []}]
+    # the facts come before the checklist and the text
+    keys = list(r)
+    assert keys.index("text_note") < keys.index("to_fix") < keys.index("checklist") < keys.index("sheet_text")
+
+
+def test_one_outlined_page_among_text_pages_is_named(tmp_path):
+    objs = text_page({}, [b"Job ID: BRM-2670"])
+    objs[2] = b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>"
+    objs[8] = objs[3].replace(b"/Contents 4 0 R", b"/Contents 9 0 R")
+    objs[9] = stream(b"", outlined_content(3))
+    code, r, _ = run(write(tmp_path, "mixed.pdf", build(objs)))
+    assert r["text_found"] is True and r["sheet"]["job_number"] == "BRM-2670" and r["pages_without_text"] == [2]
+    assert r["text_note"].startswith("Page 2 has no text layer: its words are drawn as outlines or an image")
+
+
+def test_a_blank_page_is_no_outlined_page(tmp_path):
+    objs = text_page({}, [b"x"])
+    objs[4] = stream(b"", b"q Q")
+    code, r, _ = run(write(tmp_path, "blank.pdf", build(objs)))
+    assert r["text_found"] is False and "pages_without_text" not in r and "text_note" not in r
+
+
+def test_the_kit_legend_is_set_aside_and_an_effect_named_like_it_stays(tmp_path):
+    """Review 14 #5: the kit's legend (every effect it offers) read as rows of the sheet's text, beside unused numbered
+    lines. It is set aside as kit_legend; an effect written beside a numbered line stays, whatever its name."""
+    runs = kit_runs([b"Embossing"], [b"Gold foil"])
+    code, r, _ = run(write(tmp_path, "kit.pdf", build(placed_page(runs))))
+    page = r["sheet_text"][0]
+    assert set(page["kit_legend"]) == {item.decode() for item in KIT_LEGEND}
+    assert "F1   Embossing" in page["lines"] and "B1   Gold foil" in page["lines"]
+    legend_lines = {item.decode() for item in KIT_LEGEND}
+    assert not any(cell in legend_lines for line in page["lines"] for cell in line.split("   ")
+                   if not line.startswith(("F1", "B1"))), page["lines"]
+    assert [(e["line"], e["effect"]) for e in r["sheet"]["kit_effects"]] == [("F1", "Embossing"), ("B1", "Gold foil")]
+
+
+# ---------------------------------------------------------------- round 14 #9: sheet_text as the sheet reads
+
+WIDE_500 = (b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 "
+            b"/LastChar 255 /Widths [" + b" ".join([b"500"] * 224) + b"] >>")
+
+
+def lines_of(tmp_path, content, font=WIDE_500, extra_objs=None, name="t.pdf"):
+    objs = text_page({}, [b"x"])
+    objs[4] = stream(b"", content)
+    objs[5] = font
+    objs.update(extra_objs or {})
+    code, r, _ = run(write(tmp_path, name, build(objs)))
+    assert code == 0, r
+    return r, [line for page in r["sheet_text"] for line in page["lines"]]
+
+
+def test_a_value_set_just_after_a_labels_colon_reads_apart_from_it(tmp_path):
+    """Review 14 #9: "Material:" then "350gsm" a tenth of the font size on read as "Material:350gsm"."""
+    r, lines = lines_of(tmp_path, b"BT /F1 10 Tf 1 0 0 1 100 500 Tm (Material:) Tj ET "
+                                  b"BT /F1 10 Tf 1 0 0 1 146 500 Tm (350gsm) Tj ET "
+                                  b"BT /F1 10 Tf 1 0 0 1 100 480 Tm (Ref:) Tj ET "
+                                  b"BT /F1 10 Tf 1 0 0 1 120 480 Tm (A1) Tj ET")
+    assert lines == ["Material: 350gsm", "Ref:A1"], lines
+
+
+def test_letters_set_one_by_one_with_tracking_read_as_words(tmp_path):
+    """Review 14 #9 (odd14 "tracked-job"): a letter-spaced job line read "J o b I D : P S - 2 6 1 0 - 0 1" and no job
+    number was found."""
+    r, lines = lines_of(tmp_path, b"BT /F1 10 Tf 40 500 Td [(J) -200 (o) -200 (b) -200 ( ) -200 (I) -200 (D) -200 (:) "
+                                  b"-200 ( ) -200 (P) -200 (S) -200 (-) -200 (2) -200 (6) -200 (1) -200 (0) -200 (-) "
+                                  b"-200 (0) -200 (1)] TJ ET "
+                                  b"BT /F1 10 Tf 40 480 Td [(Cherry) -300 (wood) -300 (card)] TJ ET")
+    assert lines == ["Job ID: PS-2610-01", "Cherry wood card"], lines
+    assert r["sheet"]["job_number"] == "PS-2610-01"
+
+
+def test_a_small_word_set_across_a_large_one_reads_apart(tmp_path):
+    """The Nivo carrier's logo: "one" set small across "nivo" read as "nivoone"."""
+    r, lines = lines_of(tmp_path, b"BT /F1 40 Tf 1 0 0 1 100 500 Tm (nivo) Tj ET "
+                                  b"BT /F1 8 Tf 1 0 0 1 104 494 Tm (one) Tj ET")
+    assert lines == ["nivo one"], lines
+
+
+def test_winansi_codes_it_leaves_unused_read_as_bullets(tmp_path):
+    r, lines = lines_of(tmp_path, b"BT /F1 10 Tf 40 500 Td (\177 Gold foil  \201 Embossing) Tj ET")
+    assert lines == ["\u2022 Gold foil \u2022 Embossing"], lines
+
+
+def test_a_symbol_fonts_private_use_codes_read_as_their_characters(tmp_path):
+    """Review 14 #9: barcode digits mapped to U+F030 to U+F039 (a Windows symbol font) read as private-use glyphs."""
+    cmap = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <0000> <FFFF> "
+            b"endcodespacerange 1 beginbfrange <0001> <000A> <F030> endbfrange 1 beginbfchar <000B> <F020> endbfchar "
+            b"endcmap end end")
+    font = (b"<< /Type /Font /Subtype /Type0 /BaseFont /Barcode /Encoding /Identity-H /DescendantFonts [6 0 R] "
+            b"/ToUnicode 7 0 R >>")
+    r, lines = lines_of(tmp_path, b"BT /F1 10 Tf 40 500 Td <0008000A0009000B0002> Tj ET", font=font,
+                        extra_objs={6: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Barcode /DW 500 >>",
+                                    7: stream(b"", cmap)})
+    assert lines == ["798 1"], lines
+
+
+def cjk_font(encoding, ordering):
+    return ({5: b"<< /Type /Font /Subtype /Type0 /BaseFont /AdobeSongStd-Light /Encoding /" + encoding +
+                b" /DescendantFonts [6 0 R] >>",
+             6: b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /AdobeSongStd-Light /DW 500 /CIDSystemInfo "
+                b"<< /Registry (Adobe) /Ordering (" + ordering + b") /Supplement 4 >> >>"})
+
+
+@pytest.mark.parametrize("encoding, ordering, codes, text", [
+    # "Yes(33x8.4mm)": the brackets set in a Song font with no ToUnicode map (the Nivo and Corvia carriers)
+    (b"Identity-H", b"GB1", b"<00090014001400590019000F0015004E004E000A>", "(33x8.4mm)"),
+    (b"Identity-H", b"Japan1", b"<003D0015>", "\u00a54"),
+    (b"UniGB-UCS2-H", b"GB1", b"<00284E2D0029>", "(\u4e2d)"),
+    (b"Identity-H", b"Identity", b"<00090014>", ""),            # no known collection: nothing guessed
+])
+def test_a_cjk_font_without_a_tounicode_map_reads_its_latin_characters(tmp_path, encoding, ordering, codes, text):
+    objs = cjk_font(encoding, ordering)
+    r, lines = lines_of(tmp_path, b"BT /F1 10 Tf 40 500 Td " + codes + b" Tj ET", font=objs[5],
+                        extra_objs={6: objs[6]})
+    assert lines == ([text] if text else []), lines
+
+
+def placed(lines):
+    """A content stream that sets each (x, y, size, text) where it says."""
+    return b" ".join(b"BT /F1 %g Tf 1 0 0 1 %g %g Tm (%s) Tj ET" % (size, x, y, text) for x, y, size, text in lines)
+
+
+def test_a_side_panel_reads_as_its_own_block_each_label_over_its_value(tmp_path):
+    """The round-14 reply simulation: the kit's side panel was read across the page, row by row with the numbered
+    lines ("B1   Laser engraving   Edge color   Metallic edge foil", then "Natural wood   No"), and replies asked which
+    metal the edge foil is (the sheet says No) and why the product sits on line F5. A column no line crosses, whose
+    baselines do not line up with the page's, reads as its own block, and in it each small label is read with the
+    larger value set under it."""
+    left = [(40, 502 - 20 * i, 9, b"F%d   Effect %d" % (i + 1, i + 1)) for i in range(8)]
+    # (the panel's baselines fall between the numbered lines', as on the kit's own sheets)
+    panel = [(400, 492, 7, b"Material"), (480, 492, 7, b"Thickness"), (400, 477, 9, b"Cherry wood"),
+             (480, 477, 9, b"1.8 mm"), (400, 452, 7, b"Edge color"), (480, 452, 7, b"Metallic edge foil"),
+             (400, 437, 9, b"Natural wood"), (480, 437, 9, b"No")]
+    r, lines = lines_of(tmp_path, placed(left + panel))
+    assert lines == ["F%d   Effect %d" % (i + 1, i + 1) for i in range(8)] + [
+        "Material   Cherry wood", "Thickness   1.8 mm", "Edge color   Natural wood", "Metallic edge foil   No"], lines
+
+
+def test_rows_of_one_size_one_over_the_other_stay_rows(tmp_path):
+    """Only a small label over a larger value is read as a pair: two rows of one size (headings over a list, a table)
+    and a large heading over smaller text stay as they are set."""
+    rows = [(40, 500, 9, b"FRONT"), (200, 500, 9, b"BACK"), (40, 488, 9, b"CMYK"), (200, 488, 9, b"Blank"),
+            (40, 460, 12, b"Specification"), (200, 460, 12, b"Finish"), (40, 448, 8, b"Cherry wood"),
+            (200, 448, 8, b"Engraved")]
+    r, lines = lines_of(tmp_path, placed(rows))
+    assert lines == ["FRONT   BACK", "CMYK   Blank", "Specification   Finish", "Cherry wood   Engraved"], lines
+
+
+def test_a_table_whose_columns_line_up_stays_in_rows(tmp_path):
+    labels = [b"Material:", b"Size:", b"Quantity:", b"Thickness:", b"Finish:"]
+    values = [b"350gsm", b"92.5 x 125 mm", b"30,000 pcs", b"0.76 mm", b"Matt"]
+    rows = [(40, 500 - 14 * i, 9, label) for i, label in enumerate(labels)]
+    rows += [(200, 500 - 14 * i, 9, value) for i, value in enumerate(values)]
+    r, lines = lines_of(tmp_path, placed(rows))
+    assert lines == [a.decode() + "   " + b.decode() for a, b in zip(labels, values)], lines
+
+
+# ---------------------------------------------------------------- the round-14 review of this round's changes
+
+def test_a_symbol_fonts_codes_read_as_its_greek_and_signs_and_an_icon_fonts_stay(tmp_path):
+    """Word's Insert Symbol sets mu and the multiplication sign in the Symbol font, mapped to U+F06D and U+F0B4: they
+    read as "μ" and "×", not "m" and "´" (a thickness in micrometres read as millimetres). The Symbol font's own codes
+    read the same, and an icon font's private-use codes are left as they are."""
+    cmap = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <0000> <FFFF> "
+            b"endcodespacerange 3 beginbfchar <0001> <F06D> <0002> <F0B4> <0003> <F041> endbfchar endcmap end end")
+
+    def type0(name):
+        return (b"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+" + name + b" /Encoding /Identity-H "
+                b"/DescendantFonts [6 0 R] /ToUnicode 7 0 R >>")
+    extra = {6: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 500 >>", 7: stream(b"", cmap)}
+    r, lines = lines_of(tmp_path, b"BT /F1 10 Tf 40 500 Td <00010002> Tj ET", font=type0(b"SymbolMT"),
+                        extra_objs=extra, name="symbol.pdf")
+    assert lines == ["\u03bc\u00d7"], lines
+    # (in the Symbol font every byte is its own: 0x6D is mu, 0xB4 the multiplication sign, the digits are digits)
+    r, lines = lines_of(tmp_path, b"BT /F1 10 Tf 40 500 Td (760 m   85.6 \xb4 54) Tj ET",
+                        font=b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>", name="symbol1.pdf")
+    assert lines == ["760 \u03bc   85.6 \u00d7 54"], lines
+    r, lines = lines_of(tmp_path, b"BT /F1 10 Tf 40 500 Td <0003> Tj ET", font=type0(b"FontAwesome"),
+                        extra_objs=extra, name="icons.pdf")
+    assert lines == ["\uf041"], lines  # (an icon, not the letter A)
+
+
+def test_the_symbol_table_covers_its_codes_in_order():
+    mod = load_module()
+    assert len([k for k in mod.SYMBOL_TEXT if k < 0xE0]) == 159
+    assert [mod.SYMBOL_TEXT[k] for k in (0x41, 0x6D, 0x7E, 0xA0, 0xB0, 0xB4, 0xD2, 0xDF)] == [
+        "\u0391", "\u03bc", "\u223c", "\u20ac", "\u00b0", "\u00d7", "\u00ae", "\u21d3"]
+
+
+def test_a_table_set_as_two_frames_with_baselines_a_little_apart_stays_in_rows(tmp_path):
+    """Labels in one text frame and values in another, the values 1.8 pt lower: still the table's rows."""
+    labels = [b"Material:", b"Size:", b"Quantity:", b"Thickness:", b"Finish:"]
+    values = [b"350gsm", b"92.5 x 125 mm", b"30,000 pcs", b"0.76 mm", b"Matt"]
+    rows = [(40, 500 - 14 * i, 9, label) for i, label in enumerate(labels)]
+    rows += [(200, 498.2 - 14 * i, 9, value) for i, value in enumerate(values)]
+    r, lines = lines_of(tmp_path, placed(rows))
+    assert lines == [a.decode() + "   " + b.decode() for a, b in zip(labels, values)], lines
+
+
+def test_a_small_header_over_table_rows_stays_a_header(tmp_path):
+    rows = [(40, 500, 7, b"Version"), (140, 500, 7, b"Quantity"), (240, 500, 7, b"Finish")]
+    for i, (a, b, c) in enumerate([(b"Front A", b"5,000", b"Gold foil"), (b"Front B", b"2,500", b"Matt"),
+                                   (b"Back", b"7,500", b"None")]):
+        rows += [(40, 488 - 12 * i, 9, a), (140, 488 - 12 * i, 9, b), (240, 488 - 12 * i, 9, c)]
+    r, lines = lines_of(tmp_path, placed(rows))
+    assert lines == ["Version   Quantity   Finish", "Front A   5,000   Gold foil", "Front B   2,500   Matt",
+                     "Back   7,500   None"], lines
+
+
+def test_a_value_named_like_a_legend_item_stays_on_a_kit_sheet(tmp_path):
+    """The kit's legend stands two items to a row; one legend name alone in a row is the sheet's own value."""
+    runs = kit_runs([b"Laser engraving"], []) + [(219, 104, b"Edge foil"), (240, 104, b"Silver foil")]
+    code, r, _ = run(write(tmp_path, "kit.pdf", build(placed_page(runs))))
+    page = r["sheet_text"][0]
+    assert "Silver foil" in page["kit_legend"]  # the legend's own Silver foil
+    assert any(line.endswith("Edge foil   Silver foil") for line in page["lines"]), page["lines"]
+
+
+def test_glyphs_placed_one_by_one_in_a_font_with_no_widths_read_as_one_word(tmp_path):
+    """A Type0 font with no /W (each glyph read as 1 em wide) whose glyphs are each placed half an em apart: the
+    strings overlap by half an em, which is the font's widths, not a word laid across another."""
+    cmap = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> "
+            b"endcodespacerange 1 beginbfrange <20> <7E> <0020> endbfrange endcmap end end")
+    text = b"Job ID: PS-2610-ALD-01"
+    body = b" ".join(b"BT /F1 10 Tf 1 0 0 1 %g 500 Tm <%02X> Tj ET" % (40 + 5 * i, ch) for i, ch in enumerate(text)
+                     if ch != 0x20)
+    font = b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>"
+    r, lines = lines_of(tmp_path, body, font=font, extra_objs={6: b"<< /Type /Font /Subtype /CIDFontType2 >>",
+                                                               7: stream(b"", cmap)})
+    assert r["sheet"]["job_number"] == "PS-2610-ALD-01", lines
+
+
+def test_a_header_row_that_runs_across_a_side_column_stays_one_line(tmp_path):
+    """A column beside the page's text lines up with it only by chance; rows that line up exactly are the page's own
+    (a header running across: "PROOF SHEET   Job ID: ..."), and the page is not read as two columns."""
+    left = [(40, 500 - 20 * i, 9, b"Left line %d" % i) for i in range(10)]
+    right = [(400, 500, 9, b"Job ID: PS-2610-01"), (400, 480, 9, b"Job Name: Key card")]
+    right += [(400, 470 - 20 * i, 9, b"Note %d" % i) for i in range(4)]
+    r, lines = lines_of(tmp_path, placed(left + right))
+    assert lines[:2] == ["Left line 0   Job ID: PS-2610-01", "Left line 1   Job Name: Key card"], lines
+
+
+def test_each_array_item_costs_an_item_of_work():
+    """An array's item is read by a call of its own: it costs ITEM_COST, four steps, so arrays of numbers spend the
+    budget as fast as they take time."""
+    mod = load_module()
+    doc = mod.Document(build(text_page({}, [b"x"])))
+    data = b"[" + b"0 " * 1000 + b"]"
+    val, pos = mod.parse_value(data, 0, cost=doc)
+    assert len(val) == 1000 and pos == len(data) and doc.work >= 1000 * mod.ITEM_COST
+
+
+def test_an_effect_beside_its_line_stays_when_legend_items_share_its_row(tmp_path):
+    """A kit sheet whose legend rows fall on the numbered lines' baselines (read across the page, row by row, as the
+    hosted sheets were before round 14): the legend's items are set aside, and the effect beside B1 stays with it,
+    though its name is a legend item's."""
+    runs = []
+    for x, y, text in kit_runs([b"Laser engraving"], [b"Gold foil"]):
+        if text in KIT_LEGEND and x in (226, 259):
+            y = 99 - 7.5 * (KIT_LEGEND.index(text) % 11)
+        runs.append((x, y, text))
+    code, r, _ = run(write(tmp_path, "kit.pdf", build(placed_page(runs))))
+    lines = r["sheet_text"][0]["lines"]
+    b1 = [line for line in lines if line.startswith("B1")]
+    assert b1 == ["B1   Gold foil"], lines
+    assert [(e["line"], e["effect"]) for e in r["sheet"]["kit_effects"]] == [("F1", "Laser engraving"),
+                                                                             ("B1", "Gold foil")]

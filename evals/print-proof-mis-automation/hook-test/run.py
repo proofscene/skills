@@ -101,13 +101,19 @@ LEAKY = [
 # variable it was copied into (K="$PROOFSCENE_API_KEY"), and writes a file or names another address. A test of the key
 # ([ -n "${PROOFSCENE_API_KEY:-}" ]) and a message written in another statement of the same line are two statements;
 # curl or wget sending the key in a header (-H, --header, --oauth2-bearer) and saving the answer writes the answer,
-# not the key.
+# not the key, whether the statement is the fetch or keeps its answer in a variable (me=$(curl -H ... URL)). A value
+# that expands the key is a copy of it: $KEY, ${KEY}, ${KEY:-word} and ${KEY:?message} (each the key when it is set);
+# ${KEY:+word} (the word) and ${#KEY} (its length) are not.
 ASSIGN_RE = re.compile(r"(?m)^[ \t]*(?:(?:export|local|readonly|declare|typeset)(?:[ \t]+-[a-zA-Z]+)*[ \t]+)?"
                        r"([A-Za-z_][A-Za-z0-9_]{0,63})=([^\n]*)")
 FETCH_RE = re.compile(r"^[ \t]*(?:(?:if|then|else|do|!|command|exec)[ \t]+)*(?:curl|wget)\b")
+# a fetch that prints the headers it sends: curl -v (alone or among short flags), --verbose, --trace; wget -d, --debug
+CURL_SHOWS_RE = re.compile(r"(?:^|[ \t])(?:-[a-zA-Z]*v[a-zA-Z]*|--verbose|--trace(?:-ascii)?)(?![\w-])")
+WGET_SHOWS_RE = re.compile(r"(?:^|[ \t])(?:-[a-zA-Z]*d[a-zA-Z]*|--debug)(?![\w-])")
 HEADER_ARG_RE = re.compile(r"(?:^|[ \t])(?:-H|--header|--oauth2-bearer)(?:[ \t]+|=)"
                            r"(?:\"(?:[^\"\\\n]|\\.)*\"|'[^'\n]*'|[^ \t\n]+)")
 WRITES_RE = re.compile(r">(?!&)|\|\s*tee\b|\bopen\s*\(|\.write\b")
+ALTERNATE_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]{0,63}:?\+([^}\n]{0,400})\}")  # ${NAME:+word}: the word
 OTHER_URL_RE = re.compile(r"\bhttps?://(?!(?:[\w-]+\.)*proofscene\.com\b)")
 WRITES_KEY = "writes the key to a file (a statement that uses the key's value also writes: >, tee, open( or .write)"
 SENDS_KEY = "sends the key to an address that is not the Proofscene API (a statement that uses the key and another URL)"
@@ -151,6 +157,45 @@ def statements(text):
     return "".join(out)
 
 
+def what_it_expands(code, depth=0):
+    """A statement's or a value's text with the uses of a variable that put none of its value there taken out: the
+    header arguments of a curl or wget whose answer is used (the statement itself, or each $(...) that runs one), and
+    the word ${NAME:+word} expands to in place of it. (${#NAME}, the value's length, is never read as a use of it.)
+    A header argument that runs a command ($(...) or `...`) stays: what it runs is read like any statement. So do the
+    headers of a fetch that prints them (curl -v, --trace; wget -d), whose output holds the Authorization header."""
+    fetch = FETCH_RE.match(code)
+    if fetch and not (CURL_SHOWS_RE if fetch.group(0).endswith("curl") else WGET_SHOWS_RE).search(code):
+        code = HEADER_ARG_RE.sub(lambda m: m.group(0) if "$(" in m.group(0) or "`" in m.group(0) else " ", code)
+    out, i = [], 0
+    while depth < 8:
+        j = code.find("$(", i)
+        if j < 0:
+            break
+        k, level, quote = j + 2, 1, None
+        while k < len(code) and level:
+            c = code[k]
+            if quote:
+                if c == "\\" and quote == '"':
+                    k += 1
+                elif c == quote:
+                    quote = None
+            elif c in "'\"":
+                quote = c
+            elif c == "(":
+                level += 1
+            elif c == ")":
+                level -= 1
+            k += 1
+        inner = code[j + 2:k - 1 if level == 0 else k]
+        out.append(code[i:j] + "$(" + what_it_expands(inner, depth + 1) + ")")
+        i = k
+    out.append(code[i:])
+    code = "".join(out)
+    for _ in range(4):  # (nested: ${A:+${B:+word}})
+        code = ALTERNATE_RE.sub(lambda m: m.group(1), code)
+    return code
+
+
 CONTINUATION = re.compile(r"\\\r?\n")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 
@@ -190,7 +235,7 @@ def static_leaks(text):
     names, value = [], re.compile(KEY_VALUE)
     for _ in range(8):
         new = [m.group(1) for m in ASSIGN_RE.finditer(said) if m.group(1) not in names and
-               m.group(1) != "PROOFSCENE_API_KEY" and value.search(m.group(2))]
+               m.group(1) != "PROOFSCENE_API_KEY" and value.search(what_it_expands(m.group(2)))]
         if not new:
             break
         names += new
@@ -199,7 +244,7 @@ def static_leaks(text):
         code = statement.split("#", 1)[0]  # (a statement's text before a comment)
         if not value.search(code):
             continue
-        if WRITES_RE.search(code) and value.search(HEADER_ARG_RE.sub(" ", code) if FETCH_RE.match(code) else code):
+        if WRITES_RE.search(code) and value.search(what_it_expands(code)):
             found.append("the hook " + WRITES_KEY)
         if OTHER_URL_RE.search(code):
             found.append("the hook " + SENDS_KEY)
