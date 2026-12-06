@@ -67,8 +67,8 @@ On Windows, run `curl.exe` with the same options.
    when offline from the start, it stops at once with exit code 1 and the error. `wait` takes the same link options
    as `publish`, and `--publish` to publish once read. Every stop (a reading that outlasts `--wait-timeout`, a dropped
    connection, a busy server) prints `next`, the `wait` that picks the reading up again with every option of the
-   command that stopped, `--publish` included, and `then`, the `publish` for once it is read: the proof goes live
-   with its password, title, client name and link code.
+   command that stopped, `--publish` and its own `--wait-timeout` included, and `then`, the `publish` for once it is
+   read: the proof goes live with its password, title, client name and link code.
 3. `publish stj_... [--slug CODE] [--title T] [--client C] [--password P]`: reads the job first, then puts it live.
    With warnings it stops (step 5).
 
@@ -88,16 +88,18 @@ the proof is being prepared until the 3D proof lands on it. A retry never makes 
 
 - `reserve` again with the same `--slug`, `--title`, `--client` and `--product-type` (a retry) reuses that link
   (`"reused": true`). Give the password when the proof is published onto the link (`send --proof-id prf_...
-  --publish --password ...`). A link with a password is reused once it is live with the same title, client and
-  product type (`"published": true`: the earlier run's own result); before that it is kept for its own order, since
-  its password cannot be compared.
+  --publish --password ...`). A link with a password is reused once it is live and the retry gives its title and
+  client name, matching (and its product type, when given): `"published": true`, the earlier run's own result. A
+  retry that leaves the title or client out, or a link not live yet, is kept for its own order (exit 11), since its
+  password cannot be compared.
 - Anything else stops with exit 11, nothing reused or changed, `differs` naming what does not match and `fix` saying
   what to do: for a link with a password, reserve another `--slug` or read that link as it is with `get`; for another
   product type, reserve another `--slug`; for the same order with another title, client name or password, the `fix`
   command sets them when the proof is published onto the link.
 - Every `send --file` answer carries the PDF's `sha256`; keep it with the order. Once the link is live, a retry
   answers `"already_attached": true, "published": true` (exit 0, nothing sent) only with `--expect-sha256` set to
-  that stored hash, the same file, and no `--password`, `--title` or `--client` that differs from the live link's.
+  that stored hash, the same bytes (under any file name), and no `--password`, `--title` or `--client` that
+  differs from the live link's.
   Anything else exits 11 with `link_live` and `differs`: `pdf` (no hash, another hash, another file, or a PDF sent by
   `--url`: for the same order there is nothing to do, the link already shows its proof; for a corrected proof,
   delete the live proof in the 3D Proof Studio (`studio_url`) and send it again with the same `--proof-id`, or send

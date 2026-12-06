@@ -584,12 +584,15 @@ def publish_args(args, job_id):
 
 
 def wait_args(args, job_id):
-    """The wait command that picks a reading up again with every link option of the original command, and --publish
-    when that command was to publish: following it ends where the original would have (a reading that outlasts
-    --wait-timeout or a dropped connection never loses the password, title, client name or link code)."""
+    """The wait command that picks a reading up again with every link option of the original command, --publish when
+    that command was to publish, and its own --wait-timeout and --interval: following it ends where the original would
+    have (a reading that outlasts --wait-timeout or a dropped connection never loses the password, title, client name
+    or link code, nor the time the caller gives each wait)."""
     argv = _request_timeout(args) + ["wait", str(job_id)] + _link_options(args)
     if getattr(args, "publish", False):
         argv.append("--publish")
+    if getattr(args, "wait_timeout", 600.0) != 600.0:
+        argv += ["--wait-timeout", "%g" % args.wait_timeout]
     if getattr(args, "interval", 2.0) != 2.0:
         argv += ["--interval", "%g" % args.interval]
     return argv
@@ -747,8 +750,8 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
     """send --proof-id answered link_attached: an earlier proof holds the reserved link (the API says so whatever that
     proof's state). Success (exit 0) only when the link is live with this same PDF and these same settings: the API
     keeps no hash of a PDF, so the caller proves it is the same with --expect-sha256 (the sha256 the first send printed),
-    and the link's recorded name and size agree; a password, title or client name this send gives must be the live
-    link's. Anything else exits 11: link_live (live, with what differs) or link_attached (not live yet)."""
+    and the link's recorded size agrees (its file name may differ: the same bytes can go up under a new temp name); a
+    password, title or client name this send gives must be the live link's. Anything else exits 11: link_live (live, with what differs) or link_attached (not live yet)."""
     proof_id = args.proof_id
     try:
         proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(proof_id, safe="")))
@@ -757,8 +760,7 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
     if proof is not None and is_live(proof):
         expect = (getattr(args, "expect_sha256", None) or "").lower()
         differs = []
-        if not (sent_sha256 and expect == sent_sha256
-                and (proof.get("file_name"), proof.get("file_size")) == (sent_name, sent_size)):
+        if not (sent_sha256 and expect == sent_sha256 and proof.get("file_size") == sent_size):
             differs.append("pdf")
         if args.password and proof.get("protected") is False:
             differs.append("password")
@@ -870,18 +872,23 @@ def _same_text(value, stored, cap, live=False):
 
 def reuse(args, proof, live=False):
     """A taken --slug is reused only when the link is the one this request describes: the same title, client name and
-    product type, and no password (a retry of the same reserve). A link with a password is reused only when it is
-    already live with this request's title, client name and product type: its password cannot be compared, but such a
-    link is the earlier run's own result (the password given at publish, as documented). Anything else stops (exit 11),
-    so a link code is never shared across orders, products or clients by accident.
+    product type, and no password (a retry of the same reserve). On a live link a value the request leaves out is not
+    compared (publishing fills it), except on a link with a password: that one is reused only when it is live and this
+    request gives both its title and client name, matching (and a product type, when given, matching too). Its
+    password cannot be compared, but such a link is the earlier run's own result (the password given at publish, as
+    documented); a request that leaves the title or client out never gets it. Anything else stops (exit 11), so a link
+    code is never shared across orders, products or clients by accident.
 
     The API has no route to change a link before its proof is published; title, client name and password are set
     when the proof is published onto the link (publish or send --publish with --proof-id).
     """
+    protected = proof.get("protected") is not False  # (a link that does not say it is open counts as protected)
+    # (a link with a password, live: the title and client name must be given, never taken as left out)
+    must_give = ("title", "client") if protected and live else ()
     differs = [name for name, field, cap in (("title", "title", 120), ("client", "client_name", 120),
                                              ("product_type", "product_type", 60))
-               if not _same_text(getattr(args, name, None), proof.get(field), cap, live)]
-    protected = proof.get("protected") is not False  # (a link that does not say it is open counts as protected)
+               if (name in must_give and not (getattr(args, name, None) or "").strip())
+               or not _same_text(getattr(args, name, None), proof.get(field), cap, live)]
     if protected:
         if differs or not live:
             differs.append("password")
@@ -900,9 +907,9 @@ def reuse(args, proof, live=False):
     if protected:
         get_args, get_line = command(["get", proof["id"]])
         out.update({"message": "A link with this code already exists and has a password. A link with a password is "
-                               "reused only when it is already live with this request's title, client name and "
-                               "product type (its password cannot be compared), so nothing was reused and nothing was "
-                               "changed.",
+                               "reused only when it is already live and this request gives its title and client name "
+                               "(and, when given, its product type), matching: its password cannot be compared. So "
+                               "nothing was reused and nothing was changed.",
                     "fix": "Reserve with another --slug, or read the existing link as it is with get: " + get_line,
                     "fix_args": get_args})
     elif "product_type" in differs:
@@ -1034,6 +1041,7 @@ COMMANDS = {"me": cmd_me, "send": cmd_send, "wait": cmd_wait, "publish": cmd_pub
 
 
 def main(argv=None):
+    ANSWER_EXTRA.clear()  # (each run's answers carry only its own PDF's sha256, even when main() runs twice)
     args = build_parser().parse_args(argv)
     key = use_key(load_key())
     if not key:

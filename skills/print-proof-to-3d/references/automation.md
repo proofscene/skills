@@ -86,7 +86,7 @@ file's and no `--password`, `--title` or `--client` differs from the link's; els
 `pdf` (no hash, a corrected file, a `--url`): for a corrected proof, delete the earlier proof in the 3D Proof Studio
 and send again, or use a new link code; `password`, `title`, `client`: publish the first send's job again with them.
 Before the link is live: exit 11, `"published": false`, and the stored `next` takes it live. A retry of `reserve`
-reuses the link once it is live with its password, title, client and product type.
+with the order's title and client name reuses the link once it is live, its password included.
 
 ## AI assistants
 
