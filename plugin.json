@@ -29,5 +29,18 @@
     "packaging mockup",
     "logo api",
     "3d mockup"
-  ]
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Proofscene",
+        "shortDescription": "Agent skills for Proofscene: find any company's official logo as SVG or PNG and add it to a project, turn a logo into a 3D animation, spinning GIF, intro, 3D-print file or AR model with the right embed code, and turn print proof PDFs into interactive 3D proof links for client approval.",
+        "longDescription": "Agent skills for Proofscene: find any company's official logo as SVG or PNG and add it to a project, turn a logo into a 3D animation, spinning GIF, intro, 3D-print file or AR model with the right embed code, and turn print proof PDFs into interactive 3D proof links for client approval.",
+        "developerName": "Proofscene",
+        "websiteURL": "https://proofscene.com/apps/",
+        "privacyPolicyURL": "https://proofscene.com/privacy/",
+        "termsOfServiceURL": "https://proofscene.com/terms/"
+      }
+    }
+  }
 }

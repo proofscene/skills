@@ -62,6 +62,25 @@ def test_agent_plugin_manifest():
         assert a[key] == c[key], key
 
 
+def test_codex_shows_the_brand_from_the_agent_plugin_manifest():
+    """Codex shows an Agent Plugins plugin by its lowercase manifest name unless the `com.openai` extension gives an
+    interface, which then replaces the one Codex builds from the manifest (openai/codex 4a7cc49,
+    agent_plugin_manifest.rs). Codex 0.167.0's app-server plugin/list and plugin/read return displayName "Proofscene"
+    with this, and still 3 skills and 1 MCP server."""
+    a = load("plugin.json")
+    assert set(a["extensions"]) == {"com.openai"} and set(a["extensions"]["com.openai"]) == {"interface"}
+    c = load(".claude-plugin/plugin.json")
+    assert a["extensions"]["com.openai"]["interface"] == {
+        "displayName": "Proofscene",
+        "shortDescription": a["description"],
+        "longDescription": a["description"],
+        "developerName": a["author"]["name"],
+        "websiteURL": a["homepage"],
+        "privacyPolicyURL": c["privacyPolicyUrl"],
+        "termsOfServiceURL": c["termsOfServiceUrl"],
+    }
+
+
 def test_agent_plugin_mcp_json():
     """mcp.json at the root, in the Agent Plugins MCP schema: Copilot loads plugin MCP servers from this file only."""
     assert load("mcp.json") == {"$schema": AGENT_MCP_SCHEMA,
