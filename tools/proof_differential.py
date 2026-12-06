@@ -43,7 +43,9 @@ SHAPES = [("digits", "24187"), ("short", "482"), ("padded", "003"), ("four", "26
           ("letter-short", "R482"), ("letter-en", "HH–24187"), ("chip", "NTAG213"), ("chip2", "T5577"),
           ("chip-job", "NTAG213-24187"), ("fsc", "C012345"), ("version", "v2.1"), ("revision", "R02"),
           ("rev-dash", "REV-04"), ("date", "30.11.2026"), ("date-shaped", "26.11.0042"), ("range", "4471–4480"),
-          ("range-chain", "4471–4480–4490"), ("word", "24187–Harbor"), ("word-em", "24187—see notes")]
+          ("range-chain", "4471–4480–4490"), ("word", "24187–Harbor"), ("word-em", "24187—see notes"),
+          ("code-chain", "PS\u20132610\u2013ALD\u201301"), ("digits-chain", "2610\u2013ALD\u201301"),
+          ("digits-code", "2610\u2013ALD"), ("digits-caps", "24187\u2014HARBOR HOTEL"), ("letter-chain", "A\u2013100\u2013B")]
 SEPARATORS = [", ", " | ", " / ", "  ", " "]
 LAYOUTS = ["body"] * 10 + ["header"] * 3 + ["footer"] * 3 + ["title"] * 2 + ["form"] * 2
 TITLE = "Harbor Hotel room key card"
@@ -58,7 +60,8 @@ RULES = {
              "licence codes, chip models)",
     "versions": "A version or revision mark under a proof label or on its own (or shaped as one under Ref or PO) is "
                 "never the job number",
-    "dashes": "A job number keeps its en or em dash as the sheet shows it; a range reads as its first number",
+    "dashes": "A job number keeps its en or em dash as the sheet shows it; a dash before a word ends it; a range reads "
+              "as its first number",
     "forms": "A form field is read under the label printed before or over its box, and its value as the PDF's text",
 }
 
@@ -104,16 +107,21 @@ ELEMENTS = [Element(f, label, s, v) for f, label in FAMILIES for s, v in SHAPES]
 
 
 def reads_as(value):
-    """A value as the documented dash rules read it: its first word; a dash joins the part after it when that part
-    starts with a digit, or follows a letter and holds a digit; rising numbers of as many digits, the first no year,
-    read as the first."""
+    """A value as the documented dash rules read it: its first word; a dash after a letter joins a part that holds a
+    digit; after digits it joins a part of capitals and digits (no small letter) that holds a digit or leads on to
+    another dash; rising numbers of as many digits, the first no year, read as the first."""
     parts = re.split("([" + DASHES + "])", value.split(" ")[0])
     out = parts[0]
     for i in range(1, len(parts) - 1, 2):
-        if parts[i + 1][:1].isdigit() or (out[-1:].isalpha() and re.search(r"\d", parts[i + 1])):
-            out += parts[i] + parts[i + 1]
+        part = parts[i + 1]
+        if out[-1:].isalpha():
+            joins = any(ch.isdigit() for ch in part)
         else:
+            joins = (part[:1].isalnum() and part == part.upper() and all(ch.isalnum() or ch == "-" for ch in part)
+                     and (any(ch.isdigit() for ch in part) or "-" in part or i + 2 < len(parts)))
+        if not joins:
             break
+        out += parts[i] + part
     numbers = re.split("[" + DASHES + "]", out)
     if (len(numbers) > 1 and all(n.isdigit() for n in numbers) and len({len(n) for n in numbers}) == 1
             and all(int(b) > int(a) for a, b in zip(numbers, numbers[1:]))
@@ -128,19 +136,25 @@ def pdfdoc(text):
             .encode("latin-1"))
 
 
+def stem(value):
+    """A value's start before any dash or space: two elements of one case never share it, so every value a reading
+    reports comes from one element."""
+    return re.split(r"[\s" + DASHES + "-]", value)[0]
+
+
 def make_case(i, seed):
     """Case i: its layout, its first line's elements and separator, its neighbour lines."""
     rnd = random.Random(seed * 100003 + i)
     first = [ELEMENTS[i % len(ELEMENTS)]]
     if rnd.random() < 0.6:
         second = rnd.choice(ELEMENTS)
-        if second.value != first[0].value:
+        if stem(second.value) != stem(first[0].value):
             first.append(second)
     sep = SEPARATORS[i % len(SEPARATORS)]
     neighbours = []
     for _ in range(rnd.randint(1, 3)):
         e = rnd.choice(ELEMENTS)
-        if all(e.value != x.value for x in first + neighbours):
+        if all(stem(e.value) != stem(x.value) for x in first + neighbours):
             neighbours.append(e)
     layout = LAYOUTS[(i // len(ELEMENTS) + i) % len(LAYOUTS)]
     return {"id": i, "layout": layout, "first": first, "sep": sep, "neighbours": neighbours,
@@ -216,12 +230,12 @@ def explain(case, old, new):
             rules = e.rules(in_form)
             if change == "lost":
                 allowed = rules & {"chips", "versions", "forms"}
-                if "dashes" in rules and any(n.startswith(value) and n[len(value):][:1] in tuple(DASHES) for n in new):
-                    allowed.add("dashes")
+                if "dashes" in rules and reads_as(e.value) != value and reads_as(e.value) in new:
+                    allowed.add("dashes")  # (v1.0.0 read the start of a dashed value this check reads as the rule does)
             elif change == "gained":
                 allowed = rules & {"dates", "rounds", "forms"}
-                if "dashes" in rules and any(d in value for d in DASHES):
-                    allowed.add("dashes")
+                if "dashes" in rules and value == reads_as(e.value):
+                    allowed.add("dashes")  # (only the value the dash rule reads: no more, no less)
             else:
                 allowed = rules & {"rounds", "forms"}
             found |= allowed

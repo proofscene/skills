@@ -351,7 +351,7 @@ def case_carton(rows=120, reference=None):
 
 # ---------------------------------------------------------------- the job-number layout matrix
 #
-# Every layout a review has used for the job number (rounds 16 to 23), each crossed with every competing reference a
+# Every layout a review has used for the job number (rounds 16 to 24), each crossed with every competing reference a
 # body can carry. Each layout states its job number and the line it is read from; each reference states what the check
 # also lists in other_references (a date is no job number, so it lists nothing). Every cell must give exactly that.
 
@@ -514,10 +514,10 @@ def m_form_grid(reference, variant="grid"):
 # licence code and a chip model named whole (NTAG213, T5577, EM4100) are no candidate at all. A real calendar date is no job number at all; nor is a version or revision mark under a proof label or
 # unlabelled ("v2.1", "R02"), or shaped like one under a Ref or PO label; under a Job, Order or Ticket label a value is
 # never taken for a version ("Job No.: R482"). A code shaped like a date that cannot be one ("26.11.0042") is a job
-# number. An en or em dash joins the part after it when that part starts with a digit, or when the part before ends
-# in a letter and the part after holds a digit; before a word it ends the value ("24187-Harbor" is 24187). Rising
-# numbers of as many digits are a range read as its first number ("4471-4480"), unless the first is a year
-# ("2026-4471" stays whole).
+# number. An en or em dash after a letter joins a part holding a digit; after digits it joins a code-like part
+# (capitals and digits) holding a digit or leading on to another dash ("PS-2610-ALD-01" whole), else it ends the value
+# ("24187-Harbor", "24187-HARBOR HOTEL", "2610-ALD" end at the digits). Rising numbers of as many digits are a range
+# read as its first number ("4471-4480"), unless the first is a year ("2026-4471" stays whole).
 MATRIX_LAYOUTS = [
     # (name, maker(reference line), job number, the line it is read from, its tier, whether it comes before a body
     # reference in reading order)
@@ -593,6 +593,12 @@ MATRIX_REFERENCES = [
     ("job-year-gt", "Job No.: 2026\u20134471", "2026\u20134471", 1),
     ("job-dash-word", "Job No.: 31188\u2013Harbor", "31188", 1),
     ("order-chain", "Order No.: 4471\u20134480\u20134490", "4471", 3),
+    # round 24: multi-part codes set with en dashes stay whole; a dash after digits before a capitalised word ends
+    ("code-chain", "Job No.: PS\u20132610\u2013ALD\u201301", "PS\u20132610\u2013ALD\u201301", 1),
+    ("digits-chain", "Job No.: 2610\u2013ALD\u201301", "2610\u2013ALD\u201301", 1),
+    ("digits-word", "Job No.: 2610\u2013ALD", "2610", 1),
+    ("digits-caps", "Job No.: 31189\u2014HARBOR HOTEL", "31189", 1),
+    ("letter-chain", "Order No.: A\u2013100\u2013B", "A\u2013100", 3),
 ]
 
 

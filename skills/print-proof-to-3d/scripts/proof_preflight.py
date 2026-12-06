@@ -1893,18 +1893,25 @@ def is_date(value):
 
 
 def job_value(value):
-    """A value as a job number: trailing punctuation off. An en or em dash joins the part after it only when that part
-    starts with a digit, or when the part before ends in a letter and the part after holds a digit ("HH–24187",
-    "2026–4471"); before a word it ends the value ("24187–Harbor", "24187—see notes" are 24187). Numbers joined by
-    dashes, as many digits each and rising, are a range read as its first number ("4471–4480", "4471–4480–4490" are
-    4471), unless the first is a year from 1990 to 2099 ("2026–4471" is a year and its sequence, kept whole)."""
+    """A value as a job number: trailing punctuation off. An en or em dash after a letter joins the part after it when
+    that part holds a digit ("HH–24187", "A–100"). After digits it joins the part after it only when that part is
+    code-like (capitals and digits, no small letter) and either holds a digit or leads on to another dash ("2026–4471",
+    "PS–2610–ALD–01"); else it ends the value ("24187–HH", "24187–Harbor", "24187—HARBOR HOTEL" and "24187—see notes"
+    are 24187, "2610–ALD" is 2610). Numbers joined by dashes, as many digits each and rising, are a range read as its
+    first number ("4471–4480", "4471–4480–4490" are 4471), unless the first is a year from 1990 to 2099 ("2026–4471"
+    is a year and its sequence, kept whole)."""
     parts = re.split("([–—])", value.rstrip(".,;:–—"))
     out = parts[0]
     for i in range(1, len(parts) - 1, 2):
-        if parts[i + 1][:1].isdigit() or (out[-1:].isalpha() and re.search(r"\d", parts[i + 1])):
-            out += parts[i] + parts[i + 1]
+        part = parts[i + 1]
+        if out[-1:].isalpha():
+            joins = bool(re.search(r"\d", part))
         else:
+            joins = bool(re.fullmatch(r"[A-Z0-9][A-Z0-9-]*", part)) and (bool(re.search(r"\d", part)) or "-" in part
+                                                                       or i + 2 < len(parts))
+        if not joins:
             break
+        out += parts[i] + part
     numbers = re.split("[–—]", out)
     if (len(numbers) > 1 and all(n.isdigit() for n in numbers) and len({len(n) for n in numbers}) == 1
             and all(int(b) > int(a) for a, b in zip(numbers, numbers[1:]))

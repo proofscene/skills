@@ -20,9 +20,9 @@
     password fields stay private; a field a form tool named on its own (`Text1`) is listed under the label printed
     before or over its box (a grid's "Job number" column, a label set on two lines, the nearest label on a dense
     form), and that label finds the job number too.
-  - A job number keeps its en dash or em dash as the sheet shows it (`HH–24187`, `2026–4471`), with a plain link code
-    (`HH-24187`, `2026-4471`); a dash before a word ends the number (`24187–Harbor` reads as 24187), and a range such as
-    `4471–4480` reads as its first number.
+  - A job number keeps its en dash or em dash as the sheet shows it (`HH–24187`, `2026–4471`, `PS–2610–ALD–01`), with
+    a plain link code (`HH-24187`, `2026-4471`, `PS-2610-ALD-01`); a dash after digits before a word ends the number
+    (`24187–Harbor` and `24187—HARBOR HOTEL` read as 24187), and a range such as `4471–4480` reads as its first number.
 - All three skills pass the SkillSpector gate that skill directories run: their safety guidance describes what to
   treat as data instead of quoting an attack, and their names, comments and layout no longer look like what they guard
   against. NVIDIA SkillSpector v2.12.0 (static, as the directories run it) scores company-logo-finder 40,
@@ -32,10 +32,10 @@
   plugin as Proofscene. Claude Code takes the server from `.claude-plugin/plugin.json` in place of `.mcp.json`, so
   every client loads the one Proofscene server at `https://proofscene.com/api/mcp`.
 - The proof check's regression gate keeps each generated proof's facts in a file of its own
-  (`tools/proof_corpus_expected/`), and its layout matrix now holds 812 cells: a footer order number read after a body
+  (`tools/proof_corpus_expected/`), and its layout matrix now holds 952 cells: a footer order number read after a body
   reference of the same rank, forms with their labels printed over the boxes, a page whose own text fits while its
   artifacts add rows past what a page keeps, proof rounds, short Job values, ranges, en- and em-dash codes, chip and
-  FSC lines, and form grids. A differential check (`tools/proof_differential.py`) reads 2,400 generated sheets with
+  FSC lines, form grids and multi-part codes. A differential check (`tools/proof_differential.py`) reads 2,400 generated sheets with
   1.0.0 and with this release and holds every difference to one of the rules above.
 
 ## 1.0.0 (2026-11-30)

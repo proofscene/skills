@@ -2483,7 +2483,11 @@ def test_a_job_order_or_ticket_value_is_never_refused_as_a_version(tmp_path, lin
     (b"Job No.: HH\x9624187", "HH\u201324187", "HH-24187"), (b"Job No.: HH\x9724187", "HH\u201424187", "HH-24187"),
     (b"Job No.: 2026\x970042", "2026\u20140042", "2026-0042"), (b"Order No.: 4471\x974480", "4471", "4471"),
     (b"Order No.: 482\x961187", "482\u20131187", "482-1187"),
-    (b"Job No.: PS\x962610\x96ALD\x9601", "PS\u20132610", "PS-2610"),
+    (b"Job No.: PS\x962610\x96ALD\x9601", "PS\u20132610\u2013ALD\u201301", "PS-2610-ALD-01"),
+    (b"Job No.: 2610\x96ALD\x9601", "2610\u2013ALD\u201301", "2610-ALD-01"), (b"Job No.: 2610\x96ALD", "2610", "2610"),
+    (b"Job No.: 24187\x96HH", "24187", "24187"), (b"Job No.: 24187\x97HARBOR HOTEL", "24187", "24187"),
+    (b"Order No.: A\x96100\x96B", "A\u2013100", "A-100"), (b"Job No.: 24187A\x96XYZ", "24187A", "24187A"),
+    (b"Job No.: 24187\x96Harbor\x9601", "24187", "24187"), (b"Job No.: 2610\x96ALD-X", "2610\u2013ALD-X", "2610-ALD-X"),
     (b"Job No.: 24187\x97Harbor Hotel", "24187", "24187"), (b"Job No.: 24187\x97see notes", "24187", "24187"),
     (b"Job No.: 24187\x96A", "24187", "24187"), (b"Job No.: 2026\x964471", "2026\u20134471", "2026-4471"),
     (b"Order No.: 2025\x963150", "2025\u20133150", "2025-3150"), (b"Job No.: 2026\x975031", "2026\u20145031", "2026-5031"),
@@ -2493,11 +2497,13 @@ def test_an_en_dash_joins_a_code_but_no_range(tmp_path, line, job, link):
     """Review 21 #6: an en dash joined a range onto a value ("Order No.: 4471-4480" read as one number). Review 22
     B2: the round-21 fix cut every en dash after digits, so a year-sequence job ("Job No.: 2026-0042") became 2026.
     Review 23 #3 and #4: a dash after digits joined a word ("24187-Harbor") and a year-sequence job whose sequence is
-    above the year ("2026-4471") was cut to the year. An en or em dash joins the part after it only when that part
-    starts with a digit, or when the part before ends in a letter and the part after holds a digit; before a word it
-    ends the value. Numbers joined by dashes, as many digits each and rising, are a range read as its first number
-    (4471-4480, 4471-4480-4490), unless the first is a year from 1990 to 2099. Anything kept keeps its dash as the
-    sheet shows it, with a hyphen in the link code; an em dash reads exactly as an en dash."""
+    above the year ("2026-4471") was cut to the year. Round 24: a multi-part code ("PS-2610-ALD-01" set with en
+    dashes) must stay whole, or its ALD-01 and ALD-02 variants share a link code. An en or em dash after a letter
+    joins a part that holds a digit; after digits it joins a code-like part (capitals and digits, no small letter) that
+    holds a digit or leads on to another dash, else it ends the value (24187-HH, 24187-Harbor, 24187-HARBOR HOTEL and
+    2610-ALD end at the digits). Numbers joined by dashes, as many digits each and rising, are a range read as its
+    first number (4471-4480, 4471-4480-4490), unless the first is a year from 1990 to 2099. Anything kept keeps its
+    dash as the sheet shows it, with a hyphen in the link code; an em dash reads exactly as an en dash."""
     objs = text_page({}, [b"Harbor Hotel room key card", line, b"Customer PO: 4500123987"])
     code, r, _ = run(write(tmp_path, "dash.pdf", build(objs)))
     assert (r["sheet"].get("job_number"), r["sheet"].get("link_code"), r["sheet"].get("other_references")) == \
