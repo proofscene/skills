@@ -112,7 +112,7 @@ def test_server_json_for_the_mcp_registry():
 
 def test_versions_agree():
     versions = {load(f)["version"] for f in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json",
-                                             "gemini-extension.json", "server.json")}
+                                             "gemini-extension.json", "server.json", "plugin.json")}
     assert versions == {"1.0.1"}
     assert "## 1.0.1" in open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()
 

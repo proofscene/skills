@@ -17,7 +17,9 @@
   they guard against (NVIDIA SkillSpector's static scores fall from 100, 89 and 100 to 40, 26 and 45). The scripts do
   what they did, with one name changed: `proofscene_proof.py --no-check` is now `--no-link-check`. The proof check
   starts its reading worker with every argument named.
-- Open Plugins format: a root `plugin.json` and `mcp.json`, for GitHub Copilot and the VS Code marketplace.
+- Agent Plugins format: a root `plugin.json` and `mcp.json` for GitHub Copilot, VS Code and Codex. Claude Code takes
+  the server from `.claude-plugin/plugin.json` in place of `.mcp.json`, so every client loads the one Proofscene
+  server at `https://proofscene.com/api/mcp`.
 - The proof check's regression gate keeps each generated proof's facts in a file of its own
   (`tools/proof_corpus_expected/`), and its layout matrix now holds 286 cells: a footer order number read after a body
   reference of the same rank, forms with their labels printed over the boxes, and a page whose own text fits while its
