@@ -4,26 +4,30 @@
 
 - **print-proof-to-3d**: the job number and link code are read more surely.
   - Only a real calendar date is set aside. A code shaped like a date that cannot be one (`26.11.0042`, `24-11-2187`,
-    `31.02.2026`) is a job number, and a plain number under a proof label (`Proof No.: 482`) is the proof number.
-  - A version or revision mark (`Proof: v2.1`, `R02`, `Rev.3`) is a version, never the job number.
+    `31.02.2026`) is a job number.
+  - A short number under a proof label (`Proof: 003`, `Proof No.: 482`) is the proof round: the order, PO, ticket or
+    reference number comes first, and the round becomes the link code only on a sheet that carries no other.
+  - A version or revision mark under a proof label (`Proof: v2.1`, `R02`, `Rev.3`) is a version, never the job
+    number, and a Job, Order or Ticket value such as `Job No.: R482` stays the job number.
   - Every line of a page's own text is searched for the job number, however many rows its headers, footers and
     parent-page items add to the page.
   - Fillable forms: values are read by the PDF's text rules, so an en dash or a euro sign reads as itself; hidden and
     password fields stay private; a field a form tool named on its own (`Text1`) is listed under the label printed
-    over or before its box, and that label finds the job number too. A job number keeps its en dash as the sheet shows
-    it, and its link code is plain (`HH-24187`).
-- All three skills read cleanly to the security scanners that skill directories run: their safety guidance describes
-  what to treat as data instead of quoting an attack, and their names, comments and layout no longer look like what
-  they guard against (NVIDIA SkillSpector's static scores fall from 100, 89 and 100 to 40, 26 and 45). The scripts do
-  what they did, with one name changed: `proofscene_proof.py --no-check` is now `--no-link-check`. The proof check
-  starts its reading worker with every argument named.
+    before or over its box, and that label finds the job number too.
+  - A job number keeps its en dash as the sheet shows it (`HH–24187`), with a plain link code (`HH-24187`); a range
+    such as `4471–4480` reads as its first number.
+- All three skills pass the SkillSpector gate that skill directories run: their safety guidance describes what to
+  treat as data instead of quoting an attack, and their names, comments and layout no longer look like what they guard
+  against. NVIDIA SkillSpector v2.12.0 (static, as the directories run it) scores company-logo-finder 40,
+  3d-logo-animation 26 and print-proof-to-3d 45, each MEDIUM and under the gate's 50 (100, 89 and 100 before). The
+  scripts do what they did, with one name changed: `proofscene_proof.py --no-check` is now `--no-link-check`.
 - Agent Plugins format: a root `plugin.json` and `mcp.json` for GitHub Copilot, VS Code and Codex, which shows the
   plugin as Proofscene. Claude Code takes the server from `.claude-plugin/plugin.json` in place of `.mcp.json`, so
   every client loads the one Proofscene server at `https://proofscene.com/api/mcp`.
 - The proof check's regression gate keeps each generated proof's facts in a file of its own
-  (`tools/proof_corpus_expected/`), and its layout matrix now holds 286 cells: a footer order number read after a body
-  reference of the same rank, forms with their labels printed over the boxes, and a page whose own text fits while its
-  artifacts add rows past what a page keeps.
+  (`tools/proof_corpus_expected/`), and its layout matrix now holds 374 cells: a footer order number read after a body
+  reference of the same rank, forms with their labels printed over the boxes, a page whose own text fits while its
+  artifacts add rows past what a page keeps, proof rounds, short Job values, ranges and en-dash codes.
 
 ## 1.0.0 (2026-11-30)
 

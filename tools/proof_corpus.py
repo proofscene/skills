@@ -117,7 +117,8 @@ SIGN_OFF = ["Approved by: ____________________   Date: ____________",
 
 
 def esc(text):
-    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    """Text as a PDF string for the WinAnsi font: escapes, and an en dash as WinAnsi's 0x96."""
+    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)").replace("\u2013", "\x96")
 
 
 def lines_ops(lines, top=780, font="F1", size=10):
@@ -327,11 +328,14 @@ def case_dense_art(rows=590, art_rows=40, reference=None):
 
 def case_carton(rows=120, reference=None):
     """A carton proof's dieline: four panels side by side, each with its own text at its own leading (rows short lines
-    each), the job line stamped by Acrobat's Header & Footer as a footer artifact. reference: a line in panel 1."""
+    each), the job line stamped by Acrobat's Header & Footer as a footer artifact. reference: a line of its own over
+    the panels (in a panel it would share a row with the other panels' lines, and be read with them)."""
     ops = ["0.5 w 20 20 m 575 20 l 575 820 l 20 820 l h S"]
+    if reference:
+        ops.append("BT /F1 6 Tf 25 810 Td (%s) Tj ET" % esc(reference))
     for panel in range(4):
         leading, x = 3.0 + 0.4 * panel, 25 + 140 * panel
-        head = ["Panel %d" % (panel + 1)] + ([reference] if reference and panel == 0 else [])
+        head = ["Panel %d" % (panel + 1)]
         for k in range(rows):
             lang = LANGS[(k + panel) % len(LANGS)]
             head.append("%s  Energy %d kJ / %d kcal per 100 g" % (lang, 1000 + k, 240 + k) if panel % 2 else
@@ -345,7 +349,7 @@ def case_carton(rows=120, reference=None):
 
 # ---------------------------------------------------------------- the job-number layout matrix
 #
-# Every layout a review has used for the job number (rounds 16 to 20), each crossed with every competing reference a
+# Every layout a review has used for the job number (rounds 16 to 21), each crossed with every competing reference a
 # body can carry. Each layout states its job number and the line it is read from; each reference states what the check
 # also lists in other_references (a date is no job number, so it lists nothing). Every cell must give exactly that.
 
@@ -474,9 +478,12 @@ def m_form_over(reference, names="generic", where="over"):
 
 
 # The ranking every cell holds to, from strong to weak: a Proof Kit panel's Proof value (tier 0); a job label (1); a
-# proof label (2); a reference, order, PO or ticket label (3); a bare code (4). Within a tier the first in the page's
-# reading order. A real calendar date is no job number at all, nor is a version or revision mark ("v2.1", "R02"); a
-# code shaped like a date that cannot be one ("26.11.0042") and a plain number under a proof label ("482") are.
+# proof label (2); a reference, order, PO or ticket label (3); a bare code (4); a proof round, a short number under a
+# proof label (5: "Proof: 003", the job only when nothing else is). Within a tier the first in the page's reading
+# order. A real calendar date is no job number at all; nor is a version or revision mark under a proof label or
+# unlabelled ("v2.1", "R02"), or shaped like one under a Ref or PO label; under a Job, Order or Ticket label a value is
+# never taken for a version ("Job No.: R482"). A code shaped like a date that cannot be one ("26.11.0042") is a job
+# number. An en dash joins a code ("HH-24187" with an en dash) but no range ("4471-4480" reads as 4471).
 MATRIX_LAYOUTS = [
     # (name, maker(reference line), job number, the line it is read from, its tier, whether it comes before a body
     # reference in reading order)
@@ -499,7 +506,7 @@ MATRIX_LAYOUTS = [
     ("kit-panel", m_kit, "PS-2610-VEL-01", "Proof   PS-2610-VEL-01", 0, True),
     ("body-job", m_body, "HH-24187", "Job ID: HH-24187", 1, False),
     ("form-labels", m_form, "HH-24187", "Job No.:   HH-24187", 1, True),
-    ("form-names", lambda ref: m_form(ref, labels=False), "HH-24187", "Job No: HH-24187", 1, True),
+    ("form-names", lambda ref: m_form(ref, labels=False), "HH-24187", "Job No: HH-24187", 1, False),
     # round 20: a footer order number under a body reference of its tier (the first in reading order wins); a form
     # with its labels printed over the boxes; a page whose own text fits but runs past the rows kept with its artifacts
     ("footer-order", lambda ref: case_header("libreoffice", ref, TITLE_HEADERS["order"]), "2026-0511",
@@ -519,10 +526,15 @@ MATRIX_REFERENCES = [
     ("vip", "Room VIP-00123", "VIP-00123", 4),
     ("proof-id", "Proof ID: PR-5521", "PR-5521", 2),
     ("date", "Proof: 30.11.2026", None, None),
-    ("proof-no", "Proof No.: 482", "482", 2),
+    ("proof-no", "Proof No.: 482", "482", 5),
     ("version", "Proof: v2.1", None, None),
     ("revision", "Proof: R02", None, None),
     ("order-coded", "Order No.: 26.11.0042", "26.11.0042", 3),
+    # round 21: a short job code under a Job label (no version), a proof round, a range, an en-dash code
+    ("job-short", "Job No.: R482", "R482", 1),
+    ("proof-round", "Proof: 003", "003", 5),
+    ("order-range", "Order No.: 4471\u20134480", "4471", 3),
+    ("ref-endash", "Ref: AB\u201377812", "AB\u201377812", 3),
 ]
 
 

@@ -1837,15 +1837,21 @@ def collect_fonts(doc, resources, found, seen, depth=0):
 # else a proof sheet carries is for the reader: sheet_text gives the sheet's lines in reading order and checklist the
 # questions to answer from them. The check gives no verdict on the size, material, colours, finishes or sign-off.
 
-# (a job number's dash may be an en dash, as a word processor sets it: "HH–24187")
+# (a job number's dash may be an en dash, as a word processor sets it: "HH–24187"; after digits alone an en dash is
+# a range, "4471–4480", and ends the value: job_value)
 JOB_LABEL_RE = re.compile(r"(?i)\b(job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
                           r"(?:id\s*)?[#:.]+\s*([A-Z0-9][A-Z0-9._/–-]{2,40})")
 JOB_TIERS = {"job": 1, "proof": 2}  # a job label, then a proof label; a reference, order, PO or ticket label is 3
+ROUND_TIER = 5  # a proof round: a short number under a proof label ("Proof: 003"), the job only when nothing else is
 # a value that reads as a real calendar date (30.11.2026, 11/30/2026, 2026-12-06, 6.12.26) is no job number, whatever
 # its label; one only shaped like a date (26.11.0042, 24-11-2187, 31.02.2026) is a code, and is kept
 DATE_RE = re.compile(r"(\d{1,2})([./-])(\d{1,2})\2(\d{4}|\d{2})$|(\d{4})([./-])(\d{1,2})\6(\d{1,2})$")
-# nor is a version or revision mark ("Proof: v2.1", "R02", "Rev.3", "REV-04")
+# nor is a version or revision mark under a proof label or unlabelled ("Proof: v2.1", "R02", "Rev.3", "REV-04"), or
+# under a Ref or PO label one shaped as a version (VERSION_MARK_RE: "v2.1", "Rev.3", "REV-04"); under a Job, Order or
+# Ticket label a value is never taken for a version ("Job No.: R482", "Order No.: V100" are job numbers)
 VERSION_RE = re.compile(r"(?i)(?:v|ver|version|r|rev|revision)[._-]?\d{1,3}(?:\.\d{1,3}){0,3}[a-z]?$")
+VERSION_MARK_RE = re.compile(r"(?i)(?:v(?:er(?:sion)?)?\.?\d{1,3}(?:\.\d{1,3}){1,3}|rev(?:ision)?[._-]\d{1,3}"
+                             r"(?:\.\d{1,3}){0,3})[a-z]?$")
 # a Proof Kit sheet's side panel sets the job as a label over its value: "Proof", a column gap, the job number
 KIT_PROOF_RE = re.compile(r"Proof {3}([A-Z0-9][A-Z0-9._/-]{2,40})(?: {3}|$)")
 JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}[-–]?\d{3}[A-Z0-9]{0,40}(?:[-–][A-Z0-9]{1,8}){0,4})\b")
@@ -1872,9 +1878,14 @@ def is_date(value):
     return False
 
 
-def no_job(value):
-    """A value that is no job number whatever its label: a real calendar date, a version or revision mark."""
-    return is_date(value) or bool(VERSION_RE.match(value))
+def job_value(value):
+    """A labelled value as a job number: trailing punctuation off, and cut at an en dash that follows digits alone (a
+    range: "4471–4480" is 4471); one with a letter before it is a code and stays whole ("HH–24187")."""
+    value = value.rstrip(".,;:–")
+    dash = value.find("–")
+    if dash >= 0 and not re.search(r"[A-Za-z]", value[:dash]):
+        value = value[:dash]
+    return value
 
 
 # Every Proofscene Proof Kit sheet prints its four headings and a legend of every effect the kit offers, whether the
@@ -2127,13 +2138,15 @@ def kit_layout(rows, page):
 
 
 class JobRanker(object):
-    """The job number candidates of a file, page by page in reading order, in five tiers: a Proof Kit sheet's own
+    """The job number candidates of a file, page by page in reading order, in six tiers: a Proof Kit sheet's own
     Proof value (0), a job label (1), a proof label (2), a reference, order, PO or ticket label (3), a bare job code
-    (4). A real calendar date is no candidate, nor a version or revision mark. Each tier keeps its first JOBS_MAX
-    values, so what a file can send of them is small whatever it holds."""
+    (4), a proof round (5: an all-digit value of four digits or fewer, or zero-padded, under a proof label). A real
+    calendar date is no candidate, nor a version or revision mark under a proof label or unlabelled, nor one shaped as
+    a version under a Ref or PO label; a Job, Order or Ticket label's value is never taken for a version. Each tier
+    keeps its first JOBS_MAX values, so what a file can send of them is small whatever it holds."""
 
     def __init__(self):
-        self.found = ([], [], [], [], [])
+        self.found = ([], [], [], [], [], [])
 
     def add(self, page, lines, kit=False):
         """The new candidates in one page's lines: [tier, page, k, value, line] each, k the line's place. kit: the page
@@ -2142,16 +2155,23 @@ class JobRanker(object):
         if kit and len(self.found[0]) < JOBS_MAX:
             for k, line in enumerate(lines):
                 m = KIT_PROOF_RE.match(line)
-                if m and m.group(1) not in self.found[0] and re.search(r"\d", m.group(1)) and not no_job(m.group(1)):
+                if m and m.group(1) not in self.found[0] and re.search(r"\d", m.group(1)) and not is_date(m.group(1)):
                     self.found[0].append(m.group(1))
                     new.append([0, page, k, m.group(1), line])
-        if any(len(self.found[t]) < JOBS_MAX for t in (1, 2, 3)):
+        if any(len(self.found[t]) < JOBS_MAX for t in (1, 2, 3, ROUND_TIER)):
             for k, line in enumerate(lines):
                 for m in JOB_LABEL_RE.finditer(line):
-                    tier = JOB_TIERS.get(m.group(1).lower(), 3)
-                    value = m.group(2).rstrip(".,;:–")
-                    if (len(self.found[tier]) < JOBS_MAX and value not in self.found[tier] and re.search(r"\d", value)
-                            and not no_job(value)):
+                    label = m.group(1).lower()
+                    tier = JOB_TIERS.get(label, 3)
+                    value = job_value(m.group(2))
+                    if len(value) < 3 or not re.search(r"\d", value) or is_date(value):
+                        continue
+                    if (tier == 2 and VERSION_RE.match(value)) or (label in ("ref", "reference", "po")
+                                                                  and VERSION_MARK_RE.match(value)):
+                        continue  # (a version or revision mark)
+                    if tier == 2 and value.isdigit() and (len(value) <= 4 or value[0] == "0"):
+                        tier = ROUND_TIER
+                    if len(self.found[tier]) < JOBS_MAX and value not in self.found[tier]:
                         self.found[tier].append(value)
                         new.append([tier, page, k, value, line])
         if len(self.found[4]) < JOBS_MAX:
@@ -2159,7 +2179,7 @@ class JobRanker(object):
                 for m in JOB_CODE_RE.finditer(line):
                     value = m.group(1).rstrip(".,;:")
                     if (len(self.found[4]) < JOBS_MAX and value not in self.found[4] and re.search(r"[A-Z]", value)
-                            and re.search(r"\d{3}", value) and not no_job(value)):
+                            and re.search(r"\d{3}", value) and not is_date(value) and not VERSION_RE.match(value)):
                         self.found[4].append(value)
                         new.append([4, page, k, value, line])
         return new
@@ -2313,10 +2333,10 @@ def printed_label(box, index):
     near = upright[lo:hi]
     over = [r for r in near if y1 - 0.2 * r[4] <= r[1] <= y1 + 2.5 * r[4] and x0 - r[4] <= r[0] < x1]
     before = [r for r in near if y0 - 0.3 * r[4] <= r[1] <= y1 and r[2] <= x0 + 0.5 * r[4] and x0 - r[2] <= 8 * r[4]]
-    lines = []
+    over_words, before_words = [], []
     if over:
         low = min(over, key=lambda r: r[1])
-        lines.append(sorted((r for r in over if abs(r[1] - low[1]) <= 0.5 * low[4]), key=lambda r: r[0]))
+        over_words = sorted((r for r in over if abs(r[1] - low[1]) <= 0.5 * low[4]), key=lambda r: r[0])
     if before:
         last = max(before, key=lambda r: r[2])
         line = sorted((r for r in near if abs(r[1] - last[1]) <= 0.5 * last[4] and r[2] <= last[2] + 0.01),
@@ -2324,16 +2344,24 @@ def printed_label(box, index):
         k = len(line) - 1
         while k > 0 and line[k][0] - line[k - 1][2] <= line[k][4]:  # (the words that run up to the box)
             k -= 1
-        lines.append(line[k:])
-    for words in lines:
-        pieces, end = [], None
-        for r in words:
-            pieces.append((r[0] - end if end is not None else 0.0, r[0], r[2], r[4], r[7]))
-            end = r[2] if end is None else max(end, r[2])
-        label = join_cell(pieces)[3] if pieces else ""
-        if label and is_label(label.rstrip(":")):
-            return label
-    return ""
+        before_words = line[k:]
+    over_label, before_label = words_label(over_words), words_label(before_words)
+    # the label before the box is the box's own when it ends in ":" or nothing over the box starts at its left edge
+    # (a value printed in the column over it, such as the customer's name under "Customer:", is no label for it)
+    at_edge = bool(over_words) and abs(over_words[0][0] - x0) <= over_words[0][4]
+    if before_label and (before_label.endswith(":") or not over_label or not at_edge):
+        return before_label
+    return over_label or before_label
+
+
+def words_label(words):
+    """Strings on one line, left to right, joined into their words if they read as a label ("Job number"), else ""."""
+    pieces, end = [], None
+    for r in words:
+        pieces.append((r[0] - end if end is not None else 0.0, r[0], r[2], r[4], r[7]))
+        end = r[2] if end is None else max(end, r[2])
+    label = join_cell(pieces)[3] if pieces else ""
+    return label if label and is_label(label.rstrip(":")) else ""
 
 
 def field_name(field, label):
@@ -2892,23 +2920,27 @@ def limit_memory(proc, megabytes):
     return job
 
 
+def memory_cap(megabytes):
+    """The hook a Linux worker runs as it starts, before any of its own code: its address space capped (RLIMIT_AS)."""
+    def cap():
+        try:
+            import resource
+            resource.setrlimit(resource.RLIMIT_AS, (megabytes * 1024 * 1024, megabytes * 1024 * 1024))
+        except (ImportError, ValueError, OSError):
+            pass  # (no limit could be set: the meter alone)
+    return cap
+
+
 def start_limited(cmd, megabytes):
-    """Start the worker. On Linux its address space is capped as it starts (RLIMIT_AS); on Windows the parent puts it
-    in a job object (limit_memory) before it reads anything."""
-    pipe = subprocess.PIPE
-    if os.name == "nt":  # CREATE_NO_WINDOW: no console window when run without one
-        return subprocess.Popen(cmd, stdin=pipe, stdout=pipe, stderr=pipe, creationflags=0x08000000)
-    if sys.platform.startswith("linux"):
-        def cap():
-            try:
-                import resource
-                resource.setrlimit(resource.RLIMIT_AS, (megabytes * 1024 * 1024, megabytes * 1024 * 1024))
-            except (ImportError, ValueError, OSError):
-                pass  # (no limit could be set: the meter alone)
-        return subprocess.Popen(cmd, stdin=pipe, stdout=pipe, stderr=pipe, preexec_fn=cap)
-    # macOS and the BSDs: RLIMIT_AS is not enforced on macOS, and a process there maps gigabytes of shared libraries
-    # (a limit near 1 GB could stop it starting), so no memory limit is set: the in-process meter alone bounds memory
-    return subprocess.Popen(cmd, stdin=pipe, stdout=pipe, stderr=pipe)
+    """Start the worker. On Linux its address space is capped as it starts (RLIMIT_AS); on Windows it starts with no
+    console window and the parent puts it in a job object (limit_memory) before it reads anything. On macOS and the
+    BSDs no memory limit is set: RLIMIT_AS is not enforced on macOS, and a process there maps gigabytes of shared
+    libraries (a limit near 1 GB could stop it starting), so the in-process meter alone bounds memory."""
+    windows = os.name == "nt"
+    flags = 0x08000000 if windows else 0  # CREATE_NO_WINDOW
+    hook = memory_cap(megabytes) if not windows and sys.platform.startswith("linux") else None
+    return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=flags, preexec_fn=hook)
 
 
 def check_limited(path, time_limit=TIME_LIMIT, megabytes=MEMORY_LIMIT_MB):

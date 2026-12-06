@@ -2192,13 +2192,12 @@ def test_the_corpus_gate_compares_the_other_references_and_the_job_line(tmp_path
 
 @pytest.mark.parametrize("line, job", [(b"Job No.: 26.11.0042", "26.11.0042"), (b"Job No.: 24-11-2187", "24-11-2187"),
                                        (b"Order No.: 31.02.2026", "31.02.2026"), (b"Ref: 29.02.2027", "29.02.2027"),
-                                       (b"Job No.: 2026-11.07", "2026-11.07"), (b"Proof No.: 482", "482"),
-                                       (b"Proof No.: 0002", "0002")])
+                                       (b"Job No.: 2026-11.07", "2026-11.07"), (b"Proof No.: 48213", "48213")])
 def test_a_code_shaped_like_a_date_that_is_none_and_a_plain_proof_number_are_kept(tmp_path, line, job):
     """Review 20 #2: the date filter checked the shape only, so "Job No.: 26.11.0042" (a year 0042), "24-11-2187" (a
-    year 2187) and "31.02.2026" (no 31 February) were dropped and the customer's PO became the link code; and a proof
-    label's plain number ("Proof No.: 482") was dropped as a proof round. Only a real calendar date is refused, and a
-    plain number under a proof label ranks as a proof label's value."""
+    year 2187) and "31.02.2026" (no 31 February) were dropped and the customer's PO became the link code. Only a real
+    calendar date is refused. A proof label's number of five digits or more is a proof label's value (a shorter one is
+    a proof round: test_a_short_number_under_a_proof_label_is_a_round_below_every_other_reference)."""
     objs = text_page({}, [b"Harbor Hotel room key card", line, b"Customer PO: 4500123987"])
     code, r, _ = run(write(tmp_path, "nodate.pdf", build(objs)))
     assert r["sheet"].get("job_number") == job and r["sheet"].get("other_references") == ["4500123987"], r["sheet"]
@@ -2213,7 +2212,8 @@ def test_a_real_calendar_date_in_any_order_is_still_no_job_number(tmp_path, line
     assert r["sheet"].get("job_number") == "4500123987" and "other_references" not in r["sheet"], r["sheet"]
 
 
-@pytest.mark.parametrize("line", [b"Proof: v2.1", b"Proof: R02", b"Proof: Rev.3", b"Proof No.: REV-04", b"Ref: V1.2.0"])
+@pytest.mark.parametrize("line", [b"Proof: v2.1", b"Proof: R02", b"Proof: Rev.3", b"Proof No.: REV-04", b"Ref: V1.2.0",
+                                  b"Artwork REV-004"])
 def test_a_version_or_revision_mark_is_no_job_number(tmp_path, line):
     """Review 20 #3: "Proof: v2.1" or "Proof: R02" above an order number made the version the job and the link code.
     A version or revision mark is no job number, under any label."""
@@ -2311,7 +2311,10 @@ def test_the_matrix_holds_a_reference_that_wins_by_reading_order_and_the_round_2
     assert {"footer-order", "form-over", "form-over-named", "dense590-art40"} <= set(layouts)
     cells = {cell[0]: cell[2:] for cell in c.matrix_cells()}
     assert cells["footer-order+po"] == ("4500123987", "Customer PO: 4500123987", ["2026-0511"])
-    assert cells["footer-order+proof-no"] == ("482", "Proof No.: 482", ["2026-0511"])
+    assert cells["footer-order+proof-no"] == ("2026-0511", c.TITLE_HEADERS["order"], ["482"])
+    assert cells["footer-libreoffice+job-short"] == ("R482", "Job No.: R482", ["HH-24187"])
+    assert cells["header-acrobat+job-short"] == ("HH-24187", c.HEADER, ["R482"])
+    assert cells["title-order+order-range"] == ("2026-0511", c.TITLE_HEADERS["order"], ["4471"])
     assert cells["title-code+version"] == ("HH-24187", c.TITLE_HEADERS["code"], [])
 
 
@@ -2409,3 +2412,98 @@ def test_every_process_a_script_starts_has_its_arguments_named():
                     assert not any(isinstance(a, ast.Starred) for a in node.args), "%s:%d" % (f, node.lineno)
                     assert "shell" not in [k.arg for k in node.keywords], "%s:%d" % (f, node.lineno)
     assert calls >= 6
+
+
+# ---------------------------------------------------------------- round 21 (v1.0.1)
+
+def test_the_reading_worker_is_started_from_one_call_with_every_argument_named():
+    """Review 21 #1 (BLOCKING): three Popen calls, one a platform, are three AST4 findings to SkillSpector, which put
+    print-proof-to-3d at 52 HIGH, over the 50 a skill directory's gate blocks on; one call with every argument named
+    is one finding (45). The check starts its worker from exactly one subprocess call."""
+    import ast
+    tree = ast.parse(open(SCRIPT, encoding="utf-8").read())
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+             and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess"]
+    assert [(c.func.attr, sorted(k.arg for k in c.keywords)) for c in calls] == [
+        ("Popen", ["creationflags", "preexec_fn", "stderr", "stdin", "stdout"])]
+
+
+def test_the_worker_is_started_with_the_memory_limit_of_its_platform(monkeypatch):
+    """One call, the same limits as before: on Windows no console window and no pre-start hook (the job object comes
+    after); on Linux RLIMIT_AS set in the child before it starts; on macOS neither."""
+    mod = preflight()
+    seen = []
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda cmd, **kw: seen.append(kw) or "proc")
+    for name, platform, flags, hook in (("nt", "win32", 0x08000000, False), ("posix", "linux", 0, True),
+                                        ("posix", "darwin", 0, False)):
+        monkeypatch.setattr(mod.os, "name", name)
+        monkeypatch.setattr(mod.sys, "platform", platform)
+        assert mod.start_limited(["x"], 1024) == "proc"
+        kw = seen.pop()
+        assert (kw["creationflags"], callable(kw["preexec_fn"]), kw["stdin"], kw["stdout"], kw["stderr"]) == \
+            (flags, hook, mod.subprocess.PIPE, mod.subprocess.PIPE, mod.subprocess.PIPE), (name, platform, kw)
+
+
+@pytest.mark.parametrize("lines, job, others", [
+    ([b"Order No.: 2026-1187", b"Proof: 003"], "2026-1187", ["003"]),
+    ([b"Proof #: 002", b"Customer PO: 4500123987"], "4500123987", ["002"]),
+    ([b"Proof No.: 001", b"Order No.: 2026-1187"], "2026-1187", ["001"]),
+    ([b"Proof No.: 00482", b"Ticket #: 88213"], "88213", ["00482"]),
+    ([b"Proof No.: 482", b"Article SKU-10442"], "SKU-10442", ["482"]),
+    ([b"Proof No.: 482"], "482", []),
+    ([b"Proof No.: 2611", b"Order No.: 2026-1187"], "2026-1187", ["2611"]),
+    ([b"Proof: 1\x963", b"Order No.: 2026-1187"], "2026-1187", [])])
+def test_a_short_number_under_a_proof_label_is_a_round_below_every_other_reference(tmp_path, lines, job, others):
+    """Review 21 #2: with the round filter gone, "Proof: 003" (a LibreOffice export's third proof) beat "Order No.:
+    2026-1187", so every order's third proof asked for the link code 003. An all-digit value of four digits or fewer,
+    or zero-padded, under a proof label is a proof round: the job only when nothing else is (a bare code ranks above
+    it). An en dash joins no range onto it ("Proof: 1-3" is no value)."""
+    objs = text_page({}, [b"Harbor Hotel room key card"] + lines)
+    code, r, _ = run(write(tmp_path, "round.pdf", build(objs)))
+    assert (r["sheet"].get("job_number"), r["sheet"].get("other_references", [])) == (job, others), r["sheet"]
+
+
+@pytest.mark.parametrize("line, job", [(b"Job No.: R482", "R482"), (b"Job No.: V100", "V100"), (b"Job #: R-101", "R-101"),
+                                       (b"Job ID: REV-200", "REV-200"), (b"Job No.: V12A", "V12A"),
+                                       (b"Order No.: R123", "R123"), (b"Ticket #: V100", "V100"), (b"Ref: R02", "R02")])
+def test_a_job_order_or_ticket_value_is_never_refused_as_a_version(tmp_path, line, job):
+    """Review 21 #3: the version rule ran under every label, so "Job No.: R482", "V100", "R-101" and "REV-200" were
+    dropped and the customer's PO became the link code. A value is refused as a version or revision mark only under a
+    proof label or unlabelled, or under a Ref or PO label when it is shaped like one (v2.1, Rev.3, REV-04); never under
+    a Job, Order or Ticket label."""
+    objs = text_page({}, [b"Harbor Hotel room key card", line, b"Customer PO: 4500123987"])
+    code, r, _ = run(write(tmp_path, "jobmark.pdf", build(objs)))
+    assert r["sheet"].get("job_number") == job and r["sheet"].get("other_references") == ["4500123987"], r["sheet"]
+
+
+@pytest.mark.parametrize("line, job", [(b"Order No.: 4471\x964480", "4471"), (b"Job No.: 24187\x96Harbor", "24187"),
+                                       (b"Job No.: HH\x9624187", "HH\u201324187"),
+                                       (b"Job No.: PS\x962610\x96ALD\x9601", "PS\u20132610\u2013ALD\u201301")])
+def test_an_en_dash_joins_a_code_but_no_range(tmp_path, line, job):
+    """Review 21 #6: an en dash joined anything after a value, so "Order No.: 4471-4480" (a range) read as one number
+    and "24187-Harbor" as a job. An en dash joins a value that has a letter before it (HH-24187, PS-2610-ALD-01);
+    after digits alone it ends the value, so a range reads as its first number."""
+    objs = text_page({}, [b"Harbor Hotel room key card", line, b"Customer PO: 4500123987"])
+    code, r, _ = run(write(tmp_path, "dash.pdf", build(objs)))
+    assert r["sheet"].get("job_number") == job and r["sheet"].get("other_references") == ["4500123987"], r["sheet"]
+
+
+def test_a_fields_own_label_before_its_box_wins_over_a_value_printed_above_it(tmp_path):
+    """Review 21 #4: a static value printed in the value column over the box ("Harbor Hotel", under "Customer:") was
+    taken as the box's label, so the job field was listed as "Harbor Hotel: HH-24187". A label set before the box on
+    its line and ending in ":" is the box's label; the line over the box counts only when nothing labels it from
+    before, or when it starts at the box's left edge with no colon label before it."""
+    widgets = {20: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Text1) /V (HH-24187) /Rect [108 774 300 788] >>"}
+    content = (b"BT /F1 9 Tf 40 792 Td (Customer:) Tj ET BT /F1 9 Tf 108 792 Td (Harbor Hotel) Tj ET "
+               b"BT /F1 9 Tf 40 778 Td (Job No.:) Tj ET")
+    code, r, _ = run(write(tmp_path, "static.pdf", form_pdf(widgets, content)))
+    assert r["sheet_text"][0]["fields"] == ["Job No.: HH-24187"], r["sheet_text"]
+
+
+def test_a_label_before_the_box_wins_over_a_heading_that_does_not_start_at_its_edge(tmp_path):
+    """The line over a box names it only when it starts at the box's left edge: a heading centred over the box
+    ("Details") is no label for it when "Job number" is set before it on its own line."""
+    widgets = {20: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Text1) /V (HH-24187) /Rect [108 774 300 788] >>"}
+    content = b"BT /F1 9 Tf 190 792 Td (Details) Tj ET BT /F1 9 Tf 40 778 Td (Job number) Tj ET"
+    code, r, _ = run(write(tmp_path, "heading.pdf", form_pdf(widgets, content)))
+    assert r["sheet_text"][0]["fields"] == ["Job number: HH-24187"], r["sheet_text"]
