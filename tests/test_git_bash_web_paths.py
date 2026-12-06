@@ -28,6 +28,7 @@ def win(path):
 @pytest.fixture(params=["embed_snippet", "logo_wall"])
 def script(request, monkeypatch):
     mod = em if request.param == "embed_snippet" else lw
+    monkeypatch.setattr(mod, "GIT_BASH_REWRITES", True)  # as on Windows, where Git Bash rewrites arguments
     monkeypatch.setattr(mod, "_msys_roots", lambda: [GIT])
     # Git for Windows' mount table: its folder on /, its usr/bin on /bin as well
     monkeypatch.setattr(mod, "_msys_mounts", lambda: [(GIT, "/"), (GIT + "usr/bin", "/bin"), ("C:", "/c")])
@@ -77,6 +78,7 @@ def test_a_folder_beside_a_twice_shown_one_is_turned_back(script, value, expect)
 
 def test_every_folder_the_mount_table_shows_twice_is_refused(monkeypatch):
     for mod in (em, lw):
+        monkeypatch.setattr(mod, "GIT_BASH_REWRITES", True)  # as on Windows, where Git Bash rewrites arguments
         monkeypatch.setattr(mod, "_msys_roots", lambda: [GIT])
         monkeypatch.setattr(mod, "_msys_mounts", lambda: [(GIT, "/"), (GIT + "usr/bin", "/bin"), (GIT + "usr/lib", "/lib"),
                                                           (GIT + "usr/share", "/usr/share"),  # at its own place: once
@@ -114,6 +116,30 @@ def test_the_mount_table_is_read_from_git_bash_s_own_mount(monkeypatch):
         assert mod._msys_mounts() == []
 
 
+@pytest.mark.parametrize("value", [GIT + "media/acme-logo.png", "D:/site/logos", GIT + "usr/bin/logos", win("C:/logos")])
+def test_off_windows_a_value_is_kept_as_given(script, monkeypatch, value):
+    """Git Bash rewrites arguments only on Windows: on Linux and macOS a value is the user's own, kept as given."""
+    monkeypatch.setattr(script, "GIT_BASH_REWRITES", False)
+    assert script.web_path_arg(value, "--src-prefix") == (value, None)
+
+
+def test_git_bash_rewrites_only_on_windows():
+    for mod in (em, lw):
+        assert mod.GIT_BASH_REWRITES is (os.name == "nt")
+
+
+def test_exepath_is_read_as_a_windows_path_on_any_os(monkeypatch):
+    """$EXEPATH is a Windows path, with backslashes, whatever reads it: its folder is found with Windows rules."""
+    import posixpath
+    for mod in (em, lw):
+        monkeypatch.setattr(mod.shutil, "which", lambda name: None)
+        monkeypatch.setattr(mod.os, "path", posixpath)  # as on Linux and macOS
+        monkeypatch.setenv("EXEPATH", win("D:/PortableGit/bin"))
+        roots = mod._msys_roots()
+        monkeypatch.undo()
+        assert roots[0] == "D:/PortableGit/" and "/" not in roots, roots
+
+
 def test_git_s_folder_is_found_from_cygpath_then_exepath_then_the_usual_installs(monkeypatch):
     for mod in (em, lw):
         monkeypatch.setattr(mod.shutil, "which", lambda name: "C:/Git/usr/bin/cygpath.exe" if name == "cygpath" else None)
@@ -130,6 +156,7 @@ def test_git_s_folder_is_found_from_cygpath_then_exepath_then_the_usual_installs
         assert mod._msys_roots()[0] == "D:/PortableGit/"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Git Bash rewrites arguments only on Windows")
 def test_the_commands_turn_back_or_refuse_a_rewritten_value(run, tmp_path):
     (tmp_path / "public" / "media").mkdir(parents=True)
     (tmp_path / "public" / "media" / "acme-logo-16x9.mp4").write_bytes(media.MP4)

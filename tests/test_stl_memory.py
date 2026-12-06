@@ -85,19 +85,46 @@ if os.name == "nt":
     k32.K32GetProcessMemoryInfo.argtypes = (ctypes.c_void_p, ctypes.POINTER(PMC), ctypes.c_ulong)
     assert k32.K32GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb)
     peak = pmc.peak
+elif sys.platform.startswith("linux"):
+    # the high-water mark of this process's own memory since it started: ru_maxrss would also count the test runner it
+    # was started from (Linux keeps the larger of the two across exec)
+    with open("/proc/self/status") as fh:
+        peak = next(int(line.split()[1]) for line in fh if line.startswith("VmHWM:")) * 1024
 else:
     import resource
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # bytes on macOS
 print(json.dumps({"code": code, "peak_mb": peak / 2 ** 20, "report": json.loads(out.getvalue() or "{}")}))
 '''
 
 
+LAUNCH = ("import subprocess, sys; r = subprocess.run(sys.argv[1:], capture_output=True, text=True); "
+          "sys.stdout.write(r.stdout); sys.stderr.write(r.stderr); sys.exit(r.returncode)")
+
+
 def peak_of(path):
-    """Run stl_info.py on the file in a fresh interpreter; its exit code, peak resident memory and report."""
-    proc = subprocess.run([sys.executable, "-c", PEAK, os.path.join(SKILLS, SCRIPTS["stl_info"]), str(path)],
-                          capture_output=True, text=True, timeout=600)
+    """Run stl_info.py on the file in a fresh interpreter; its exit code, peak resident memory and report. Off Windows a
+    small interpreter starts it, so it inherits no high-water mark from this test runner."""
+    cmd = [sys.executable, "-c", PEAK, os.path.join(SKILLS, SCRIPTS["stl_info"]), str(path)]
+    if os.name != "nt":
+        cmd = [sys.executable, "-c", LAUNCH] + cmd
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
+
+
+def test_the_measure_is_the_reader_s_own_memory(tmp_path):
+    """The peak counts stl_info.py's own memory, not the test runner's: with 300 MB held here, reading a small mesh
+    still measures a small peak (on Linux, ru_maxrss took in the runner's peak: 478 MB for the largest STL, which reads
+    in under 200 MB)."""
+    pts, tris = torus(20, 10)
+    path = write_binary_stl(tmp_path / "small.stl", pts, tris)
+    held = bytearray(300 * 2 ** 20)
+    for i in range(0, len(held), 4096):
+        held[i] = 1  # every page resident
+    r = peak_of(path)
+    del held
+    assert r["code"] == 0 and r["report"]["triangles"] == 400
+    assert r["peak_mb"] < 100, "peak %.0f MB" % r["peak_mb"]
 
 
 def test_memory_per_triangle_is_small(tmp_path):
