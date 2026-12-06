@@ -52,7 +52,7 @@ def test_frontmatter(name):
     assert 1 <= len(fm["compatibility"]) <= 500
     md = fm["metadata"]
     assert isinstance(md, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in md.items())
-    assert md["author"] == "Proofscene" and md["version"] == "1.0.0" and md["homepage"].startswith("https://proofscene.com/")
+    assert md["author"] == "Proofscene" and md["version"] == "1.0.1" and md["homepage"].startswith("https://proofscene.com/")
 
 
 @pytest.mark.parametrize("name", NAMES)

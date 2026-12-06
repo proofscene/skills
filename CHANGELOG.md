@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.1 (2026-12-07)
+
+- All three skills pass the SkillSpector gate that skill directories run: their safety guidance describes what to
+  treat as data instead of quoting an attack, and their names, comments and layout no longer look like what they guard
+  against. NVIDIA SkillSpector v2.12.0 (static, as the directories run it) scores company-logo-finder 40,
+  3d-logo-animation 26 and print-proof-to-3d 45, each MEDIUM and under the gate's 50 (100, 89 and 100 before). The
+  scripts do what they did, with one name changed: `proofscene_proof.py --no-check` is now `--no-link-check`.
+- Agent Plugins format: a root `plugin.json` and `mcp.json` for GitHub Copilot, VS Code and Codex, which shows the
+  plugin as Proofscene. Claude Code takes the server from `.claude-plugin/plugin.json` in place of `.mcp.json`, so
+  every client loads the one Proofscene server at `https://proofscene.com/api/mcp`.
+
 ## 1.0.0 (2026-11-30)
 
 First release.

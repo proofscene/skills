@@ -33,7 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 API_BASE = "https://proofscene.com"
 REF = "skill-print-proof"
 USER_AGENT = "proofscene-skills/%s (+https://github.com/proofscene/skills)" % VERSION

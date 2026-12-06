@@ -218,8 +218,8 @@ def test_readme_print_answer_matches_what_the_skill_gives():
 
 def test_the_changelog_describes_the_release_as_shipped():
     """Round 7: it said the finder works "through the Proofscene API" and left out the no-key homepage read and the
-    local proof check."""
-    text = " ".join(read("CHANGELOG.md").split())
+    local proof check. (The first release's entry describes the skills; later entries their changes.)"""
+    text = " ".join(read("CHANGELOG.md").split("\n## 1.0.0 ")[1].split())
     finder = text.split("**company-logo-finder**")[1].split("- **")[0]
     proof = text.split("**print-proof-to-3d**")[1].split("- **")[0]
     assert "without a key" in finder.lower() and "homepage" in finder and "PROOFSCENE_API_KEY" in finder
