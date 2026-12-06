@@ -56,6 +56,7 @@ examples:
 
 
 _DRIVE_PATH_RE = re.compile(r"[A-Za-z]:[\\/]")
+GIT_BASH_REWRITES = os.name == "nt"  # Git Bash rewrites arguments only on Windows; elsewhere a value is as typed
 WEB_PATH_EXAMPLES = {"--poster": "/media/acme-logo.png", "--src-prefix": "/logos"}
 
 
@@ -71,13 +72,15 @@ def _msys_roots():
             said = ""
         if said:
             roots.append(said)
-    if os.environ.get("EXEPATH"):
-        roots.append(os.path.dirname(os.environ["EXEPATH"].rstrip("\\/")))
+    # these are Windows paths whatever reads them, so they are taken apart with / and \\ alike, never os.path
+    exepath = os.environ.get("EXEPATH", "").replace("\\", "/").rstrip("/")
+    if "/" in exepath:
+        roots.append(exepath.rsplit("/", 1)[0])
     for base in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
         if os.environ.get(base):
-            roots.append(os.path.join(os.environ[base], "Git"))
+            roots.append(os.environ[base].replace("\\", "/").rstrip("/") + "/Git")
     if os.environ.get("LOCALAPPDATA"):
-        roots.append(os.path.join(os.environ["LOCALAPPDATA"], "Programs", "Git"))
+        roots.append(os.environ["LOCALAPPDATA"].replace("\\", "/").rstrip("/") + "/Programs/Git")
     return [r.replace("\\", "/").rstrip("/") + "/" for r in roots]
 
 
@@ -118,8 +121,9 @@ def _twice_shown(root):
 def web_path_arg(value, option):
     """(the web path as written, a note or None). Git Bash on Windows rewrites an argument that starts with / into a
     path on this computer before python starts (/logos arrives as C:/Program Files/Git/logos); a value under Git's own
-    folder is turned back. ValueError for any other path on this computer: it cannot be the web path meant."""
-    if not value or not _DRIVE_PATH_RE.match(value):
+    folder is turned back. ValueError for any other path on this computer: it cannot be the web path meant. Off
+    Windows nothing rewrites arguments, so every value is kept as given."""
+    if not GIT_BASH_REWRITES or not value or not _DRIVE_PATH_RE.match(value):
         return value, None
     written = value.replace("\\", "/")
     for root in _msys_roots():
