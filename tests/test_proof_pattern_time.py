@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import time
+import zlib
 
 import pytest
 
@@ -878,18 +879,63 @@ def test_a_reading_past_the_time_limit_is_stopped_and_what_arrived_is_kept(tmp_p
     assert spent < allowed(6), spent
 
 
+def fonts_in_two_object_streams_on_page_two(megabytes=63):
+    """No cross-reference table (the reader rebuilds it). Page 1: the job line and the sign-off. Page 2: two fonts that
+    live in two object streams, each unpacking to `megabytes` MB. Reading page 2 decodes both, and the reader holds the
+    last two decoded object streams, so page 2 needs twice that at once on every Python (one 63 MB stream did not:
+    Python 3.9 inflates in place, 64 MB at its peak, where 3.13 joins blocks, 127 MB)."""
+    content = (b"BT /F1 10 Tf 40 800 Td (Job ID: PS-2612-LIM-01   Customer: Harbor Hotel) Tj ET\n"
+               b"BT /F1 10 Tf 40 780 Td (Approved by: ________   Date: ______) Tj ET")
+    parts = [b"%PDF-1.7\n", b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+             b"2 0 obj\n<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>\nendobj\n",
+             b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> "
+             b"/Contents 5 0 R >>\nendobj\n", b"4 0 obj\n" + HELVETICA_OBJ + b"\nendobj\n",
+             b"5 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n" % (len(content), content),
+             b"6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R "
+             b"/F7 20 0 R /F8 21 0 R >> >> /Contents 5 0 R >>\nendobj\n"]
+    for k in range(2):
+        head = b"%d 0\n" % (20 + k)
+        body = zlib.compress(head + HELVETICA_OBJ + b" " * (megabytes * 1024 * 1024), 6)
+        parts.append(b"%d 0 obj\n<< /Type /ObjStm /N 1 /First %d /Length %d /Filter /FlateDecode >>\nstream\n"
+                     % (30 + k, len(head), len(body)) + body + b"\nendstream\nendobj\n")
+    parts.append(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n")
+    return b"".join(parts)
+
+
 def test_a_reading_past_the_memory_limit_is_stopped_and_what_arrived_is_kept(tmp_path):
     """Round 16: the worker is held to a memory limit by the system (a job object on Windows, RLIMIT_AS on Linux;
-    1 GB, 100 MB here). Page 2 unpacks a 63 MB stream: the worker runs out of memory there, and the report keeps
-    page 1 and names the memory limit."""
+    1 GB, 80 MB here). Page 2 needs two object streams of 63 MB at once: the worker runs out of memory there, and
+    the report keeps page 1 and names the memory limit. Round 17 measured the limit each page needs, by bisection
+    with the CLI: page 1 reads from 18 to 32 MB and this page 2 from 162 to 231 MB (Windows and Linux, Python 3.9 and
+    3.13), so 80 MB is twice the first and under half the second. The first version unpacked one 63 MB stream, whose
+    page 2 read from 99 MB on Linux 3.9 against a 100 MB limit."""
     if sys.platform == "darwin":  # (macOS does not hold a process to RLIMIT_AS: the meter alone bounds its memory)
         pytest.skip("no system memory limit on macOS")
     path = tmp_path / "large.pdf"
-    path.write_bytes(first_page_then([b"%" + b"0" * (63 * 1024 * 1024) + b"\n"]))
-    code, r, spent = cli(path, "--memory-limit", "100")
+    path.write_bytes(fonts_in_two_object_streams_on_page_two())
+    code, r, spent = cli(path)  # (with no limit it is read whole)
+    assert code == 0 and "pages_not_read" not in r and len(r["fonts"]) == 3, r.get("fonts")
+    code, r, spent = cli(path, "--memory-limit", "80")
     assert code == 0 and r["sheet"]["job_number"] == "PS-2612-LIM-01", r.get("sheet")
     assert r["pages_not_read"] == [2] and r["sheet_text"][1] == {"page": 2, "lines": [], "not_read": True}, r
-    assert r["sheet_text_note"].startswith("The check stopped reading at its memory limit (100 MB): "), r
+    assert r["sheet_text_note"].startswith("The check stopped reading at its memory limit (80 MB): "), r
+
+
+def test_a_pages_content_streams_are_held_one_at_a_time(tmp_path):
+    """A page whose contents are two 40 MB streams: the first stream's bytes are dropped before the second is decoded,
+    so the reading holds one decoded stream at a time (with the copy zlib may make while it unpacks)."""
+    from test_proof_preflight import build, stream
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> "
+               b"/Contents [5 0 R 6 0 R] >>", 4: HELVETICA_OBJ,
+            5: stream(b"", JOB_LINE + b"%" + b"0" * (40 * 1024 * 1024) + b"\n"),
+            6: stream(b"", b"%" + b"1" * (40 * 1024 * 1024) + b"\n")}
+    path = tmp_path / "two.pdf"
+    path.write_bytes(build(objs))
+    isolated("import tracemalloc\ntracemalloc.start()\nreport, code = pre.check(%r)\n"
+             "peak = tracemalloc.get_traced_memory()[1]\n"
+             "assert report['sheet']['job_number'] == 'PS-2610-ALD-01', report.get('sheet')\n"
+             "assert peak < 2.5 * 40 * 1024 * 1024, peak" % str(path), timeout=300)
 
 
 def test_past_the_clock_the_pages_sizes_and_fonts_are_still_read(tmp_path):
