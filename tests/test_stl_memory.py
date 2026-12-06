@@ -114,7 +114,8 @@ def peak_of(path):
 
 def test_the_measure_is_the_reader_s_own_memory(tmp_path):
     """The peak counts stl_info.py's own memory, not the test runner's: with 300 MB held here, reading a small mesh
-    still measures a small peak (on Linux, ru_maxrss inherited the runner's peak and read 478 MB for a 126 MB run)."""
+    still measures a small peak (on Linux, ru_maxrss took in the runner's peak: 478 MB for the largest STL, which reads
+    in under 200 MB)."""
     pts, tris = torus(20, 10)
     path = write_binary_stl(tmp_path / "small.stl", pts, tris)
     held = bytearray(300 * 2 ** 20)
