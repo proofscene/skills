@@ -1756,6 +1756,7 @@ class TextReader(object):
         # each stream is decoded and read in turn, the state carried from one to the next: a stream that cannot be
         # decoded, or spends the meter, keeps what the streams before it showed
         for item in streams:
+            data = None  # (the stream before is dropped before the next is decoded: one held at a time)
             try:
                 data = doc.decode(doc.get(item))
             except PDFError:
