@@ -9,9 +9,9 @@ sheets, compared with a baseline version of the check (a git revision), with the
     python tools/proof_corpus.py --sheets DIR --base REV [--work DIR] [--hostile] [--json FILE]
     python tools/proof_corpus.py --update-expected    store the generated proofs' facts as they now are
 
-A generated case passes when the check reads it whole (no truncation, no page left unread), its facts (page sizes,
-fonts, job number, link code, kit effects, to_fix, every line of the sheet's text and artifacts) and its flags
-(pages_without_text, pages_with_little_text, text_note, truncation) are exactly the stored ones, and it takes at most 5
+A generated case passes when its facts (page sizes, fonts, job number, link code, kit effects, to_fix, every line of
+the sheet's text and artifacts) and its flags (pages_without_text, pages_with_little_text, text_note, truncation: a
+case past a page's text limit is stored truncated) are exactly the stored ones, and it takes at most 5
 seconds (scaled by how much slower this computer runs a fixed calibration loop than the one the bound was set on). A
 live sheet passes when it is read whole, loses no fact the baseline read and gains no flag it did not have. --hostile
 adds the reviews' hostile constructions, each held to ending within the time limit with its job number kept.
@@ -280,6 +280,48 @@ def case_body_references():
                                            "Size: 85.6 x 54 mm (CR80)"] + SIGN_OFF).encode("latin-1")))
 
 
+LANGS = ["EN", "DE", "FR", "IT", "ES", "NL", "PL", "PT", "SV", "DA", "FI", "CS"]
+
+
+def case_dense(rows, where="footer", reference=None, long_lines=False, size=3, leading=3.3):
+    """A dense carton or leaflet proof page: many short lines of small type (nutrition rows, or with long_lines some 95
+    characters each, ingredients in several languages), the job line stamped by Acrobat's Header & Footer as a header
+    or footer artifact painted after the body. reference: a customer PO or the like set under the first line."""
+    lines = ["Harbor Hotel welcome pack carton, 120 x 80 x 40 mm, 350 gsm SBS board",
+             "Print: CMYK 4/0 + Pantone 286 C, matt varnish, die cut and creased"]
+    k = 0
+    while len(lines) < rows:
+        lang = LANGS[k % len(LANGS)]
+        lines.append(("%s: Ingredients and care line %d: sugar, cocoa butter, milk powder, emulsifier (soy lecithin)"
+                      % (lang, k)) if long_lines else ("%s  Energy %d kJ / %d kcal" % (lang, 1000 + k, 240 + k)))
+        k += 1
+    lines = lines[:rows]
+    if reference:
+        lines.insert(1, reference)
+    ops = ["BT /F1 %g Tf 30 %.2f Td (%s) Tj ET" % (size, 805 - leading * k, esc(line)) for k, line in enumerate(lines)]
+    top = where == "header"
+    ops.append("/Artifact <</Attached [/%s] /Type /Pagination /Subtype /%s>> BDC BT /F1 8 Tf 30 %d Td (%s) Tj ET EMC"
+               % ("Top" if top else "Bottom", "Header" if top else "Footer", 830 if top else 12, esc(HEADER)))
+    return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
+
+
+def case_carton(rows=120):
+    """A carton proof's dieline: four panels side by side, each with its own text at its own leading (rows short lines
+    each), the job line stamped by Acrobat's Header & Footer as a footer artifact."""
+    ops = ["0.5 w 20 20 m 575 20 l 575 820 l 20 820 l h S"]
+    for panel in range(4):
+        leading, x = 3.0 + 0.4 * panel, 25 + 140 * panel
+        head = ["Panel %d" % (panel + 1)]
+        for k in range(rows):
+            lang = LANGS[(k + panel) % len(LANGS)]
+            head.append("%s  Energy %d kJ / %d kcal per 100 g" % (lang, 1000 + k, 240 + k) if panel % 2 else
+                        "%s  Ingredients %d: sugar, cocoa butter" % (lang, k))
+        ops += ["BT /F1 2.6 Tf %d %.2f Td (%s) Tj ET" % (x, 800 - leading * k, esc(line)) for k, line in enumerate(head)]
+    ops.append("/Artifact <</Attached [/Bottom] /Type /Pagination /Subtype /Footer>> BDC BT /F1 8 Tf 30 8 Td (%s) Tj "
+               "ET EMC" % esc(HEADER))
+    return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
+
+
 def case_many_fonts(pages=3, per_page=100):
     """A type specimen sheet: every line in a font object of its own."""
     objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>"}
@@ -352,6 +394,15 @@ ORDINARY = [
     ("footer-libreoffice-ticket", "a LibreOffice footer job line and a ticket number in the body",
      lambda: case_header("libreoffice", REFERENCES["ticket"])),
     ("body-references", "a customer PO and an order number above the job line", case_body_references),
+    ("dense230-footer", "230 rows of small type, the job line in a footer artifact under them",
+     lambda: case_dense(230)),
+    ("dense230-footer-po", "the same with a customer PO in the body", lambda: case_dense(230, reference=REFERENCES["po"])),
+    ("dense230-header", "230 rows of small type, the job line in a header artifact painted after them",
+     lambda: case_dense(230, "header")),
+    ("dense230-long-footer", "230 rows of some 95 characters (past a page's 20,000), the job line in a footer after",
+     lambda: case_dense(230, long_lines=True)),
+    ("carton-4x120", "a four-panel carton dieline, each panel at its own leading, the job line in a footer",
+     case_carton),
     ("fonts-3x100", "a type specimen: 300 font objects over 3 pages", case_many_fonts),
     ("art-42mb", "one page of 42 MB of vector artwork, then the job lines", case_art),
     ("big-10x5", "10 pages of 5 MB of vector artwork each", case_big),
@@ -643,7 +694,7 @@ def main(argv=None):
                 if seconds > bound:
                     problems.append("took %.1f s" % seconds)
                 cut = [f for f in now_flags if "truncated" in f or "not_read" in f]
-                if cut:
+                if cut and group == "live":  # (a generated case's cut is in its stored flags, if it is meant)
                     problems.append("not read whole: " + ", ".join(sorted(cut)))
             row["problems"] = problems
             failed += bool(problems)

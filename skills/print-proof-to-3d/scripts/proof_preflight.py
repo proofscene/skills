@@ -71,6 +71,8 @@ XREF_MAX = 1000 * 1000  # cross-reference entries read from one section or strea
 OBJSTM_MAX = 100 * 1000  # objects read from one object stream
 OBJ_NUMBER_RE = re.compile(rb"(?<!\d)\d{1,10}(?!\d)")
 TEXT_MAX = 20 * 1000  # characters of text read per page (the largest real proof sheet seen holds 3,326)
+ART_EXTRA = 2000  # characters of artifacts (a header, a footer) read past a full page
+ART_TAIL = 1024 * 1024  # bytes of a page's contents read past its full text, looking for them
 FILE_TEXT_MAX = 100 * 1000  # characters of text read per file
 EMIT_MAX = 2 * FILE_TEXT_MAX  # characters of lines, artifacts and legends a file's report carries in all
 JOBS_MAX = 6  # job number candidates kept in each tier
@@ -1501,6 +1503,7 @@ class TextReader(object):
         self.doc = doc
         self.fonts = {}
         self.chars = 0
+        self.body_cut, self.tail = False, ART_TAIL  # the page's own text was cut; bytes left to look for artifacts
         self.limit = TEXT_MAX
         self.file_left = FILE_TEXT_MAX
         self.full = False
@@ -1541,12 +1544,13 @@ class TextReader(object):
         self.font_capped = False
         self.area = area
         self.limit = max(0, min(TEXT_MAX, self.file_left))
+        self.body_cut, self.tail = False, ART_TAIL
         self.doc.limit = WORK_MAX  # the pages' text stops at WORK_MAX; the rest of the meter is kept for the facts
         try:
             self.read(contents, resources)
         finally:
             self.doc.limit = METER_MAX
-            self.full = self.chars >= self.limit or self.doc.work > WORK_MAX
+            self.full = self.body_cut or self.doc.work > WORK_MAX
             self.file_left -= self.chars
 
     def show(self, gs, raw):
@@ -1558,11 +1562,17 @@ class TextReader(object):
         size = abs(gs["fs"]) * (math.hypot(m[2], m[3]) or 1.0)
         th, fs, tc, tw = gs["th"], gs["fs"], gs["tc"], gs["tw"]
         tm = gs["tm"]
-        room = self.limit - self.chars  # the page's text is full: the rest of this string is not read
+        # the page's text stops at its limit; text marked as an artifact (a header or footer, often painted after the
+        # page's own text) may be read ART_EXTRA characters past it
+        artifact = bool(self.marked.count("Artifact"))
+        room = (self.limit + ART_EXTRA if artifact else self.limit) - self.chars
         if room <= 0:
+            self.body_cut = self.body_cut or not artifact
             return
         if font.table is not None and font.cmap is None:
             # one byte per character: the string's text and its advance at once (the same sums, glyph by glyph)
+            if len(raw) > room and not artifact:
+                self.body_cut = True
             raw = raw[:room]
             text = "".join(map(font.table.__getitem__, raw))
             widths = sum(map(font.byte_width, raw))
@@ -1573,6 +1583,7 @@ class TextReader(object):
             pieces = []
             for code, piece in font.codes(raw):
                 if len(pieces) >= room:
+                    self.body_cut = self.body_cut or not artifact
                     break
                 pieces.append(piece)
                 tx = (font.width(code) * fs + tc + (tw if code == b" " else 0.0)) * th
@@ -1585,7 +1596,7 @@ class TextReader(object):
         norm = math.hypot(end[0], end[1]) or 1.0
         if text.strip():
             # text marked as an artifact (a watermark, a header or footer Acrobat adds) is set apart from the sheet's
-            (self.artifacts if self.marked.count("Artifact") else self.runs).append(
+            (self.artifacts if artifact else self.runs).append(
                 (x, y, end[4], end[5], size, end[0] / norm, end[1] / norm, text))
         elif raw:
             self.unread += 1  # glyphs shown that read as no text: a font with no map to its characters
@@ -1613,10 +1624,17 @@ class TextReader(object):
 
         def scan(data):
             """Read one content stream; True when the reading stops (a limit), False at its end."""
-            pos, n = 0, len(data)
+            pos, n, mark = 0, len(data), None
             while pos < n:
-                if doc.work > WORK_MAX or self.chars >= self.limit:
+                if doc.work > WORK_MAX:
                     return True
+                if self.chars >= self.limit:  # the page's text is full: read on a little way for a header or footer
+                    if mark is not None:
+                        self.tail -= pos - mark
+                    mark = pos
+                    if self.tail <= 0 or self.chars >= self.limit + ART_EXTRA:
+                        self.body_cut = True
+                        return True
                 doc.ticks += 1
                 # (the meter's clock, for the steps this loop adds up itself)
                 if not doc.ticks & 1023 and time.monotonic() > doc.deadline:
@@ -1723,7 +1741,9 @@ class TextReader(object):
                     self.show(gs, operands[-1])
                 elif op == b"TJ" and operands and isinstance(operands[-1], list):
                     for item in operands[-1]:  # (each item was charged to the work budget as the array was read)
-                        if self.chars >= self.limit:
+                        artifact = bool(self.marked.count("Artifact"))
+                        if self.chars >= self.limit + (ART_EXTRA if artifact else 0):
+                            self.body_cut = self.body_cut or not artifact
                             break
                         if isinstance(item, bytes):
                             self.show(gs, item)
@@ -1819,6 +1839,8 @@ def collect_fonts(doc, resources, found, seen, depth=0):
 JOB_LABEL_RE = re.compile(r"(?i)\b(job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
                           r"(?:id\s*)?[#:.]+\s*([A-Z0-9][A-Z0-9._/-]{2,40})")
 JOB_FIRST = ("job", "proof")  # labels of the job itself; a reference, order, PO or ticket number comes after them
+# a Proof Kit sheet's side panel sets the job as a label over its value: "Proof", a column gap, the job number
+KIT_PROOF_RE = re.compile(r"Proof {3}([A-Z0-9][A-Z0-9._/-]{2,40})(?: {3}|$)")
 JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}-?\d{3}[A-Z0-9]{0,40}(?:-[A-Z0-9]{1,8}){0,4})\b")
 # Every Proofscene Proof Kit sheet prints its four headings and a legend of every effect the kit offers, whether the
 # sheet uses it or not; the effects a sheet uses are written beside its numbered lines.
@@ -1829,7 +1851,7 @@ PROOF_KIT_LEGEND = ("cut and shape", "cut line and holes", "fold line", "perfora
                     "co2 laser engraving", "fiber laser engraving", "thermal print", "inkjet (dod)", "embossing")
 KIT_SLOT_RE = re.compile(r"^[FB][1-8]$")
 KIT_SLOT_REACH = 12  # an effect sits beside its number, within this many times the number's size
-PAGE_LINES_MAX = 200  # lines of sheet_text per page
+PAGE_LINES_MAX = 600  # lines of sheet_text per page (a dense carton proof holds some 500 short ones)
 LINE_MAX = 400  # characters of one line of sheet_text
 GAP_RE = re.compile(r"[ \t]{3,}")  # a run of spaces inside a string sets columns apart
 CHECKLIST_SOURCE = ("https://proofscene.com/guides/what-should-a-print-proof-sheet-contain/?ref=" + REF)
@@ -2070,32 +2092,39 @@ def kit_layout(rows, page):
 
 
 class JobRanker(object):
-    """The job number candidates of a file, page by page in reading order, in three tiers: a job or proof label (0),
-    a reference, order, PO or ticket label (1), a bare job code (2). Each tier keeps its first JOBS_MAX values, so
-    what a file can send of them is small whatever it holds."""
+    """The job number candidates of a file, page by page in reading order, in four tiers: a Proof Kit sheet's own
+    Proof value (0), a job or proof label (1), a reference, order, PO or ticket label (2), a bare job code (3). Each
+    tier keeps its first JOBS_MAX values, so what a file can send of them is small whatever it holds."""
 
     def __init__(self):
-        self.found = ([], [], [])
+        self.found = ([], [], [], [])
 
-    def add(self, page, lines):
-        """The new candidates in one page's lines: [tier, page, k, value, line] each, k the line's place."""
+    def add(self, page, lines, kit=False):
+        """The new candidates in one page's lines: [tier, page, k, value, line] each, k the line's place. kit: the page
+        is a Proof Kit sheet, whose side panel's Proof value is the job."""
         new = []
-        if len(self.found[0]) < JOBS_MAX or len(self.found[1]) < JOBS_MAX:
+        if kit and len(self.found[0]) < JOBS_MAX:
+            for k, line in enumerate(lines):
+                m = KIT_PROOF_RE.match(line)
+                if m and m.group(1) not in self.found[0] and re.search(r"\d", m.group(1)):
+                    self.found[0].append(m.group(1))
+                    new.append([0, page, k, m.group(1), line])
+        if len(self.found[1]) < JOBS_MAX or len(self.found[2]) < JOBS_MAX:
             for k, line in enumerate(lines):
                 for m in JOB_LABEL_RE.finditer(line):
-                    tier = 0 if m.group(1).lower() in JOB_FIRST else 1
+                    tier = 1 if m.group(1).lower() in JOB_FIRST else 2
                     value = m.group(2).rstrip(".,;:")
                     if len(self.found[tier]) < JOBS_MAX and value not in self.found[tier] and re.search(r"\d", value):
                         self.found[tier].append(value)
                         new.append([tier, page, k, value, line])
-        if len(self.found[2]) < JOBS_MAX:
+        if len(self.found[3]) < JOBS_MAX:
             for k, line in enumerate(lines):
                 for m in JOB_CODE_RE.finditer(line):
                     value = m.group(1).rstrip(".,;:")
-                    if (len(self.found[2]) < JOBS_MAX and value not in self.found[2] and re.search(r"[A-Z]", value)
+                    if (len(self.found[3]) < JOBS_MAX and value not in self.found[3] and re.search(r"[A-Z]", value)
                             and re.search(r"\d{3}", value)):
-                        self.found[2].append(value)
-                        new.append([2, page, k, value, line])
+                        self.found[3].append(value)
+                        new.append([3, page, k, value, line])
         return new
 
 
@@ -2149,6 +2178,11 @@ def stream_key(value, depth=0):
 
 def total(lines):
     return sum(len(line) for line in lines)
+
+
+def row_lines(runs):
+    """Runs laid out as rows, each row a line (as sheet_text writes them), at most PAGE_LINES_MAX."""
+    return ["   ".join(c[3] for c in row)[:LINE_MAX] for row in layout_rows(runs)][:PAGE_LINES_MAX] if runs else []
 
 
 def within(lines, room):
@@ -2277,12 +2311,17 @@ def read_file(path, emit=None):
         blank = not text and bool(reader.drew or reader.unread or arts)
         little = (bool(text) and (len(text) < LITTLE_LINES or letters < LITTLE_LETTERS)
                   and reader.drawn >= LITTLE_DRAWN)
-        # the job number is looked for as the page reads: a header or footer marked as an artifact (Acrobat's Header
-        # & Footer, a tagged Word or LibreOffice export) where it stands, above or below the page's own lines
-        search = text if not art_runs else [
-            "   ".join(c[3] for c in row)[:LINE_MAX] for row in layout_rows(runs + art_runs)][:PAGE_LINES_MAX]
+        # the job number is looked for as the page reads: a header marked as an artifact (Acrobat's Header & Footer,
+        # a tagged Word or LibreOffice export) above the page's own lines first, then those lines, then its other
+        # artifacts (a footer below them); each laid out on its own, so no page is too long for its footer
+        search = text
+        if art_runs:
+            top = max((max(r[1], r[3]) for r in runs), default=None)
+            above = [r for r in art_runs if top is None or min(r[1], r[3]) > top]
+            below = [r for r in art_runs if not (top is None or min(r[1], r[3]) > top)]
+            search = row_lines(above) + text + row_lines(below)
         del runs, art_runs
-        jobs = ranker.add(i, search)
+        jobs = ranker.add(i, search, kit)
         arts = within(arts, EMIT_MAX - sent)
         legend = within(legend, EMIT_MAX - sent - total(arts))
         sent += total(arts) + total(legend)
@@ -2510,7 +2549,7 @@ def report_from(path, head, records, end, lost=None):
     try:
         bare = []
         for r in records:
-            r = {k: r[k] for k in ("page", "info", "fonts", "jobs", "kit", "flag", "unreadable") if k in r}
+            r = {k: r[k] for k in ("page", "info", "fonts", "jobs", "kit", "effects", "flag", "unreadable") if k in r}
             r["entry"] = {"page": r.get("page"), "lines": [], "truncated": True}
             bare.append(r)
         return assemble(path, head, bare, {}, ("report",))
@@ -2531,19 +2570,28 @@ MEMORY_LIMIT_MB = 1024  # memory the worker may hold
 OUTPUT_MAX = 16 * 1024 * 1024  # bytes the parent reads from its worker (a report carries a few MB at most)
 
 
+FETCH_SECONDS = 120.0  # how long the parent waits for its read of the file before it starts the worker regardless
+
+
 def fetch_first(path):
     """Read the file once before the worker's clock starts: a file on a cloud or network drive is fetched then, not in
-    the worker's time."""
-    try:
-        with open(path, "rb") as fh:
-            left = READ_MAX + 1
-            while left > 0:
-                chunk = fh.read(min(left, 1 << 20))
-                if not chunk:
-                    break
-                left -= len(chunk)
-    except OSError:
-        pass
+    the worker's time. The read runs in a thread the parent waits for at most FETCH_SECONDS, so a drive that stalls
+    cannot hold the check."""
+    def read():
+        try:
+            with open(path, "rb") as fh:
+                left = READ_MAX + 1
+                while left > 0:
+                    chunk = fh.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+        except OSError:
+            pass
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(FETCH_SECONDS)
 
 
 def parse_record(raw):
