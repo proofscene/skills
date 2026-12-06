@@ -5,20 +5,24 @@
 - **print-proof-to-3d**: the job number and link code are read more surely.
   - Only a real calendar date is set aside. A code shaped like a date that cannot be one (`26.11.0042`, `24-11-2187`,
     `31.02.2026`) is a job number.
-  - A short number under a proof label (`Proof: 003`, `Proof No.: 482`) is the proof round: a labelled order, PO,
-    ticket or reference number comes first, and the round comes before an unlabelled code.
-  - Chip and material details are never taken for the job number: a value under a Chip, IC, Material or FSC label, an
-    FSC licence code (`FSC C012345`) and a chip model such as NTAG213, EM4100 or T5577.
-  - A version or revision mark under a proof label (`Proof: v2.1`, `R02`, `Rev.3`) is a version, never the job
-    number, and a Job, Order or Ticket value such as `Job No.: R482` stays the job number.
+  - A short number under a proof label (`Proof: 003`, `Proof No.: 482`) is the proof round: the order, PO, ticket or
+    reference number and a job code printed on its own come first, and the round becomes the link code only on a
+    sheet that carries no other.
+  - Chip and material details are never taken for the job number: the value right after a Chip, IC, Material or FSC
+    label (`Chip Ref: NTAG213`, `Material: PVC`, and a form box labelled so), an FSC licence code (`FSC C012345`,
+    `FSC® MIX C012345`) and a chip model such as NTAG213, EM4100 or T5577 named on its own. The rest of the line reads
+    as before: `Material: PVC, Job No.: 24187` gives 24187.
+  - A version or revision mark under a proof label or on its own (`Proof: v2.1`, `R02`, `Rev.3`) is a version, never
+    the job number, and a Job, Order or Ticket value such as `Job No.: R482` stays the job number.
   - Every line of a page's own text is searched for the job number, however many rows its headers, footers and
     parent-page items add to the page.
   - Fillable forms: values are read by the PDF's text rules, so an en dash or a euro sign reads as itself; hidden and
     password fields stay private; a field a form tool named on its own (`Text1`) is listed under the label printed
-    before or over its box (a grid's "Job number" column, a label set on two lines), and that label finds the job
-    number too.
-  - A job number keeps its en dash or em dash as the sheet shows it (`HH–24187`, `2026–0042`), with a plain link code
-    (`HH-24187`, `2026-0042`); a range such as `4471–4480` reads as its first number.
+    before or over its box (a grid's "Job number" column, a label set on two lines, the nearest label on a dense
+    form), and that label finds the job number too.
+  - A job number keeps its en dash or em dash as the sheet shows it (`HH–24187`, `2026–4471`), with a plain link code
+    (`HH-24187`, `2026-4471`); a dash before a word ends the number (`24187–Harbor` reads as 24187), and a range such as
+    `4471–4480` reads as its first number.
 - All three skills pass the SkillSpector gate that skill directories run: their safety guidance describes what to
   treat as data instead of quoting an attack, and their names, comments and layout no longer look like what they guard
   against. NVIDIA SkillSpector v2.12.0 (static, as the directories run it) scores company-logo-finder 40,
@@ -28,10 +32,11 @@
   plugin as Proofscene. Claude Code takes the server from `.claude-plugin/plugin.json` in place of `.mcp.json`, so
   every client loads the one Proofscene server at `https://proofscene.com/api/mcp`.
 - The proof check's regression gate keeps each generated proof's facts in a file of its own
-  (`tools/proof_corpus_expected/`), and its layout matrix now holds 572 cells: a footer order number read after a body
+  (`tools/proof_corpus_expected/`), and its layout matrix now holds 812 cells: a footer order number read after a body
   reference of the same rank, forms with their labels printed over the boxes, a page whose own text fits while its
   artifacts add rows past what a page keeps, proof rounds, short Job values, ranges, en- and em-dash codes, chip and
-  FSC lines, and form grids.
+  FSC lines, and form grids. A differential check (`tools/proof_differential.py`) reads 2,400 generated sheets with
+  1.0.0 and with this release and holds every difference to one of the rules above.
 
 ## 1.0.0 (2026-11-30)
 
