@@ -13,7 +13,7 @@ import sys
 import pytest
 
 import media_samples as media
-from conftest import SCRIPTS, SKILLS, load
+from conftest import SCRIPTS, SKILLS, load, script_env
 
 em = load("embed_snippet")
 lw = load("logo_wall")
@@ -182,9 +182,7 @@ def in_git_bash(cwd, command, env=None):
     """Run one command line in Git Bash, with python3 meaning this interpreter, as the agent's Bash tool would."""
     script = ('python3() { "%s" "$@"; }; cd "%s" && %s'
               % (sys.executable.replace("\\", "/"), str(cwd).replace("\\", "/"), command))
-    full = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_")}
-    full.update({"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})  # (the stand-ins are local)
-    full.update(env or {})
+    full = script_env(env_extra=env)  # (NO_PROXY only for a run against the local stand-ins)
     return subprocess.run([BASH, "-c", script], capture_output=True, text=True, env=full, timeout=120)
 
 

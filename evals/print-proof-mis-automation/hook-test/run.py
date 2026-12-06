@@ -191,14 +191,45 @@ def what_it_expands(code, depth=0):
         i = k
     out.append(code[i:])
     code = "".join(out)
-    parts = code.split("`")
-    if len(parts) >= 3 and depth < 8:  # a backtick capture reads as $( ) does
-        for k in range(1, len(parts) - 1, 2):
-            parts[k] = what_it_expands(parts[k], depth + 1)
-        code = "`".join(parts)
+    if depth < 8:  # a backtick capture reads as $( ) does
+        out, last = [], 0
+        for start, end, quoted in backtick_captures(code):
+            inner = code[start + 1:end]
+            # (inside backticks a backslash escapes $, ` and \, and " too within double quotes)
+            inner = re.sub(r'\\([$`\\"])' if quoted else r"\\([$`\\])", r"\1", inner)
+            out.append(code[last:start + 1] + what_it_expands(inner, depth + 1))
+            last = end
+        out.append(code[last:])
+        code = "".join(out)
     for _ in range(4):  # (nested: ${A:+${B:+word}})
         code = ALTERNATE_RE.sub(lambda m: m.group(1), code)
     return code
+
+
+def backtick_captures(code):
+    """Where a statement's backtick captures (`...`) are: (start, end, inside double quotes) for each. A backtick
+    inside single quotes, or escaped with a backslash, is a character; inside a capture only an unescaped backtick
+    ends it."""
+    spans, i, n, quote, start = [], 0, len(code), None, None
+    while i < n:
+        c = code[i]
+        if start is None and quote == "'":
+            if c == "'":
+                quote = None
+        elif c == "\\":
+            i += 1
+        elif c == "`":
+            if start is None:
+                start = i
+            else:
+                spans.append((start, i, quote == '"'))
+                start = None
+        elif start is None and c == "'" and quote is None:
+            quote = "'"
+        elif start is None and c == '"':
+            quote = None if quote == '"' else '"'
+        i += 1
+    return spans
 
 
 CONTINUATION = re.compile(r"\\\r?\n")

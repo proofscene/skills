@@ -17,6 +17,15 @@ from conftest import SKILLS
 
 SCRIPT = os.path.join(SKILLS, "print-proof-to-3d", "scripts", "proof_preflight.py")
 SAMPLE = "https://proofscene.com/proofkit/sheets/alder-house-cherry-card.pdf"
+
+
+def corpus():
+    """tools/proof_corpus.py, the regression gate for ordinary files: its generated proofs are the ones tested here."""
+    tools = os.path.join(os.path.dirname(SKILLS), "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import proof_corpus
+    return proof_corpus
 MM = 72 / 25.4
 
 
@@ -382,7 +391,7 @@ def test_every_filter_output_is_held_to_the_stream_limit(tmp_path):
     with pytest.raises(mod.PDFError):
         doc.decode(small)
     # a filter that overshoots without saying so is caught by the check after it
-    mod._runlength = lambda data, limit: b"x" * (limit + 1)
+    mod._runlength = lambda data, limit, cost=None: b"x" * (limit + 1)
     with pytest.raises(mod.PDFError):
         doc.decode(small)
     # and a whole PDF with such a stream still reads, the stream left out
@@ -466,6 +475,7 @@ def test_a_job_number_that_is_not_a_link_code_is_made_into_one(tmp_path):
 def test_help_and_version():
     proc = subprocess.run([sys.executable, SCRIPT, "--help"], capture_output=True, text=True)
     assert proc.returncode == 0 and "exit codes:" in proc.stdout and "No key" in proc.stdout
+    assert "--worker" not in proc.stdout and "--time-limit" not in proc.stdout  # (the worker's flags are for tests)
     proc = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
     assert proc.stdout.strip() == "proof_preflight.py 1.0.0"
 
@@ -491,12 +501,14 @@ def test_the_skill_says_how_to_read_a_legend_a_cut_page_and_an_outlined_page():
     empty text never make a block missing; an outlined page is looked at, or its checklist confirmed by the person."""
     flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
     assert "set apart as `kit_legend`: it is a key, not the sheet's effects, which are its numbered lines" in flat
-    assert ("A page marked `truncated` was cut where the check stopped reading, and one marked `not_read` came after "
-            "the file's cut (`sheet_text_note` says why): do not report blocks missing from text past the cut.") in flat
-    # review 15 #2: one rule for every block, whatever the page holds
+    assert ("A page marked `truncated` was cut where the check stopped reading, and one marked `not_read` (listed in "
+            "`pages_not_read`) was not read (`sheet_text_note` says why): do not report blocks missing from text past "
+            "the cut.") in flat
+    # review 15 #2: one rule for every block, whatever the page holds; review 16 #4: artifacts carry job numbers
     assert ("A page in `pages_without_text` or `pages_with_little_text` has its words, or most of them, drawn as "
             "outlines or an image (`text_note`), and a watermark, header or footer the PDF marks as such is set apart "
-            "as `artifacts`.") in flat
+            "as `artifacts`: a header or footer there often carries the job number, and `sheet` reads it from there "
+            "too.") in flat
     assert ("Before telling the person a block is missing, view the page itself if you can read PDFs or images; if "
             "you cannot, say the check did not find that block in the sheet's text and ask them to confirm it. Never "
             "call a block missing from `sheet_text` alone.") in flat
@@ -572,6 +584,7 @@ def test_one_huge_shown_string_is_read_in_bounded_memory(tmp_path, size):
     import tracemalloc
 
     mod = load_module()
+    mod.WORK_MAX = 32 * 1000 * 1000  # (a budget the 60 MB string is longer than and the 2 MB one is not)
     pdf = huge_string_pdf(tmp_path / "huge.pdf", size)
     assert pdf.stat().st_size < 200 * 1024
     t = time.time()
@@ -1427,6 +1440,56 @@ def test_a_page_with_a_line_of_text_among_much_drawing_is_named(tmp_path, live):
                                      "sheet_text there."), r["text_note"]
 
 
+@pytest.mark.parametrize("style", ["acrobat", "word", "libreoffice"])
+def test_a_job_number_in_a_header_or_footer_marked_as_an_artifact_is_read(tmp_path, style):
+    """Review 16 #4: a job line in a header or footer marked as an artifact (Acrobat's Header & Footer, a tagged Word
+    export, a LibreOffice /Artifact footer) was set apart with the watermarks and never read: no job number, and no
+    --slug in the send command. Artifacts are read for the job number and the sheet's facts; they are left out only
+    of the measure of how much text a page holds."""
+    c = corpus()
+    code, r, _ = run(write(tmp_path, "header.pdf", c.case_header(style)))
+    assert code == 0 and r["sheet"]["job_number"] == "HH-24187" and r["sheet"]["link_code"] == "HH-24187", r["sheet"]
+    assert r["sheet"]["job_number_line"] == {"line": c.HEADER, "page": 1}
+    assert r["next"]["with_key"][-2:] == ["--slug", "HH-24187"]
+    page = r["sheet_text"][0]
+    assert c.HEADER in page["artifacts"] and c.HEADER not in page["lines"]
+    assert page["lines"][0] == "Harbor Hotel room key card" and len(page["lines"]) == len(c.BODY), page["lines"]
+    assert "pages_with_little_text" not in r and "pages_without_text" not in r and "text_note" not in r
+
+
+def test_an_artifact_job_line_is_read_and_still_left_out_of_the_measure_of_live_text(tmp_path):
+    """An outlined sheet whose only live text is a header artifact: its job number is read, and the page is still
+    named as one without a text layer (an artifact is no part of the page's own text)."""
+    header = (b"/Artifact <</Type /Pagination /Subtype /Header>> BDC BT /F1 9 Tf 40 570 Td "
+              b"(Job No.: HH-24187   Customer: Harbor Hotel) Tj ET EMC")
+    code, r, _ = run(write(tmp_path, "outlined-header.pdf", outlined_sheet(header)))
+    assert r["sheet"]["job_number"] == "HH-24187" and r["pages_without_text"] == [1], r
+    assert r["sheet_text"][0]["lines"] == [] and r["text_note"].startswith("No page has a text layer")
+
+
+def test_a_flattened_image_sheet_with_one_live_line_is_named(tmp_path):
+    """Review 16 #8: a flattened proof (the whole sheet one image) with one live line was not named: only path data
+    counted as drawing. An image painted over most of the page counts as much drawing."""
+    code, r, _ = run(write(tmp_path, "raster.pdf", corpus().case_raster()))
+    assert code == 0 and r["sheet_text"][0]["lines"] == ["Job ID: RS-2611-08"], r["sheet_text"]
+    assert r["pages_with_little_text"] == [1] and "pages_without_text" not in r, r
+    assert r["text_note"].startswith("Page 1 holds only a line or two of text among much drawing"), r["text_note"]
+
+
+@pytest.mark.parametrize("matrix", [b"120 0 0 60 40 700", b"595 0 0 842 0 0"], ids=["logo", "whole page"])
+def test_an_image_counts_as_drawing_only_over_most_of_the_page(tmp_path, matrix):
+    """A logo image over a corner of a sparse sheet is not much drawing; the same image over the whole page is."""
+    image = (b"<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 "
+             b"/Length 4 >>\nstream\n\x00\x40\x80\xff\nendstream")
+    objs = text_page({}, [b"Job ID: BRM-2611"], size=(210, 297))
+    objs[3] = objs[3].replace(b"/Font << /F1 5 0 R >>", b"/Font << /F1 5 0 R >> /XObject << /Im1 9 0 R >>")
+    objs[4] = stream(b"", b"q " + matrix + b" cm /Im1 Do Q\nBT /F1 10 Tf 40 500 Td (Job ID: BRM-2611) Tj ET")
+    objs[9] = image
+    code, r, _ = run(write(tmp_path, "image.pdf", build(objs)))
+    assert r["sheet"]["job_number"] == "BRM-2611"
+    assert ("pages_with_little_text" in r) is (matrix.startswith(b"595")), r
+
+
 def test_a_page_with_little_text_and_little_drawing_is_not_named(tmp_path):
     objs = text_page({}, [b"Job ID: BRM-2611"])
     code, r, _ = run(write(tmp_path, "sparse.pdf", build(objs)))
@@ -1457,21 +1520,55 @@ def test_a_small_line_over_a_larger_one_is_paired_only_as_a_label_and_its_value(
     assert lines == [top[1].decode(), low[1].decode()], lines
 
 
-def test_fonts_past_the_files_cap_read_as_nothing(tmp_path):
-    """FONTS_MAX fonts are built for a file's text; text in more reads as nothing (each font is built at a cost)."""
+def test_fonts_past_the_files_cap_cut_the_page_and_say_so(tmp_path):
+    """Review 16 #5: text in a font past FONTS_MAX read as nothing, and its pages were reported as outlines with
+    unreadable fonts, their lines lost without a word. Past the cap the page is marked truncated and the file's note
+    says parts of it were not read; it is never a page without a text layer."""
     mod = load_module()
-    n = mod.FONTS_MAX + 10
-    fonts = b" ".join(b"/G%d 5 0 R" % i if i % 2 else b"/G%d 6 0 R" % i for i in range(n))
-    objs = text_page({}, [b"x"])
-    objs[3] = objs[3].replace(b"/Font << /F1 5 0 R >>", b"/Font << " + fonts + b" >>")
-    objs[4] = stream(b"", b"BT 40 500 Td " + b"".join(b"/G%d 9 Tf (A) Tj " % i for i in range(n)) + b"ET")
-    objs[6] = (b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /Name /X%d >>")
-    for i in range(n):  # each font its own object
-        objs[100 + i] = HELVETICA
-    objs[3] = objs[3].replace(fonts, b" ".join(b"/G%d %d 0 R" % (i, 100 + i) for i in range(n)))
-    code, r, _ = run(write(tmp_path, "fonts.pdf", build(objs)))
-    shown = "".join(r["sheet_text"][0]["lines"]).replace(" ", "")
-    assert shown == "A" * mod.FONTS_MAX, (len(shown), shown[:40])
+    mod.FONTS_MAX = 8
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [10 0 R 11 0 R] /Count 2 >>"}
+    for page in range(2):
+        fonts = b" ".join(b"/G%d %d 0 R" % (k, 100 + 6 * page + k) for k in range(6))
+        objs[10 + page] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << " + fonts +
+                           b" >> >> /Contents %d 0 R >>" % (20 + page))
+        objs[20 + page] = stream(b"", b"".join(b"BT /G%d 9 Tf 40 %d Td (Line %d) Tj ET " % (k, 700 - 20 * k, k)
+                                              for k in range(6)))
+        for k in range(6):
+            objs[100 + 6 * page + k] = HELVETICA
+    report, code = mod.check(str(write(tmp_path, "fonts.pdf", build(objs))))
+    first, second = report["sheet_text"]
+    assert len(first["lines"]) == 6 and "truncated" not in first
+    assert second["truncated"] is True and len(second["lines"]) == 2, second
+    assert "pages_without_text" not in report and report["sheet_text_truncated"] is True
+    assert report["sheet_text_note"].startswith("Parts of this file are larger than one check reads"), report
+
+
+def test_a_merged_proof_of_sixty_pages_and_four_hundred_fonts_reads_whole(tmp_path):
+    """Review 16 #5: a proof merged from 60 business-card proofs (Acrobat's Combine Files), each page with its own 7
+    font objects (420 in all) and 8 live lines: every page read, every line present."""
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>"}
+    kids, n = [], 1000
+    for page in range(60):
+        fonts = []
+        for k in range(7):
+            objs[n] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            fonts.append(b"/F%d %d 0 R" % (k, n))
+            n += 1
+        body = [b"Job ID: CG-2611-%03d" % page, b"Business card 85 x 55 mm   350 gsm silk", b"CMYK 4/4   matt laminate",
+                b"FRONT", b"BACK", b"Customer: Harbor Hotel", b"Approved by: ________   Date: ______",
+                b"Approved   Approved with changes   New proof required"]
+        content = b"".join(b"BT /F%d 9 Tf 40 %d Td (%s) Tj ET\n" % (k % 7, 780 - 30 * k, line)
+                           for k, line in enumerate(body))
+        objs[10 + 2 * page] = stream(b"", content)
+        objs[11 + 2 * page] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << " +
+                               b" ".join(fonts) + b" >> >> /Contents %d 0 R >>" % (10 + 2 * page))
+        kids.append(b"%d 0 R" % (11 + 2 * page))
+    objs[2] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count 60 >>"
+    code, r, _ = run(write(tmp_path, "merged.pdf", build(objs)))
+    assert code == 0 and len(r["sheet_text"]) == 60 and len(r["fonts"]) == 420
+    assert all(len(p["lines"]) == 8 for p in r["sheet_text"]), [len(p["lines"]) for p in r["sheet_text"]]
+    assert "sheet_text_truncated" not in r and "pages_without_text" not in r
+    assert r["sheet_text"][59]["lines"][0] == "Job ID: CG-2611-059" and r["sheet"]["job_number"] == "CG-2611-000"
 
 
 def test_a_cid_fonts_width_range_is_kept_as_a_range():
@@ -1508,3 +1605,76 @@ def test_an_object_outside_the_content_streams_is_charged_to_the_meter():
     doc = mod.Document(build(objs))
     before = doc.work
     assert len(doc.get(mod.Ref((9, 0)))) == 100000 and doc.work - before >= 100000 * mod.ITEM_COST
+
+
+def test_a_report_built_from_a_stopped_worker_keeps_what_arrived_and_claims_nothing_more(tmp_path):
+    """Round 16: when the worker is stopped part way, the report is built from the records that arrived: the pages
+    that did not arrive are listed as not read, a job number already read is kept, and `fonts_embedded` is left open
+    (null) rather than true, since the pages not read may hold fonts that are not embedded."""
+    mod = load_module()
+    head = {"file": "x.pdf", "bytes": 1000, "pdf_version": "1.7", "fits_upload": True, "encrypted": False, "pages": 3}
+    page1 = {"page": 1, "info": {"page": 1, "kind": "proof sheet", "size_mm": [210.0, 297.0]},
+             "fonts": [{"name": "Arial", "type": "TrueType", "embedded": True, "subset": True}],
+             "entry": {"page": 1, "lines": ["Job ID: PS-2612-LIM-01", "Approved by: ____"]}, "arts": [], "kit": False,
+             "effects": [], "flag": None, "unreadable": False}
+    r, code = mod.assemble("x.pdf", head, [page1], {}, ("time", 20))
+    assert code == 0 and r["sheet"]["job_number"] == "PS-2612-LIM-01" and r["pages_not_read"] == [2, 3]
+    assert r["fonts_embedded"] is None and [p["page"] for p in r["page_sizes"]] == [1]
+    assert r["sheet_text"][1:] == [{"page": p, "lines": [], "not_read": True} for p in (2, 3)]
+    assert r["sheet_text_note"].startswith("The check stopped reading at its time limit (20 seconds): ")
+    r, _ = mod.assemble("x.pdf", head, [page1], {}, ("memory", 1024))
+    assert r["sheet_text_note"].startswith("The check stopped reading at its memory limit (1024 MB): ")
+    r, _ = mod.assemble("x.pdf", head, [page1], {}, ("crash",))
+    assert r["sheet_text_note"].startswith("The check stopped reading part way: ")
+    whole = dict(head, pages=1)
+    r, _ = mod.assemble("x.pdf", whole, [page1], {"truncated": False, "stopped": None, "capped": False})
+    assert r["fonts_embedded"] is True and "sheet_text_truncated" not in r and "pages_not_read" not in r
+
+
+def meter(limit=10 ** 12, seconds=60.0):
+    """A stand-in for the document's meter: what charge reads and writes."""
+    from types import SimpleNamespace
+    return SimpleNamespace(work=0, limit=limit, ticks=0, stopped=None, capped=False,
+                           deadline=time.monotonic() + seconds)
+
+
+DECODERS = {
+    "lzw": lambda mod, data, cost: mod._lzw(corpus().lzw_encode(data), cost=cost),
+    "runlength": lambda mod, data, cost: mod._runlength(b"".join(b"\x7f" + data[i:i + 128]
+                                                                  for i in range(0, len(data), 128)) + b"\x80",
+                                                         cost=cost),
+    "paeth": lambda mod, data, cost: mod._predict(b"".join(b"\x04" + data[i:i + 1000]
+                                                          for i in range(0, len(data), 1000)),
+                                                  {"Predictor": 12, "Columns": 1000}, cost),
+    "tiff": lambda mod, data, cost: mod._predict(data, {"Predictor": 2, "Columns": 1000}, cost),
+}
+
+
+@pytest.mark.parametrize("name", sorted(DECODERS))
+def test_every_pure_python_decoder_charges_the_meter_as_it_goes(name):
+    """Review 16 #1 and #2: LZW, run-length and the predictors were charged only after they returned, and looked at
+    no clock: a stream decoded in pure Python ran for minutes past the backstop. Each charges the meter as it goes: a
+    small limit, or a deadline already past, stops it part way, and with room it decodes as before."""
+    mod = load_module()
+    # 512,000 bytes; 4 MB of run-length data (it is charged by the run, 4,096 runs at a time)
+    data = bytes(range(256)) * (16000 if name == "runlength" else 2000)
+    with pytest.raises(mod.PDFError, match="more work"):
+        DECODERS[name](mod, data, meter(limit=100 * 1000))
+    late = meter(seconds=-1.0)
+    late.limit = mod.WORK_MAX  # (reading text: the first look at the clock stops it)
+    with pytest.raises(mod.PDFError, match="longer to read"):
+        DECODERS[name](mod, data, late)
+    assert late.stopped == "time"
+    out = DECODERS[name](mod, data, meter())
+    assert len(out) == len(data) and (name != "lzw" or out == data)
+
+
+def test_lzw_takes_time_in_line_with_its_length():
+    """Review 16 #1: the bit buffer grew with everything read, so each byte shifted an integer as long as the stream
+    so far: doubling the input took five times as long. The buffer is masked to the code width."""
+    mod = load_module()
+    data = __import__("random").Random(1).randbytes(200 * 1000)  # (it packs to some 270 KB of codes)
+    packed = corpus().lzw_encode(data)
+    start = time.perf_counter()
+    assert mod._lzw(packed) == data
+    assert time.perf_counter() - start < 1.5

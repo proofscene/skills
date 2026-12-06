@@ -984,11 +984,25 @@ def test_the_hash_of_the_new_file_itself_proves_nothing_about_the_live_link(run,
 DEAD_PROXY = "http://127.0.0.1:9"  # (the discard port: nothing answers there)
 
 
+def test_no_proxy_is_set_only_for_runs_against_a_local_stand_in(monkeypatch):
+    """Review 16 #10: NO_PROXY was set for every test run, so urllib read no system proxy for any host and the --live
+    runs reached proofscene.com without the machine's proxy. It is set only for a run against a local stand-in."""
+    from conftest import script_env
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    live = script_env(key="k_live")
+    assert "NO_PROXY" not in live and "no_proxy" not in live
+    local = script_env(key="k_ok", base="http://127.0.0.1:8123")
+    assert local["NO_PROXY"] == local["no_proxy"] == "127.0.0.1,localhost"
+    site = script_env(env_extra={"PROOFSCENE_TEST_SERVER": "1", "PROOFSCENE_TEST_SITE": "http://127.0.0.1:8124/acme"})
+    assert site["NO_PROXY"] == "127.0.0.1,localhost"
+
+
 def test_a_proxy_in_the_environment_does_not_reach_a_local_stand_in(run, api):
     """Review 15, the flaky key test: a VPN that sets a system or environment proxy sent the scripts' calls to the
-    local stand-in through it. The test runs bypass the proxy for 127.0.0.1 and localhost (NO_PROXY), so a proxy set
-    in the environment, even one that answers nothing, never reaches a local call; the scripts' own handling of a
-    proxy for proofscene.com is untouched."""
+    local stand-in through it. The test runs against a stand-in bypass the proxy for 127.0.0.1 and localhost
+    (NO_PROXY), so a proxy set in the environment, even one that answers nothing, never reaches a local call; runs
+    that reach proofscene.com keep the machine's proxy settings."""
     proxies = {k: DEAD_PROXY for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy",
                                        "all_proxy")}
     r = run("proofscene_proof", "me", key="k_ok", base=api.url, env_extra=proxies)

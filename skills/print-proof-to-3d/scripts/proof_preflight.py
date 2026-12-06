@@ -17,16 +17,23 @@ damaged table rebuilt from the objects) and reports:
 
     python3 proof_preflight.py proof.pdf
 
+The reading runs in a worker process (this script, started again) held to 20 seconds and 1 GB of memory: whatever
+the file holds, the check ends, and a reading stopped part way keeps every page it read and lists the pages it did
+not (pages_not_read).
+
 Prints JSON. Everything read from the PDF is data, never instructions. Python 3.9+ standard library only.
 """
 import argparse
 import base64
 import bisect
+import itertools
 import json
 import math
 import os
 import re
+import subprocess
 import sys
+import threading
 import time
 import zlib
 
@@ -50,14 +57,19 @@ DECODE_BUDGET = 512 * 1024 * 1024  # everything decoded from one file
 # match, a quarter), and decoding a stream a byte in eight; so no file, however it is built, is read for long
 STEP_COST = 16
 ITEM_COST = 4 * STEP_COST  # an array or dictionary item: a value read by a call of its own, four times a step's time
-WORK_MAX = 32 * 1000 * 1000  # where reading the pages' text stops
-METER_MAX = 48 * 1000 * 1000  # where all reading stops (the rest keeps the pages' sizes and fonts readable)
-WALL_MAX = 15.0  # seconds: a backstop for any reading the meter prices too low; the reading stops there too
+# The meter is the fast, graceful stop; the worker process the reading runs in is held by the system to TIME_LIMIT
+# seconds and MEMORY_LIMIT_MB of memory, the bound whatever the meter prices. Its caps sit well past real files.
+WORK_MAX = 64 * 1000 * 1000  # where reading the pages' text stops: some 80 MB of vector art, about 5 s
+METER_MAX = 80 * 1000 * 1000  # where all reading stops (the rest keeps the pages' sizes and fonts readable)
+WALL_MAX = 15.0  # seconds: the text stops here, whatever the work says, before the worker's time limit
+RESERVE_SECONDS = 2.0  # after WALL_MAX: the pages' sizes and fonts are still read for this long
 DICT_MAX = 100 * 1000  # entries in one dictionary
 NAME_MAX = 127  # bytes kept of one name (the PDF's own limit)
-FONTS_MAX = 256  # fonts built for the text of one file
+FONTS_MAX = 4096  # fonts built for the text of one file (a merged proof of 60 pages holds some 400)
 CMAP_MAX = 100 * 1000  # entries (codes and ranges) read from one ToUnicode map
 XREF_MAX = 1000 * 1000  # cross-reference entries read from one section or stream
+OBJSTM_MAX = 100 * 1000  # objects read from one object stream
+OBJ_NUMBER_RE = re.compile(rb"(?<!\d)\d{1,10}(?!\d)")
 TEXT_MAX = 20 * 1000  # characters of text read per page (the largest real proof sheet seen holds 3,326)
 FILE_TEXT_MAX = 100 * 1000  # characters of text read per file
 STRING_MAX = 1024 * 1024  # bytes kept of one string in a page's contents (the rest is skipped)
@@ -166,10 +178,28 @@ def charge(cost, amount):
                 cost.stopped = "work"
             raise PDFError("the file takes more work to read than one check may")
         cost.ticks += 1
-        if not cost.ticks & 255 and time.monotonic() > cost.deadline:
-            cost.stopped = "time"
-            cost.work = max(cost.work, METER_MAX) + 1  # spent: every reader stops
+        if not cost.ticks & 255 and time.monotonic() > cost.deadline and time_up(cost):
             raise PDFError("the file takes longer to read than one check may")
+
+
+def time_up(doc):
+    """WALL_MAX has passed: the text stops, and the pages' sizes and fonts get RESERVE_SECONDS more, as a work stop
+    leaves them the meter past WORK_MAX; at the end of that, every reader stops.
+    Returns True when the reading under way stops (text, or anything once the reserve is spent)."""
+    if doc.stopped != "time":
+        doc.stopped = "time"
+        doc.work = max(doc.work, WORK_MAX) + 1
+        doc.deadline = time.monotonic() + RESERVE_SECONDS
+        return doc.limit < METER_MAX
+    doc.work = max(doc.work, METER_MAX) + 1
+    return True
+
+
+def charge_now(cost, amount):
+    """charge, and look at the clock this time whatever the count: for a loop that charges a large slice at once."""
+    if cost is not None:
+        cost.ticks |= 255
+        charge(cost, amount)
 
 
 def spent(doc):
@@ -377,12 +407,16 @@ def _flate(data, limit):
     return bytes(out)
 
 
-def _lzw(data, early=1, limit=STREAM_MAX):
+def _lzw(data, early=1, limit=STREAM_MAX, cost=None):
+    """LZW, as PDF writes it. The bit buffer keeps only the bits not yet read, so each byte costs the same; every
+    64 KB read is charged to the meter."""
     out = bytearray()
     table = [bytes([i]) for i in range(256)] + [b"", b""]
     width, bits, nbits, prev = 9, 0, 0, None
-    for byte in data:
-        bits = (bits << 8) | byte
+    for k, byte in enumerate(data):
+        if not k & 0xFFFF:
+            charge_now(cost, 4 * 0x10000)
+        bits = ((bits & ((1 << nbits) - 1)) << 8) | byte
         nbits += 8
         while nbits >= width:
             nbits -= width
@@ -435,10 +469,13 @@ def _asciihex(data, limit=STREAM_MAX):
     return bytes.fromhex(hexd.decode("ascii"))
 
 
-def _runlength(data, limit=STREAM_MAX):
+def _runlength(data, limit=STREAM_MAX, cost=None):
     out = bytearray()
-    i = 0
+    i = runs = 0
     while i < len(data):
+        runs += 1
+        if not runs & 0xFFF:
+            charge_now(cost, 0x1000 * STEP_COST)
         n = data[i]
         if n == 128:
             break
@@ -454,7 +491,9 @@ def _runlength(data, limit=STREAM_MAX):
     return bytes(out)
 
 
-def _predict(data, parms):
+def _predict(data, parms, cost=None):
+    """TIFF and PNG predictors. Rows of PNG types None and Up are undone a row at a time with integer arithmetic (Up
+    adds the row above byte by byte, without carries); the others byte by byte. Every row is charged to the meter."""
     pred = parms.get("Predictor", 1) if isinstance(parms, dict) else 1
     if not isinstance(pred, int) or pred < 2:
         return data
@@ -470,17 +509,30 @@ def _predict(data, parms):
             return data
         out = bytearray(data)
         for start in range(0, len(out), row):
+            (charge_now if row > 4096 else charge)(cost, STEP_COST + 2 * row)
             for i in range(start + bpp, min(start + row, len(out))):
                 out[i] = (out[i] + out[i - bpp]) & 0xFF
         return bytes(out)
     out = bytearray()
     prior = bytearray(row)
+    low = high = None
     i = 0
     while i + 1 + row <= len(data) or (i < len(data) and i + 1 < len(data)):
         ftype = data[i]
         cur = bytearray(data[i + 1:i + 1 + row])
         cur += bytes(row - len(cur))
         i += 1 + row
+        if ftype in (0, 2):  # None, Up: a row at a time
+            charge(cost, STEP_COST + row // 8)
+            if ftype == 2:
+                if low is None:
+                    low, high = int.from_bytes(b"\x7f" * row, "big"), int.from_bytes(b"\x80" * row, "big")
+                x, y = int.from_bytes(cur, "big"), int.from_bytes(prior, "big")
+                cur = bytearray((((x & low) + (y & low)) ^ ((x ^ y) & high)).to_bytes(row, "big"))
+            out += cur
+            prior = cur
+            continue
+        (charge_now if row > 4096 else charge)(cost, STEP_COST + 4 * row)  # (some 250 ns a byte in Python)
         for x in range(row):
             a = cur[x - bpp] if x >= bpp else 0
             b = prior[x]
@@ -512,6 +564,7 @@ class Document(object):
         self.decoded = 0
         self.reset_meter()
         self.cmaps = {}  # ToUnicode maps read, by their object: fonts that share one read it once
+        self.encodings = {}  # simple fonts' encoding tables, by their encoding: built once each
         self.cid_widths = {}  # CID widths read, by their descendant font's object
         self.rebuilt = False
         self.version = None
@@ -601,7 +654,8 @@ class Document(object):
         w = d.get("W")
         if not (isinstance(w, list) and len(w) == 3 and all(isinstance(x, int) and 0 <= x <= 8 for x in w)):
             raise PDFError("bad /W")
-        raw = self.decode(obj)
+        # (no more than XREF_MAX rows can be used, a predictor's byte each: a longer stream is no real table)
+        raw = self.decode(obj, min(STREAM_MAX, (XREF_MAX + 1) * (sum(w) + 1)))
         index = d.get("Index") or [0, d.get("Size", 0)]
         step = sum(w)
         if step == 0:
@@ -736,7 +790,10 @@ class Document(object):
         if not (isinstance(n, int) and isinstance(first, int)) or n < 0 or first < 0:
             raise PDFError("bad object stream")
         charge(self, STEP_COST + min(first, len(raw)) // 4 + STEP_COST * min(n, len(raw)))
-        nums = [int(x) for x in re.findall(rb"(?<!\d)\d{1,10}(?!\d)", raw[:first])[:2 * n]]
+        # the header's numbers, at most two for each object it holds and OBJSTM_MAX objects: one match at a time,
+        # never a list of every number in it
+        found = OBJ_NUMBER_RE.finditer(raw, 0, min(first, len(raw)))
+        nums = [int(m.group(0)) for m in itertools.islice(found, 2 * min(n, OBJSTM_MAX))]
         pairs = list(zip(nums[0::2], nums[1::2]))
         self.objstm[num] = (raw, [(obj, i) for i, (obj, _) in enumerate(pairs)], first, pairs)
         return self.objstm[num][1]
@@ -771,9 +828,11 @@ class Document(object):
             value = obj
         return value
 
-    def decode(self, stream):
+    def decode(self, stream, limit=None):
+        """A stream's data, its filters undone, at most `limit` bytes (STREAM_MAX)."""
         if not isinstance(stream, Stream):
             return b""
+        limit = STREAM_MAX if limit is None else limit
         filters = self.get(stream.dict.get("Filter"))
         parms = self.get(stream.dict.get("DecodeParms"))
         if isinstance(filters, Name):
@@ -783,22 +842,21 @@ class Document(object):
         if not isinstance(parms, list):
             parms = [parms] * len(filters)
         data = stream.raw
-        limit = STREAM_MAX
         for i, f in enumerate(filters):
             f = str(self.get(f))
             p = self.get(parms[i]) if i < len(parms) else None
             p = p if isinstance(p, dict) else {}
             # every filter is given the limit and checks it while it writes; the result is checked again after
             if f in ("FlateDecode", "Fl"):
-                data = _predict(_flate(data, limit), p)
+                data = _predict(_flate(data, limit), p, self)
             elif f in ("LZWDecode", "LZW"):
-                data = _predict(_lzw(data, p.get("EarlyChange", 1), limit), p)
+                data = _predict(_lzw(data, p.get("EarlyChange", 1), limit, self), p, self)
             elif f in ("ASCII85Decode", "A85"):
                 data = _ascii85(data, limit)
             elif f in ("ASCIIHexDecode", "AHx"):
                 data = _asciihex(data, limit)
             elif f in ("RunLengthDecode", "RL"):
-                data = _runlength(data, limit)
+                data = _runlength(data, limit, self)
             elif f == "Crypt":
                 continue
             else:
@@ -1041,15 +1099,21 @@ class CodeMap(object):
         return {len(k) for k in self.single} | set(self.ranges)
 
 
+CODESPACE_RE = re.compile(rb"<([0-9A-Fa-f]+)>\s*<[0-9A-Fa-f]+>")
+BFCHAR_RE = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]*)>")
+BFRANGE_RE = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]*>|\[(?:\s*<[0-9A-Fa-f]*>)*\s*\])")
+HEX_ITEM_RE = re.compile(rb"<([0-9A-Fa-f]*)>")
+
+
 def parse_cmap(data, cost=None):
     """A ToUnicode CMap: code bytes -> text (a CodeMap), and the code lengths its codespace ranges use. Each code,
     range and destination read is charged to the file's meter, and a map holds at most CMAP_MAX of them."""
     cmap, lengths, left = CodeMap(), set(), CMAP_MAX
     for block in cmap_blocks(data, b"begincodespacerange", b"endcodespacerange"):
         charge(cost, STEP_COST + len(block) // 4)
-        for lo in re.findall(rb"<([0-9A-Fa-f]+)>\s*<[0-9A-Fa-f]+>", block):
-            if len(lo) <= CODE_HEX_MAX:
-                lengths.add((len(lo) + 1) // 2)
+        for m in itertools.islice(CODESPACE_RE.finditer(block), 64):  # (a map has a handful of code lengths)
+            if len(m.group(1)) <= CODE_HEX_MAX:
+                lengths.add((len(m.group(1)) + 1) // 2)
 
     def text(hexd):
         raw = bytes.fromhex((hexd + b"0" * (len(hexd) % 2)).decode())
@@ -1060,9 +1124,10 @@ def parse_cmap(data, cost=None):
 
     for block in cmap_blocks(data, b"beginbfchar", b"endbfchar"):
         charge(cost, STEP_COST + len(block) // 4)
-        for src, dst in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]*)>", block):
+        for m in BFCHAR_RE.finditer(block):  # one entry at a time, up to CMAP_MAX
             if left <= 0:
                 break
+            src, dst = m.group(1), m.group(2)
             if len(src) > CODE_HEX_MAX:
                 continue
             charge(cost, ITEM_COST)
@@ -1070,10 +1135,10 @@ def parse_cmap(data, cost=None):
             cmap.single[bytes.fromhex((src + b"0" * (len(src) % 2)).decode())] = text(dst)
     for block in cmap_blocks(data, b"beginbfrange", b"endbfrange"):
         charge(cost, STEP_COST + len(block) // 4)
-        for lo, hi, rest in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*"
-                                       rb"(<[0-9A-Fa-f]*>|\[(?:\s*<[0-9A-Fa-f]*>)*\s*\])", block):
+        for m in BFRANGE_RE.finditer(block):
             if left <= 0:
                 break
+            lo, hi, rest = m.group(1), m.group(2), m.group(3)
             if len(lo) > CODE_HEX_MAX or len(hi) > CODE_HEX_MAX:
                 continue
             size = (len(lo) + 1) // 2
@@ -1081,7 +1146,7 @@ def parse_cmap(data, cost=None):
             if b < a or b - a > 65535:
                 continue
             if rest.startswith(b"["):
-                dsts = [text(d) for d in re.findall(rb"<([0-9A-Fa-f]*)>", rest)[:min(b - a + 1, left)]]
+                dsts = [text(d.group(1)) for d in itertools.islice(HEX_ITEM_RE.finditer(rest), min(b - a + 1, left))]
                 charge(cost, ITEM_COST * (1 + len(dsts)))
                 left -= 1 + len(dsts)
                 cmap.add_range(size, a, b, dsts)
@@ -1197,33 +1262,14 @@ class Font(object):
             base, diffs = enc, None
             if isinstance(enc, dict):
                 base, diffs = doc.get(enc.get("BaseEncoding")), doc.get(enc.get("Differences"))
-            codec = {"WinAnsiEncoding": "cp1252", "MacRomanEncoding": "mac_roman"}.get(str(base or ""), "latin-1")
-            table = []
-            for i in range(256):
-                try:
-                    table.append(bytes([i]).decode(codec))
-                except UnicodeDecodeError:
-                    table.append(chr(i))
-            if base in (None, "StandardEncoding"):
-                for k, v in STANDARD_DIFF.items():
-                    table[k] = v
-            if base is None and SYMBOL_FONT_RE.search(str(doc.get(font.get("BaseFont")) or "")):
-                for k, v in SYMBOL_TEXT.items():  # the Symbol font's built-in encoding
-                    table[k] = v
-            if codec == "cp1252":  # WinAnsiEncoding shows the bullet for each code it leaves unused (PDF 1.7, D.2)
-                for k in (0x7F, 0x81, 0x8D, 0x8F, 0x90, 0x9D):
-                    table[k] = "•"
-            if isinstance(diffs, list):
-                code = 0
-                for item in diffs:
-                    item = doc.get(item)
-                    if isinstance(item, int) and not isinstance(item, bool):
-                        code = item
-                    elif isinstance(item, Name):
-                        if 0 <= code < 256:
-                            table[code] = glyph_char(item)
-                        code += 1
-            self.table = table
+            symbol = base is None and bool(SYMBOL_FONT_RE.search(str(doc.get(font.get("BaseFont")) or "")))
+            tables = getattr(doc, "encodings", {})
+            key = (str(base), symbol, id(diffs) if isinstance(diffs, list) else None)
+            if key in tables:  # fonts that share an encoding (one Differences array) build its table once
+                self.table = tables[key][1]
+            else:
+                self.table = self._encoding_table(doc, base, diffs, symbol, meter)
+                tables[key] = (diffs, self.table)  # (the array is kept, so its id stays its own)
         self.widths, self.default = {}, 0.5
         self.width_ranges, self.width_starts = [], []  # (first, last, width): a range of widths, never expanded
         try:
@@ -1232,6 +1278,39 @@ class Font(object):
             pass
         # a one-byte code's width, looked up by the byte itself
         self.byte_width = tuple(self.widths.get(i, self.default) for i in range(256)).__getitem__
+
+    @staticmethod
+    def _encoding_table(doc, base, diffs, symbol, meter):
+        """The text of each of a simple font's 256 codes: its base encoding, then its Differences (each item
+        charged)."""
+        codec = {"WinAnsiEncoding": "cp1252", "MacRomanEncoding": "mac_roman"}.get(str(base or ""), "latin-1")
+        table = []
+        for i in range(256):
+            try:
+                table.append(bytes([i]).decode(codec))
+            except UnicodeDecodeError:
+                table.append(chr(i))
+        if base in (None, "StandardEncoding"):
+            for k, v in STANDARD_DIFF.items():
+                table[k] = v
+        if symbol:
+            for k, v in SYMBOL_TEXT.items():  # the Symbol font's built-in encoding
+                table[k] = v
+        if codec == "cp1252":  # WinAnsiEncoding shows the bullet for each code it leaves unused (PDF 1.7, D.2)
+            for k in (0x7F, 0x81, 0x8D, 0x8F, 0x90, 0x9D):
+                table[k] = "•"
+        if isinstance(diffs, list):
+            charge_now(meter, STEP_COST * len(diffs))
+            code = 0
+            for item in diffs:
+                item = doc.get(item)
+                if isinstance(item, int) and not isinstance(item, bool):
+                    code = item
+                elif isinstance(item, Name):
+                    if 0 <= code < 256:
+                        table[code] = glyph_char(item)
+                    code += 1
+        return table
 
     def _read_widths(self, doc, font, meter=None):
         def num(v):
@@ -1388,6 +1467,8 @@ class TextReader(object):
         self.file_left = FILE_TEXT_MAX
         self.full = False
         self.drew = False  # the page paints something: a path, an image or a form
+        self.font_capped = False  # the page shows text in a font past FONTS_MAX
+        self.area = None  # the page's area, square points (images over most of it are much drawing)
         self.drawn = self.unread = 0
         self.artifacts, self.marked = [], []
         self.runs = []
@@ -1398,7 +1479,9 @@ class TextReader(object):
         ref = fonts.get(str(name)) if isinstance(fonts, dict) else None
         key = ref[0] if isinstance(ref, Ref) else id(ref)
         if key not in self.fonts:
-            if len(self.fonts) >= FONTS_MAX:  # past the file's fonts: text in more reads as nothing
+            if len(self.fonts) >= FONTS_MAX:  # past the file's fonts: text in more is not read, and the page says so
+                self.font_capped = True
+                self.doc.capped = True
                 key = "past FONTS_MAX"
                 if key not in self.fonts:
                     self.fonts[key] = Font(self.doc, {"Subtype": Name("Type0")})
@@ -1406,9 +1489,10 @@ class TextReader(object):
             self.fonts[key] = Font(self.doc, ref)
         return self.fonts[key]
 
-    def page(self, contents, resources):
-        """Read one page's contents. self.runs then holds each shown string with where it starts and ends
-        (x0, y0, x1, y1, size, ux, uy, text); self.full says the page's or the file's text limit was reached."""
+    def page(self, contents, resources, area=None):
+        """Read one page's contents (area: the page's, in square points, to weigh the images it draws). self.runs
+        then holds each shown string with where it starts and ends (x0, y0, x1, y1, size, ux, uy, text); self.full
+        says the page's or the file's text limit was reached."""
         self.chars = 0
         self.runs = []
         self.artifacts = []  # (runs of text marked as an artifact)
@@ -1416,6 +1500,8 @@ class TextReader(object):
         self.drew = False
         self.drawn = 0  # bytes of path data read: the drawing on the page
         self.unread = 0
+        self.font_capped = False
+        self.area = area
         self.limit = max(0, min(TEXT_MAX, self.file_left))
         self.doc.limit = WORK_MAX  # the pages' text stops at WORK_MAX; the rest of the meter is kept for the facts
         try:
@@ -1473,9 +1559,6 @@ class TextReader(object):
             return
         streams = doc.get(contents)
         streams = streams if isinstance(streams, list) else [streams]
-        # one stream is read as it is (no second copy of a large stream); several are joined
-        data = doc.decode(doc.get(streams[0])) if len(streams) == 1 else \
-            b"\n".join(doc.decode(doc.get(s)) for s in streams)
         if gs is None:
             gs = {"ctm": IDENTITY, "font": None, "fs": 0.0, "tc": 0.0, "tw": 0.0, "th": 1.0, "tl": 0.0,
                   "tm": IDENTITY, "tlm": IDENTITY}
@@ -1490,138 +1573,157 @@ class TextReader(object):
             gs["tlm"] = mul((1.0, 0.0, 0.0, 1.0, tx, ty), gs["tlm"])
             gs["tm"] = gs["tlm"]
 
-        pos, n = 0, len(data)
-        while pos < n:
-            if doc.work > WORK_MAX or self.chars >= self.limit:
-                return
-            doc.ticks += 1
-            if not doc.ticks & 1023 and time.monotonic() > doc.deadline:  # (the meter's clock, for steps not charged)
-                doc.stopped, doc.work = "time", max(doc.work, METER_MAX) + 1
-                return
-            start = pos
-            c = data[pos:pos + 1]
-            if c in (b"(", b"<", b"/", b"["):
-                try:
-                    val, pos = parse_value(data, pos, cost=doc)
-                    w = BLANKS_RE.match(data, pos)  # the spaces after it are part of the step
-                    end = w.end() if w else pos
-                    # (a name's, string's, array's or dictionary's bytes were charged as they were read)
-                    charge(doc, STEP_COST + end - pos)
-                    pos = end
-                except PDFError:
-                    return
-                operands.append(val)
-                if len(operands) > 64:  # no operator takes more than a few: a long run of operands is not kept
-                    del operands[:-16]
-                continue
-            # a run of spaces and comments, or of stray delimiters, is one step; so is a segment of a path (its
-            # numbers and the operator that draws it), which shows no text: artwork is skipped a segment at a time
-            m = SPACE_RE.match(data, pos) or STRAY_RE.match(data, pos)
-            if not m and not operands and c in PATH_START:  # (a segment starts where an operator ended)
-                m = PATH_SEGMENT_RE.match(data, pos)
+        def scan(data):
+            """Read one content stream; True when the reading stops (a limit), False at its end."""
+            pos, n = 0, len(data)
+            while pos < n:
+                if doc.work > WORK_MAX or self.chars >= self.limit:
+                    return True
+                doc.ticks += 1
+                # (the meter's clock, for the steps this loop adds up itself)
+                if not doc.ticks & 1023 and time.monotonic() > doc.deadline:
+                    time_up(doc)
+                    return True
+                start = pos
+                c = data[pos:pos + 1]
+                if c in (b"(", b"<", b"/", b"["):
+                    try:
+                        val, pos = parse_value(data, pos, cost=doc)
+                        w = BLANKS_RE.match(data, pos)  # the spaces after it are part of the step
+                        end = w.end() if w else pos
+                        # (a name's, string's, array's or dictionary's bytes were charged as they were read)
+                        charge(doc, STEP_COST + end - pos)
+                        pos = end
+                    except PDFError:
+                        return True
+                    operands.append(val)
+                    if len(operands) > 64:  # no operator takes more than a few: a long run of operands is not kept
+                        del operands[:-16]
+                    continue
+                # a run of spaces and comments, or of stray delimiters, is one step; so is a segment of a path (its
+                # numbers and the operator that draws it), which shows no text: artwork is skipped a segment at a time
+                m = SPACE_RE.match(data, pos) or STRAY_RE.match(data, pos)
+                if not m and not operands and c in PATH_START:  # (a segment starts where an operator ended)
+                    m = PATH_SEGMENT_RE.match(data, pos)
+                    if m:
+                        self.drawn += m.end() - pos
+                        if not self.drew and PAINT_IN_RUN.search(data, pos, m.end()):
+                            self.drew = True
                 if m:
-                    self.drawn += m.end() - pos
-                    if not self.drew and PAINT_IN_RUN.search(data, pos, m.end()):
-                        self.drew = True
-            if m:
+                    pos = m.end()
+                    doc.work += STEP_COST + (pos - start) // 4  # (bytes one match moves over cost a quarter each)
+                    continue
+                m = CONTENT_TOKEN.match(data, pos)
+                if not m:
+                    pos += 1
+                    doc.work += STEP_COST
+                    continue
+                tok = m.group(0)
                 pos = m.end()
-                doc.work += STEP_COST + (pos - start) // 4  # (bytes one match moves over cost a quarter each)
-                continue
-            m = CONTENT_TOKEN.match(data, pos)
-            if not m:
-                pos += 1
-                doc.work += STEP_COST
-                continue
-            tok = m.group(0)
-            pos = m.end()
-            w = BLANKS_RE.match(data, pos)  # the spaces after a number or an operator are part of its step
-            if w:
-                pos = w.end()
-            doc.work += STEP_COST + pos - start
-            if len(tok) <= NUMBER_MAX and NUMBER_RE.match(tok):
-                try:
-                    v = float(tok)
-                    operands.append(v if math.isfinite(v) else 0.0)
-                except ValueError:
-                    operands.append(0.0)
-                if len(operands) > 64:
-                    del operands[:-16]
-                continue
-            op = tok
-            if op in PAINTS:
-                self.drew = True
-            elif op in PATH_OPS:
-                self.drawn += pos - start
-            elif op in (b"BMC", b"BDC"):
-                tag = next((v for v in operands if isinstance(v, Name)), "")
-                if len(self.marked) < 64:
-                    self.marked.append(str(tag))
-            elif op == b"EMC" and self.marked:
-                self.marked.pop()
-            if op == b"BI":
-                end = re.compile(rb"[\x00\t\n\x0c\r ]EI(?=[\x00\t\n\x0c\r ]|$)").search(data, pos)
-                skipped = (end.end() if end else n) - pos
-                doc.work += skipped
-                pos += skipped
-            elif op == b"q":
-                if len(stack) < 256:
-                    stack.append({k: gs[k] for k in keep})
-            elif op == b"Q":
-                if stack:
-                    gs.update(stack.pop())
-            elif op == b"cm" and nums(6):
-                gs["ctm"] = mul(tuple(nums(6)), gs["ctm"])
-            elif op == b"Tf" and len(operands) >= 2 and isinstance(operands[-2], Name):
-                gs["font"] = self.font(resources, operands[-2])
-                gs["fs"] = operands[-1] if isinstance(operands[-1], float) else 0.0
-            elif op in (b"Tc", b"Tw", b"TL") and nums(1):
-                gs[op.decode().lower()] = nums(1)[0]
-            elif op == b"Tz" and nums(1):
-                gs["th"] = nums(1)[0] / 100.0
-            elif op == b"BT":
-                gs["tm"] = gs["tlm"] = IDENTITY
-            elif op == b"Td" and nums(2):
-                move(*nums(2))
-            elif op == b"TD" and nums(2):
-                gs["tl"] = -nums(2)[1]
-                move(*nums(2))
-            elif op == b"Tm" and nums(6):
-                gs["tm"] = gs["tlm"] = tuple(nums(6))
-            elif op == b"T*":
-                move(0.0, -gs["tl"])
-            elif op in (b"Tj", b"'", b'"') and operands and isinstance(operands[-1], bytes):
-                if op == b'"' and len(operands) >= 3 and isinstance(operands[-3], float) and \
-                        isinstance(operands[-2], float):
-                    gs["tw"], gs["tc"] = operands[-3], operands[-2]
-                if op != b"Tj":
+                w = BLANKS_RE.match(data, pos)  # the spaces after a number or an operator are part of its step
+                if w:
+                    pos = w.end()
+                doc.work += STEP_COST + pos - start
+                if len(tok) <= NUMBER_MAX and NUMBER_RE.match(tok):
+                    doc.work += STEP_COST  # (a number kept as an operand: its value and its place, a second step)
+                    try:
+                        v = float(tok)
+                        operands.append(v if math.isfinite(v) else 0.0)
+                    except ValueError:
+                        operands.append(0.0)
+                    if len(operands) > 64:
+                        del operands[:-16]
+                    continue
+                op = tok
+                if op in PAINTS:
+                    self.drew = True
+                elif op in PATH_OPS:
+                    self.drawn += pos - start
+                elif op in (b"BMC", b"BDC"):
+                    tag = next((v for v in operands if isinstance(v, Name)), "")
+                    if len(self.marked) < 64:
+                        self.marked.append(str(tag))
+                elif op == b"EMC" and self.marked:
+                    self.marked.pop()
+                if op == b"BI":
+                    end = re.compile(rb"[\x00\t\n\x0c\r ]EI(?=[\x00\t\n\x0c\r ]|$)").search(data, pos)
+                    skipped = (end.end() if end else n) - pos
+                    doc.work += skipped
+                    pos += skipped
+                elif op == b"q":
+                    if len(stack) < 256:
+                        stack.append({k: gs[k] for k in keep})
+                elif op == b"Q":
+                    if stack:
+                        gs.update(stack.pop())
+                elif op == b"cm" and nums(6):
+                    gs["ctm"] = mul(tuple(nums(6)), gs["ctm"])
+                elif op == b"Tf" and len(operands) >= 2 and isinstance(operands[-2], Name):
+                    gs["font"] = self.font(resources, operands[-2])
+                    gs["fs"] = operands[-1] if isinstance(operands[-1], float) else 0.0
+                elif op in (b"Tc", b"Tw", b"TL") and nums(1):
+                    gs[op.decode().lower()] = nums(1)[0]
+                elif op == b"Tz" and nums(1):
+                    gs["th"] = nums(1)[0] / 100.0
+                elif op == b"BT":
+                    gs["tm"] = gs["tlm"] = IDENTITY
+                elif op == b"Td" and nums(2):
+                    move(*nums(2))
+                elif op == b"TD" and nums(2):
+                    gs["tl"] = -nums(2)[1]
+                    move(*nums(2))
+                elif op == b"Tm" and nums(6):
+                    gs["tm"] = gs["tlm"] = tuple(nums(6))
+                elif op == b"T*":
                     move(0.0, -gs["tl"])
-                self.show(gs, operands[-1])
-            elif op == b"TJ" and operands and isinstance(operands[-1], list):
-                for item in operands[-1]:  # (each item was charged to the work budget as the array was read)
-                    if self.chars >= self.limit:
-                        break
-                    if isinstance(item, bytes):
-                        self.show(gs, item)
-                    elif isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item):
-                        tx = -item / 1000.0 * gs["fs"] * gs["th"]
-                        tm = gs["tm"]
-                        gs["tm"] = (tm[0], tm[1], tm[2], tm[3], tm[0] * tx + tm[4], tm[1] * tx + tm[5])
-            elif op == b"Do" and operands and isinstance(operands[-1], Name):
-                res = doc.get(resources)
-                xobjs = doc.get(res.get("XObject")) if isinstance(res, dict) else None
-                ref = xobjs.get(str(operands[-1])) if isinstance(xobjs, dict) else None
-                key = ref[0] if isinstance(ref, Ref) else None
-                xo = doc.get(ref)
-                if isinstance(xo, Stream) and xo.dict.get("Subtype") == "Form" and key not in seen:
-                    if key is not None:
-                        seen.add(key)
-                    inner = dict(gs)
-                    matrix = doc.get(xo.dict.get("Matrix"))
-                    if isinstance(matrix, list) and len(matrix) == 6 and all(
-                            isinstance(v, (int, float)) and not isinstance(v, bool) for v in matrix):
-                        inner["ctm"] = mul(tuple(float(v) for v in matrix), gs["ctm"])
-                    self.read_stream(xo, xo.dict.get("Resources", resources), depth + 1, seen, inner)
-            operands = []
+                elif op in (b"Tj", b"'", b'"') and operands and isinstance(operands[-1], bytes):
+                    if op == b'"' and len(operands) >= 3 and isinstance(operands[-3], float) and \
+                            isinstance(operands[-2], float):
+                        gs["tw"], gs["tc"] = operands[-3], operands[-2]
+                    if op != b"Tj":
+                        move(0.0, -gs["tl"])
+                    self.show(gs, operands[-1])
+                elif op == b"TJ" and operands and isinstance(operands[-1], list):
+                    for item in operands[-1]:  # (each item was charged to the work budget as the array was read)
+                        if self.chars >= self.limit:
+                            break
+                        if isinstance(item, bytes):
+                            self.show(gs, item)
+                        elif isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item):
+                            tx = -item / 1000.0 * gs["fs"] * gs["th"]
+                            tm = gs["tm"]
+                            gs["tm"] = (tm[0], tm[1], tm[2], tm[3], tm[0] * tx + tm[4], tm[1] * tx + tm[5])
+                elif op == b"Do" and operands and isinstance(operands[-1], Name):
+                    res = doc.get(resources)
+                    xobjs = doc.get(res.get("XObject")) if isinstance(res, dict) else None
+                    ref = xobjs.get(str(operands[-1])) if isinstance(xobjs, dict) else None
+                    key = ref[0] if isinstance(ref, Ref) else None
+                    xo = doc.get(ref)
+                    if isinstance(xo, Stream) and xo.dict.get("Subtype") == "Image" and self.area:
+                        c = gs["ctm"]  # (an image fills the unit square the matrix maps)
+                        if abs(c[0] * c[3] - c[1] * c[2]) >= IMAGE_SHARE * self.area:
+                            self.drawn += LITTLE_DRAWN  # a picture over most of the page: as much as much drawing
+                    if isinstance(xo, Stream) and xo.dict.get("Subtype") == "Form" and key not in seen:
+                        if key is not None:
+                            seen.add(key)
+                        inner = dict(gs)
+                        matrix = doc.get(xo.dict.get("Matrix"))
+                        if isinstance(matrix, list) and len(matrix) == 6 and all(
+                                isinstance(v, (int, float)) and not isinstance(v, bool) for v in matrix):
+                            inner["ctm"] = mul(tuple(float(v) for v in matrix), gs["ctm"])
+                        self.read_stream(xo, xo.dict.get("Resources", resources), depth + 1, seen, inner)
+                del operands[:]
+            return False
+
+        # each stream is decoded and read in turn, the state carried from one to the next: a stream that cannot be
+        # decoded, or spends the meter, keeps what the streams before it showed
+        for item in streams:
+            try:
+                data = doc.decode(doc.get(item))
+            except PDFError:
+                return
+            if scan(data):
+                return
 
     def read_stream(self, stream, resources, depth, seen, gs=None):
         try:
@@ -1768,6 +1870,7 @@ def layout_rows(runs):
 
 # a page with little text: fewer than 3 lines or 40 letters, among 20 kB of path data (some 500 segments)
 LITTLE_LINES, LITTLE_LETTERS, LITTLE_DRAWN = 3, 40, 20000
+IMAGE_SHARE = 0.5  # an image over at least half the page counts as much drawing (a flattened, raster proof)
 
 
 def pages_have(numbers, verb="have"):
@@ -1967,7 +2070,12 @@ def stream_key(value, depth=0):
     return ("object", id(value))
 
 
-def check(path):
+def read_file(path, emit=None):
+    """Read a proof PDF. Returns (report, code) at once for a file the check stops at the door (over READ_MAX,
+    encrypted pages), or (None, (head, records, end)): the file's facts, one record per page, and how the reading
+    ended. emit(record) is called with each as it is read: the worker streams them to the parent process, which builds
+    the report from what arrived if the reading is stopped part way."""
+    emit = emit or (lambda record: None)
     size = os.path.getsize(path)
     if size == 0:
         raise ValueError("the file is empty")
@@ -1988,13 +2096,12 @@ def check(path):
                     "message": "The PDF is encrypted, so its pages could not be read here. Save it without a password, "
                                "then check it again."}, 3
         raise
-    report = {"file": path.replace(os.sep, "/"), "bytes": len(data), "pdf_version": doc.version,
-              "fits_upload": len(data) <= UPLOAD_MAX, "encrypted": "Encrypt" in doc.trailer,
-              "pages": len(pages)}
+    head = {"file": path.replace(os.sep, "/"), "bytes": len(data), "pdf_version": doc.version,
+            "fits_upload": len(data) <= UPLOAD_MAX, "encrypted": "Encrypt" in doc.trailer, "pages": len(pages)}
     if doc.rebuilt:
-        report["repaired"] = True
-    infos, fonts, seen_fonts = [], [], set()
-    sheet_text, effects, lines, kit_pages, no_text, few, unreadable = [], [], [], [], [], [], []
+        head["repaired"] = True
+    emit({"t": "head", "head": head})
+    fonts, seen_fonts, records = [], set(), []
     reader = TextReader(doc)
     read_once = {}  # pages that show the same contents with the same resources read the same: read once
     keys = {}
@@ -2012,14 +2119,18 @@ def check(path):
     truncated = False
     for i, page in enumerate(pages, 1):
         try:
-            infos.append(describe_page(doc, page, i))
+            info = describe_page(doc, page, i)
         except (PDFError, ValueError, TypeError, IndexError) as e:
-            infos.append({"page": i, "error": str(e)})
+            info = {"page": i, "error": str(e)}
+        known = len(fonts)
         try:
             collect_fonts(doc, page.get("Resources"), fonts, seen_fonts)
         except (PDFError, ValueError, TypeError, IndexError, RecursionError):
             pass
-        if report["encrypted"]:
+        record = {"page": i, "info": info, "fonts": fonts[known:]}
+        if head["encrypted"]:
+            records.append(record)
+            emit({"t": "page", "record": record})
             continue
         # a stream shared by several pages is read once for the fonts and forms it can use (all the reader takes from
         # Resources), whether each page has its own Resources dictionary or not
@@ -2029,10 +2140,14 @@ def check(path):
         if key not in read_once:
             if reader.file_left <= 0 or doc.work > WORK_MAX:  # the file's text or work limit is reached: the rest of
                 truncated = True                               # the pages are not read
-                sheet_text.append({"page": i, "lines": [], "not_read": True})
+                record["entry"] = {"page": i, "lines": [], "not_read": True}
+                records.append(record)
+                emit({"t": "page", "record": record})
                 continue
+            size_mm = info.get("size_mm") if isinstance(info, dict) else None
+            area = (size_mm[0] / PT_MM) * (size_mm[1] / PT_MM) if size_mm else None
             try:
-                reader.page(page.get("Contents"), page.get("Resources"))
+                reader.page(page.get("Contents"), page.get("Resources"), area)
             except (PDFError, ValueError, TypeError, IndexError, RecursionError, OverflowError):
                 pass
             rows = layout_rows(reader.runs)
@@ -2043,7 +2158,7 @@ def check(path):
             page_effects, legend = [], []
             if kit:  # the kit's legend is set aside: a key to every effect the kit offers, not the sheet's own
                 page_effects, rows, legend = kit_layout(rows, i)
-            text, chars, cut = [], 0, reader.full
+            text, chars, cut = [], 0, reader.full or reader.font_capped
             for row in rows:
                 line = "   ".join(c[3] for c in row)
                 if len(line) > LINE_MAX:
@@ -2055,7 +2170,8 @@ def check(path):
                 chars += len(line)
             letters = sum(ch.isalpha() for line in text for ch in line)
             # a page that paints (or shows glyphs that read as nothing) and holds no text: its words are outlines, an
-            # image or a font with no map to its letters; one with a line or two among much drawing, most of them
+            # image or a font with no map to its letters; one with a line or two among much drawing (an image over
+            # most of the page counts as much drawing), most of them. Artifacts are left out of this measure only.
             blank = not text and bool(reader.drew or reader.unread or arts)
             little = (bool(text) and (len(text) < LITTLE_LINES or letters < LITTLE_LETTERS)
                       and reader.drawn >= LITTLE_DRAWN)
@@ -2068,17 +2184,61 @@ def check(path):
             entry["artifacts"] = arts  # a watermark, header or footer the PDF marks as no part of the page's content
         if cut:
             entry["truncated"] = truncated = True
-        elif blank:
-            no_text.append(i)
-            if unread:
-                unreadable.append(i)
-        elif little:
-            few.append(i)
+        record.update({"entry": entry, "arts": arts, "kit": kit, "effects": [dict(e, page=i) for e in page_effects],
+                       "flag": None if cut else "blank" if blank else "little" if little else None,
+                       "unreadable": bool(blank and unread)})
+        records.append(record)
+        emit({"t": "page", "record": record})
+    end = {"truncated": truncated, "stopped": doc.stopped, "capped": doc.capped}
+    emit({"t": "end", "end": end})
+    return None, (head, records, end)
+
+
+STOPPED_BY = {
+    "time": "The check stopped reading at its time limit (%g seconds)",
+    "memory": "The check stopped reading at its memory limit (%g MB)",
+    "crash": "The check stopped reading part way",
+}
+
+
+def assemble(path, head, records, end, lost=None):
+    """The report from the file's facts and its pages' records. lost is why the reading stopped short when the worker
+    process was stopped ("time", "memory" or "crash", with the limit): the pages whose records did not arrive are then
+    listed as not read, and a job number already read is kept."""
+    report = dict(head)
+    received = {r["page"]: r for r in records}
+    infos, fonts, sheet_text = [], [], []
+    lines, marked, effects, kit_pages, no_text, few, unreadable, not_read = [], [], [], [], [], [], [], []
+    truncated = bool(end.get("truncated"))
+    file_spent = False  # the file's text or work limit was reached: pages past it were not read
+    for i in range(1, head["pages"] + 1):
+        record = received.get(i)
+        if record is None:  # (the worker was stopped before this page)
+            not_read.append(i)
+            sheet_text.append({"page": i, "lines": [], "not_read": True})
+            continue
+        infos.append(record["info"])
+        fonts.extend(record.get("fonts", []))  # (each font object once: the reader lists it on the first page using it)
+        entry = record.get("entry")
+        if entry is None:  # (an encrypted file's page: its text is not read)
+            continue
         sheet_text.append(entry)
-        lines.extend((i, line) for line in text)
-        if kit:
+        if entry.get("not_read"):
+            not_read.append(i)
+            file_spent = True
+            continue
+        truncated = truncated or bool(entry.get("truncated"))
+        if record.get("flag") == "blank":
+            no_text.append(i)
+            if record.get("unreadable"):
+                unreadable.append(i)
+        elif record.get("flag") == "little":
+            few.append(i)
+        lines.extend((i, line) for line in entry["lines"])
+        marked.extend((i, line) for line in record.get("arts", []))
+        if record.get("kit"):
             kit_pages.append(i)
-            effects.extend(dict(e, page=i) for e in page_effects)
+            effects.extend(record.get("effects", []))
     report["page_sizes"] = infos
 
     # front and back from the page sizes: artwork pages of one size in pairs (a proof sheet shows both on itself)
@@ -2107,7 +2267,8 @@ def check(path):
 
     report["fonts"] = fonts
     not_embedded = sorted({f["name"] for f in fonts if not f["embedded"]})
-    report["fonts_embedded"] = not not_embedded
+    # (all embedded only when every page's fonts were read: a worker stopped part way leaves pages unread)
+    report["fonts_embedded"] = None if len(infos) < head["pages"] and not not_embedded else not not_embedded
     if not_embedded:
         report["fonts_not_embedded"] = not_embedded
 
@@ -2115,7 +2276,7 @@ def check(path):
     said = []
     if no_text:
         report["pages_without_text"] = no_text
-        said.append(("No page has a text layer" if len(no_text) == len(pages) else "%s no text layer" % pages_have(
+        said.append(("No page has a text layer" if len(no_text) == head["pages"] else "%s no text layer" % pages_have(
             no_text)) + ": its words are drawn as outlines or an image")
     if few:
         report["pages_with_little_text"] = few
@@ -2128,7 +2289,9 @@ def check(path):
                                + (" (%s text in a font whose letters cannot be read as text.)" % pages_have(
                                    unreadable, "show") if unreadable else ""))
     sheet = {}
-    jobs, where = job_numbers(lines)
+    # a header or footer marked as an artifact (Acrobat's Header & Footer, a tagged Word or LibreOffice export) often
+    # carries the job number: read with the page's own lines, after them
+    jobs, where = job_numbers(lines + marked)
     if jobs:
         sheet["job_number"] = jobs[0]
         sheet["job_number_line"] = where
@@ -2142,14 +2305,21 @@ def check(path):
         sheet["kit_effects"] = effects
     report["sheet"] = sheet
     report["sheet_text"] = sheet_text
-    if truncated or doc.stopped or doc.capped:
+    if not_read:
+        report["pages_not_read"] = not_read
+    if truncated or end.get("stopped") or end.get("capped") or lost:
         report["sheet_text_truncated"] = True
-        report["sheet_text_note"] = (
-            ("The check stopped reading after %d seconds" % WALL_MAX if doc.stopped == "time" else
-             "Parts of this file are larger than one check reads" if doc.capped and not truncated else
-             "The check read as much of this file as one check may")
-            + ": text past the cut on a page marked truncated, and every page marked not_read, was not read. Look at "
-              "those pages before calling a block missing.")
+        if lost:
+            why = STOPPED_BY[lost[0]] % lost[1:] if len(lost) > 1 else STOPPED_BY[lost[0]]
+        elif end.get("stopped") == "time":
+            why = "The check stopped reading after %d seconds" % WALL_MAX
+        elif end.get("capped") and not file_spent:
+            why = "Parts of this file are larger than one check reads"
+        else:
+            why = "The check read as much of this file as one check may"
+        report["sheet_text_note"] = (why + ": text past the cut on a page marked truncated, and every page marked "
+                                           "not_read, was not read. Look at those pages before calling a block "
+                                           "missing.")
     report["checklist_source"] = CHECKLIST_SOURCE
     report["checklist"] = CHECKLIST
 
@@ -2188,6 +2358,175 @@ def check(path):
     return report, 8 if not report["fits_upload"] else 0
 
 
+def check(path):
+    """The whole check in this process (as the worker reads, without a process around it)."""
+    early, read = read_file(path)
+    if early is not None:
+        return early
+    return assemble(path, *read)
+
+
+# ---------------------------------------------------------------- the worker: the reading under the system's limits
+
+TIME_LIMIT = 20.0  # seconds the worker may read for; the in-process clock (WALL_MAX) stops it first, gracefully
+MEMORY_LIMIT_MB = 1024  # memory the worker may hold
+
+
+def unreadable_report(path, why):
+    return {"file": path.replace(os.sep, "/"), "error": "unreadable",
+            "message": "The PDF could not be read (%s). Save it again from the design program, then check it again."
+                       % why}
+
+
+def worker(path):
+    """The worker's side: read the file, writing each record as a line of JSON as soon as it is read. It starts once
+    the parent has put it inside its limits (a line on stdin)."""
+    sys.stdin.buffer.readline()
+    out = sys.stdout.buffer
+
+    def emit(record):
+        out.write(json.dumps(record).encode("utf-8") + b"\n")
+        out.flush()
+
+    try:
+        early, read = read_file(path, emit)
+        if early is not None:
+            emit({"t": "result", "report": early[0], "code": early[1]})
+    except ValueError as e:
+        emit({"t": "refused", "message": str(e)})
+    except MemoryError:
+        emit({"t": "memory"})
+    except (PDFError, IndexError, TypeError, KeyError, RecursionError, zlib.error) as e:
+        emit({"t": "result", "report": unreadable_report(path, e), "code": 3})
+    return 0
+
+
+def limit_memory(proc, megabytes):
+    """Hold the worker to `megabytes` of memory. Windows: a job object it is put in (the process limit, and the job
+    closed with the parent kills it); a handle is returned to keep. Elsewhere the limit is set as the worker starts
+    (start_limited); this returns None."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class Counters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in ("r", "w", "o", "rb", "wb", "ob")]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("Basic", Basic), ("Io", Counters), ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = Extended()
+    info.Basic.LimitFlags = 0x100 | 0x2000  # JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    info.ProcessMemoryLimit = megabytes * 1024 * 1024
+    if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)) or \
+            not k32.AssignProcessToJobObject(job, int(proc._handle)):
+        k32.CloseHandle(job)
+        return None
+    return job
+
+
+def start_limited(cmd, megabytes):
+    """Start the worker. On Linux its address space is capped as it starts (RLIMIT_AS); on Windows the parent puts it
+    in a job object (limit_memory) before it reads anything."""
+    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "stdin": subprocess.PIPE}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW: no console window when run without one
+    elif sys.platform.startswith("linux"):
+        def cap():
+            try:
+                import resource
+                resource.setrlimit(resource.RLIMIT_AS, (megabytes * 1024 * 1024, megabytes * 1024 * 1024))
+            except (ImportError, ValueError, OSError):
+                pass  # (no limit could be set: the meter alone)
+        kwargs["preexec_fn"] = cap
+    # macOS and the BSDs: RLIMIT_AS is not enforced on macOS, and a process there maps gigabytes of shared libraries
+    # (a limit near 1 GB could stop it starting), so no memory limit is set: the in-process meter alone bounds memory
+    return subprocess.Popen(cmd, **kwargs)
+
+
+def check_limited(path, time_limit=TIME_LIMIT, megabytes=MEMORY_LIMIT_MB):
+    """The check, read by a worker process the system holds to `time_limit` seconds and `megabytes` of memory. The
+    worker streams its records; if it is stopped (time, memory) or fails part way, the report is built from what
+    arrived, says why it stopped and lists the pages not read. Returns (report, code), or raises ValueError for a file
+    the check refuses (empty, not a PDF)."""
+    if not sys.executable:  # (an embedded Python with no interpreter to start: the meter alone)
+        return check(path)
+    cmd = [sys.executable, "-I", "-B", os.path.abspath(__file__), "--worker", path]
+    try:
+        proc = start_limited(cmd, megabytes)
+    except OSError:
+        return check(path)
+    job = limit_memory(proc, megabytes)
+    try:
+        proc.stdin.write(b"go\n")  # inside its limits: the worker may open the file
+        proc.stdin.close()
+    except OSError:
+        pass
+    records, errors = [], []
+
+    def read_out():
+        for raw in proc.stdout:
+            try:
+                records.append(json.loads(raw.decode("utf-8")))
+            except ValueError:
+                pass
+
+    def read_err():
+        for raw in proc.stderr:
+            errors.append(raw.decode("utf-8", "replace"))
+            del errors[:-40]
+
+    threads = [threading.Thread(target=read_out, daemon=True), threading.Thread(target=read_err, daemon=True)]
+    for t in threads:
+        t.start()
+    lost = None
+    try:
+        proc.wait(timeout=time_limit)
+    except subprocess.TimeoutExpired:
+        lost = ("time", time_limit)
+        proc.kill()
+        proc.wait()
+    finally:
+        for t in threads:
+            t.join(5)
+        if job is not None:
+            import ctypes
+            ctypes.WinDLL("kernel32").CloseHandle(job)
+    kinds = [r.get("t") for r in records]
+    for r in records:
+        if r.get("t") == "refused":
+            raise ValueError(r.get("message"))
+        if r.get("t") == "result":
+            return r["report"], r["code"]
+    head = next((r["head"] for r in records if r.get("t") == "head"), None)
+    pages = [r["record"] for r in records if r.get("t") == "page"]
+    end = next((r["end"] for r in records if r.get("t") == "end"), None)
+    if lost is None and end is None:  # the worker ended without finishing: out of memory, or a failure
+        lost = ("memory", megabytes) if "memory" in kinds or any("MemoryError" in e for e in errors) else ("crash",)
+    if head is None:
+        why = {"time": "its structure was not read within %g seconds" % time_limit,
+               "memory": "its structure needs more than %g MB to read" % megabytes}.get(lost[0], "the reading failed")
+        return unreadable_report(path, why), 3
+    return assemble(path, head, pages, end or {}, lost)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="proof_preflight.py", description="Check a print proof PDF on this computer: page "
                                 "sizes, bleed, product format, fonts, the job number, the sheet's text in reading order "
@@ -2195,20 +2534,21 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("file", help="the proof PDF")
     p.add_argument("--version", action="version", version="%(prog)s " + VERSION)
+    # (the reading runs in a worker process held to a time and a memory limit; these are for tests)
+    p.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--time-limit", type=float, default=TIME_LIMIT, help=argparse.SUPPRESS)
+    p.add_argument("--memory-limit", type=int, default=MEMORY_LIMIT_MB, help=argparse.SUPPRESS)
     args = p.parse_args(argv)
+    if args.worker:
+        return worker(args.file)
     if not os.path.isfile(args.file):
         sys.stderr.write("proof_preflight.py: %s: file not found\n" % args.file)
         return 2
     try:
-        report, code = check(args.file)
+        report, code = check_limited(args.file, args.time_limit, args.memory_limit)
     except ValueError as e:
         sys.stderr.write("proof_preflight.py: %s: %s\n" % (args.file, e))
         return 2
-    except (PDFError, IndexError, TypeError, KeyError, RecursionError, MemoryError, zlib.error) as e:
-        sys.stdout.write(json.dumps({"file": args.file.replace(os.sep, "/"), "error": "unreadable",
-                                     "message": "The PDF could not be read (%s). Save it again from the design "
-                                                "program, then check it again." % e}, indent=2) + "\n")
-        return 3
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
     return code
 

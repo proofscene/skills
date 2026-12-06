@@ -16,9 +16,14 @@ First release.
   `model-viewer`); checks STL and 3MF files (size in millimeters, triangles, closed mesh, export width).
 - **print-proof-to-3d**: checks a proof PDF on the computer first, with no key (`proof_preflight.py`: page sizes,
   bleed, the matched format, fonts embedded, the job number, the sheet's text in reading order and the proof-sheet
-  checklist the agent answers from it). With a key it sends the PDF or its address to the Proofscene API, follows the
-  reading, shows warnings before publishing, publishes a branded 3D proof link with a title, client name and password,
-  reserves links for order systems so a retry never makes a second link, and lists and reads links.
+  checklist the agent answers from it). Headers, footers and watermarks marked as such come apart as `artifacts`, and
+  the job number is read from them too; outlined and image pages are named (`pages_without_text`,
+  `pages_with_little_text`, `text_note`), so the agent views the page or asks rather than calling a block missing from
+  the text alone; any page read short says so (`truncated`, `not_read`, `pages_not_read`, `sheet_text_note`). Every
+  PDF is read in a worker process held to 20 seconds and 1 GB of memory, and the report keeps all it read. With a key
+  it sends the PDF or its address to the Proofscene API, follows the reading, shows warnings before publishing,
+  publishes a branded 3D proof link with a title, client name and password, reserves links for order systems so a
+  retry never makes a second link, and lists and reads links.
 - Claude Code plugin and marketplace, Cursor plugin, Codex marketplace, Gemini CLI extension, the Proofscene MCP
   server (`https://proofscene.com/api/mcp`, no sign-in); `server.json` ships the MCP Registry manifest for
   `com.proofscene/proofscene`.

@@ -726,7 +726,11 @@ def test_the_meter_stops_the_reading_at_its_wall_clock_backstop(tmp_path, name):
     spent = isolated("pre.WALL_MAX = 0.05\nreport, code = pre.check(%r)\nassert code == 0, report\n"
                      "assert report['sheet_text_truncated'] is True, report\n"
                      "assert report['sheet_text_note'].startswith('The check stopped reading after'), report\n"
-                     "assert report['sheet']['job_number'] == 'PS-2610-ALD-01', report['sheet']" % str(path))
+                     "assert report['sheet']['job_number'] == 'PS-2610-ALD-01', report['sheet']\n"
+                     # (round 16: past the clock the pages' sizes and fonts get a reserve of their own)
+                     "sizes = [p.get('size_mm') for p in report['page_sizes']]\n"
+                     "assert len(sizes) == 8 and all(s == sizes[0] and s for s in sizes), report['page_sizes']\n"
+                     "assert report['fonts'] and report['fonts_embedded'] is False, report" % str(path))
     assert spent < 2, spent
 
 
@@ -753,3 +757,154 @@ def test_a_proof_of_twelve_heavy_pages_is_read_to_its_last_page(tmp_path):
                      "assert any('Approved by:' in l for l in report['sheet_text'][-1]['lines']), report['sheet_text']"
                      % str(path))
     assert spent < 5, spent
+
+
+# ---------------------------------------------------------------- round 16: decoders, matches, the worker's limits
+
+def cli(path, *flags, timeout=120):
+    """The check as the agent runs it, through its worker process: exit code, report and seconds."""
+    start = time.perf_counter()
+    try:
+        proc = subprocess.run([sys.executable, "-B", PREFLIGHT, str(path)] + list(flags), capture_output=True,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pytest.fail("still running after %d s" % timeout)
+    spent = time.perf_counter() - start
+    assert proc.stdout.strip().startswith(b"{"), proc.stderr.decode("utf-8", "replace")[-2000:]
+    return proc.returncode, json.loads(proc.stdout.decode("utf-8")), spent
+
+
+def test_an_ordinary_lzw_sheet_is_read_whole_in_about_a_second(tmp_path):
+    """Review 16 #1: LZW decoding shifted a bit buffer as long as everything read so far (quadratic): an ordinary
+    376 KB LZW proof, as older Distiller and RIP output writes it, took 25 s, and the clock then dropped its job
+    number. The buffer is masked to the code width, so the decoder is linear."""
+    from test_proof_preflight import corpus
+    path = tmp_path / "lzw.pdf"
+    path.write_bytes(corpus().case_lzw(800))
+    assert 300 * 1024 < path.stat().st_size < 450 * 1024
+    code, r, spent = cli(path)
+    assert code == 0 and r["sheet"]["job_number"] == "PS-2611-LZW-01", r.get("sheet")
+    assert "sheet_text_truncated" not in r and any("Approved by:" in line for line in r["sheet_text"][0]["lines"])
+    assert spent < 2, spent
+
+
+@pytest.mark.parametrize("name", ["content", "xref", "differences"])
+def test_pure_python_decoding_is_metered_as_it_goes(tmp_path, name):
+    """Review 16 #2: PNG predictors (four 64 MiB Paeth streams in a page's contents, four in a chain of
+    cross-reference streams) and a Differences array walked again for each of 256 fonts ran between the clock's
+    checks: 80 s with the job number lost, 66 s ending "could not be read", 21.6 s. Each loop charges the meter as it
+    goes and looks at the clock, the cross-reference stream is decoded no further than its table can use, and a
+    font's encoding table is built once: each file is read in seconds with its job number."""
+    from test_proof_preflight import corpus
+    path = tmp_path / ("%s.pdf" % name)
+    path.write_bytes(getattr(corpus(), "hostile_" + name)())
+    assert path.stat().st_size < 1200 * 1024
+    code, r, spent = cli(path)
+    assert code == 0 and r["sheet"]["job_number"] == "PS-2611-HOST-01", r
+    assert spent < (8 if name == "content" else 4), spent
+    if name != "content":  # (four 64 MiB predicted streams are past what one check reads; the rest is read whole)
+        assert "sheet_text_truncated" not in r, r.get("sheet_text_note")
+
+
+@pytest.mark.parametrize("name", ["objstm", "cmap"])
+def test_a_long_run_of_matches_is_read_one_match_at_a_time(tmp_path, name):
+    """Review 16 #3: re.findall built a list of every match (a bytes object, a tuple and a list slot for each 3 to 6
+    bytes of stream) before its cap applied: 24 MB of memory for each decoded MB, past 1 GB from a file under 100 KB.
+    The matches are taken one at a time and stop at the cap: an object stream header of 16 MB of numbers and a
+    ToUnicode map of 16 MB of entries are read in memory near the decoded stream's size."""
+    from test_proof_preflight import corpus
+    path = tmp_path / ("%s.pdf" % name)
+    path.write_bytes(getattr(corpus(), "hostile_" + name)(16))
+    assert path.stat().st_size < 40 * 1024
+    isolated("import tracemalloc\ntracemalloc.start()\nreport, code = pre.check(%r)\n"
+             "peak = tracemalloc.get_traced_memory()[1]\nassert code == 0, report\n"
+             "assert report['sheet']['job_number'] == 'PS-2611-HOST-01', report.get('sheet')\n"
+             "assert peak < 3 * 16 * 1024 * 1024, peak" % str(path), timeout=300)
+
+
+def test_a_sheet_of_forty_megabytes_of_vector_art_is_read_whole(tmp_path):
+    """Review 16 #6: Illustrator-style art cut the text at about 42 MB a file. With the system's limits on the worker,
+    the meter's caps sit well past real files: 42 MB of art on one page, then the job lines, read whole in seconds."""
+    from test_proof_preflight import corpus
+    path = tmp_path / "art.pdf"
+    path.write_bytes(corpus().case_art(42))
+    code, r, spent = cli(path)
+    assert code == 0 and r["sheet"]["job_number"] == "PK-2611-ART", r.get("sheet")
+    assert "sheet_text_truncated" not in r, r.get("sheet_text_note")
+    assert any("Approved by:" in line for line in r["sheet_text"][0]["lines"]), r["sheet_text"]
+    assert spent < 5, spent
+
+
+def first_page_then(heavy_pages):
+    """Page 1: the job line and the sign-off; then pages whose contents are given (one Flate stream each)."""
+    from test_proof_preflight import build, stream
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 4: HELVETICA_OBJ,
+            5: stream(b"", b"BT /F1 10 Tf 40 800 Td (Job ID: PS-2612-LIM-01   Customer: Harbor Hotel) Tj ET\n"
+                           b"BT /F1 10 Tf 40 780 Td (Approved by: ________   Date: ______) Tj ET")}
+    kids = [b"3 0 R"]
+    objs[3] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> " \
+              b"/Contents 5 0 R >>"
+    for k, content in enumerate(heavy_pages):
+        objs[10 + 2 * k] = stream(b"", content)
+        objs[11 + 2 * k] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << "
+                            b"/F1 4 0 R >> >> /Contents %d 0 R >>" % (10 + 2 * k))
+        kids.append(b"%d 0 R" % (11 + 2 * k))
+    objs[2] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count %d >>" % len(kids)
+    return build(objs)
+
+
+def test_a_reading_past_the_time_limit_is_stopped_and_what_arrived_is_kept(tmp_path):
+    """Round 16: the reading runs in a worker process the check stops at its time limit (20 s; 1.5 s here). The
+    worker streams each page as it is read, so the report keeps page 1's job number and sign-off, says the time
+    limit stopped it, and lists every page not read."""
+    from test_proof_preflight import corpus
+    path = tmp_path / "slow.pdf"
+    # (a 16 KB block of art repeated: zlib packs it small, so the file stays a proof of a few hundred KB)
+    art = corpus().art(__import__("random").Random(5), 60 * 1024 * 1024, unique=16 * 1024).encode("latin-1")
+    path.write_bytes(first_page_then([art] * 3))
+    code, r, spent = cli(path, "--time-limit", "1.5")
+    assert code == 0 and r["sheet"]["job_number"] == "PS-2612-LIM-01", r.get("sheet")
+    assert r["sheet_text"][0]["lines"][1].startswith("Approved by:"), r["sheet_text"][0]
+    assert r["sheet_text_truncated"] is True and r["pages_not_read"] and r["pages_not_read"][-1] == 4, r
+    assert r["sheet_text_note"].startswith("The check stopped reading at its time limit (1.5 seconds): "), r
+    assert all(p["not_read"] for p in r["sheet_text"] if p["page"] in r["pages_not_read"])
+    assert [p["page"] for p in r["page_sizes"]] == [p for p in range(1, 5) if p not in r["pages_not_read"]]
+    assert r["fonts_embedded"] is False and r["fonts_not_embedded"] == ["Helvetica"]  # (page 1's font)
+    assert spent < 6, spent
+
+
+def test_a_reading_past_the_memory_limit_is_stopped_and_what_arrived_is_kept(tmp_path):
+    """Round 16: the worker is held to a memory limit by the system (a job object on Windows, RLIMIT_AS on Linux;
+    1 GB, 100 MB here). Page 2 unpacks a 63 MB stream: the worker runs out of memory there, and the report keeps
+    page 1 and names the memory limit."""
+    if sys.platform == "darwin":  # (macOS does not hold a process to RLIMIT_AS: the meter alone bounds its memory)
+        pytest.skip("no system memory limit on macOS")
+    path = tmp_path / "large.pdf"
+    path.write_bytes(first_page_then([b"%" + b"0" * (63 * 1024 * 1024) + b"\n"]))
+    code, r, spent = cli(path, "--memory-limit", "100")
+    assert code == 0 and r["sheet"]["job_number"] == "PS-2612-LIM-01", r.get("sheet")
+    assert r["pages_not_read"] == [2] and r["sheet_text"][1] == {"page": 2, "lines": [], "not_read": True}, r
+    assert r["sheet_text_note"].startswith("The check stopped reading at its memory limit (100 MB): "), r
+
+
+def test_past_the_clock_the_pages_sizes_and_fonts_are_still_read(tmp_path):
+    """Review 16 #2: the clock spent the whole meter, so the pages read after it lost their fonts (and
+    `fonts_embedded` could say true with a font never read). Past WALL_MAX the text stops and the pages' sizes and
+    fonts get a reserve of their own: six pages, each with a font object of its own, all reported."""
+    from test_proof_preflight import build, stream
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 4: stream(b"", JOB_LINE + b"%\n" * (10 * 1024 * 1024))}
+    kids = []
+    for k in range(6):
+        objs[10 + k] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Face%d /Encoding /WinAnsiEncoding >>" % k
+        objs[20 + k] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 %d 0 R >> "
+                        b">> /Contents 4 0 R >>" % (10 + k))
+        kids.append(b"%d 0 R" % (20 + k))
+    objs[2] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count 6 >>"
+    path = tmp_path / "clock.pdf"
+    path.write_bytes(build(objs))
+    isolated("pre.WALL_MAX = 0.05\nreport, code = pre.check(%r)\nassert code == 0, report\n"
+             "assert report['sheet_text_note'].startswith('The check stopped reading after'), report\n"
+             "assert report['sheet']['job_number'] == 'PS-2610-ALD-01', report['sheet']\n"
+             "assert [f['name'] for f in report['fonts']] == ['Face%%d' %% k for k in range(6)], report['fonts']\n"
+             "assert report['fonts_embedded'] is False and len(report['page_sizes']) == 6\n"
+             "assert all(p.get('size_mm') for p in report['page_sizes']), report['page_sizes']" % str(path))

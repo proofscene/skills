@@ -68,20 +68,30 @@ class Result:
 LOCAL_NO_PROXY = {"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
 
 
+def script_env(key=None, base=None, env_extra=None):
+    """A skill script's environment: this one without the PROOFSCENE_ variables, then the key, a local stand-in's
+    address and the test's own variables. NO_PROXY is set only for a run against a local stand-in (the scripts honour
+    one only with PROOFSCENE_TEST_SERVER=1): with it set, urllib reads no system proxy at all, so a run that reaches
+    proofscene.com (a --live test) keeps the machine's proxy settings as they are."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_")}
+    if key is not None:
+        env["PROOFSCENE_API_KEY"] = key
+    if base is not None:
+        # a local test server is honoured only with this flag (the scripts ignore any other address)
+        env["PROOFSCENE_API_BASE"] = base
+        env["PROOFSCENE_TEST_SERVER"] = "1"
+    env.update(env_extra or {})
+    if env.get("PROOFSCENE_TEST_SERVER") == "1":
+        env.update(LOCAL_NO_PROXY)
+    return env
+
+
 @pytest.fixture
 def run(tmp_path):
     """Run a skill script as the agent would: a list of arguments, a clean environment, the temp folder as cwd."""
 
     def _run(name, *args, key=None, base=None, cwd=None, env_extra=None, timeout=120):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_")}
-        env.update(LOCAL_NO_PROXY)
-        if key is not None:
-            env["PROOFSCENE_API_KEY"] = key
-        if base is not None:
-            # a local test server is honoured only with this flag (the scripts ignore any other address)
-            env["PROOFSCENE_API_BASE"] = base
-            env["PROOFSCENE_TEST_SERVER"] = "1"
-        env.update(env_extra or {})
+        env = script_env(key, base, env_extra)
         proc = subprocess.run([sys.executable, os.path.join(SKILLS, SCRIPTS[name])] + [str(a) for a in args],
                               capture_output=True, text=True, env=env, cwd=str(cwd or tmp_path), timeout=timeout)
         return Result(proc)
