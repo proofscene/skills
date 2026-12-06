@@ -3,7 +3,9 @@
 each report's facts compared with the facts stored for it in tools/proof_corpus_expected.json, and on the live proof
 sheets, compared with a baseline version of the check (a git revision), with the times.
 
-    python tools/proof_corpus.py                      the generated proofs against their stored facts (as CI runs it)
+    python tools/proof_corpus.py [--matrix]           the generated proofs against their stored facts, and with
+                                                      --matrix every cell of the job-number layout matrix against
+                                                      its stated job number, line and other references (as CI runs it)
     python tools/proof_corpus.py --fetch DIR          download the live sheets: the 11 hosted Proof Kit sheets into
                                                       DIR/kit and every /demo/ proof into DIR/demo (GET only)
     python tools/proof_corpus.py --sheets DIR --base REV [--work DIR] [--hostile] [--json FILE]
@@ -305,21 +307,186 @@ def case_dense(rows, where="footer", reference=None, long_lines=False, size=3, l
     return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
 
 
-def case_carton(rows=120):
+def case_carton(rows=120, reference=None):
     """A carton proof's dieline: four panels side by side, each with its own text at its own leading (rows short lines
-    each), the job line stamped by Acrobat's Header & Footer as a footer artifact."""
+    each), the job line stamped by Acrobat's Header & Footer as a footer artifact. reference: a line in panel 1."""
     ops = ["0.5 w 20 20 m 575 20 l 575 820 l 20 820 l h S"]
     for panel in range(4):
         leading, x = 3.0 + 0.4 * panel, 25 + 140 * panel
-        head = ["Panel %d" % (panel + 1)]
+        head = ["Panel %d" % (panel + 1)] + ([reference] if reference and panel == 0 else [])
         for k in range(rows):
             lang = LANGS[(k + panel) % len(LANGS)]
             head.append("%s  Energy %d kJ / %d kcal per 100 g" % (lang, 1000 + k, 240 + k) if panel % 2 else
                         "%s  Ingredients %d: sugar, cocoa butter" % (lang, k))
-        ops += ["BT /F1 2.6 Tf %d %.2f Td (%s) Tj ET" % (x, 800 - leading * k, esc(line)) for k, line in enumerate(head)]
+        ops += ["BT /F1 2.6 Tf %d %.2f Td (%s) Tj ET" % (x, 800 - leading * k, esc(line))
+                for k, line in enumerate(head)]
     ops.append("/Artifact <</Attached [/Bottom] /Type /Pagination /Subtype /Footer>> BDC BT /F1 8 Tf 30 8 Td (%s) Tj "
                "ET EMC" % esc(HEADER))
     return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
+
+
+# ---------------------------------------------------------------- the job-number layout matrix
+#
+# Every layout a review has used for the job number (rounds 16 to 19), each crossed with every competing reference a
+# body can carry. Each layout states its job number and the line it is read from; each reference states what the check
+# also lists in other_references (a date is no job number, so it lists nothing). Every cell must give exactly that.
+
+MM = 72 / 25.4
+KIT_LEGEND = ["Cut and shape", "Cut line and holes", "Fold line", "Perforation", "Antenna (X-ray)", "Shine",
+              "Raised gloss UV", "Gold foil", "Silver foil", "Holographic foil", "Metallic ink", "Parts",
+              "Signature panel", "Scratch-off panel", "Hologram patch", "Magnetic stripe", "Personalize",
+              "CO2 laser engraving", "Fiber laser engraving", "Thermal print", "Inkjet (DoD)", "Embossing"]
+
+
+def bt(x, y, text, size=9):
+    return "BT /F1 %g Tf %g %g Td (%s) Tj ET" % (size, x, y, esc(text))
+
+
+def placed(runs, size=9):
+    """Strings placed in mm, as a template places them: [(x, y, text)]."""
+    return "\n".join(bt(x * MM, y * MM, text, size) for x, y, text in runs)
+
+
+TITLE_HEADERS = {"job": "Job No.: HH-24187   Harbor Hotel", "order": "Order No.: 2026-0511   Harbor Hotel",
+                 "code": "HH-24187   Harbor Hotel   Proof 2"}
+
+
+def m_title(reference, header="job"):
+    """An Acrobat header set below the body's title, which is the highest text on the page; the header's job line is
+    labelled as a job, as an order, or not at all (a bare code)."""
+    body = ["Harbor Hotel room key card"] + ([reference] if reference else []) + ["Size: 85.6 x 54 mm (CR80)"]
+    ops = [bt(40, 818, "PRINT PROOF - PLEASE CHECK CAREFULLY", 14)]
+    ops += [bt(40, 700 - 18 * k, line, 10) for k, line in enumerate(body + SIGN_OFF)]
+    ops.append("/Artifact <</Attached [/Top] /Type /Pagination /Subtype /Header>> BDC %s EMC"
+               % bt(300, 806, TITLE_HEADERS[header]))
+    return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
+
+
+def m_twocol(reference):
+    """A two-column page, the reference in the left column, a bare-code header artifact at the top of the right one:
+    the header above all of the page's text is read first, before the left column."""
+    left = ["Harbor Hotel welcome pack"] + ([reference] if reference else []) + ["Left %d: 350 gsm board" % k
+                                                                            for k in range(18)]
+    right = ["Right %d: matt varnish" % k for k in range(20)]
+    ops = [bt(30, 790 - 14 * k, line) for k, line in enumerate(left)]
+    ops += [bt(310, 783 - 14 * k, line) for k, line in enumerate(right)]  # (set between the left's baselines)
+    ops.append("/Artifact <</Attached [/Top] /Type /Pagination /Subtype /Header>> BDC %s EMC"
+               % bt(320, 820, TITLE_HEADERS["code"]))
+    return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
+
+
+def m_parent(reference, swap=False):
+    """An InDesign proof template exported as a tagged PDF: its labels on the parent page, which InDesign marks as
+    artifacts, and the job's values on the page beside them (swap: the labels on the page, the values artifacts)."""
+    labels = ["Job No.:", "Customer:", "Product:", "Date:"]
+    values = ["24187", "Harbor Hotel", "Room key card, 85.6 x 54 mm, 0.76 mm PVC", "06.12.2026"]
+    art = labels if not swap else values
+    own = values if not swap else labels
+    x_art, x_own = (40, 110) if not swap else (110, 40)
+    ops = ["/Artifact BMC"] + [bt(x_art, 800 - 14 * k, t) for k, t in enumerate(art)]
+    ops += [bt(40, 60, SIGN_OFF[0]), bt(40, 46, SIGN_OFF[1]), "EMC"]
+    ops += ["/P <</MCID %d>> BDC %s EMC" % (k, bt(x_own, 800 - 14 * k, t)) for k, t in enumerate(own)]
+    if reference:
+        ops.append("/P <</MCID 20>> BDC %s EMC" % bt(40, 300, reference))
+    return one_page(stream(b"", "\n".join(ops).encode("latin-1")), catalog=b" /MarkInfo << /Marked true >>")
+
+
+def m_kit(reference):
+    """A Proofscene Proof Kit sheet: numbered effect lines, the side panel with its Proof field (a label over its
+    value), the kit's legend; the reference is live text in the artwork."""
+    runs = [(16, 191, "Front"), (16, 108, "Back")]
+    for i in range(8):
+        runs += [(128, 182 - 7.5 * i, "F%d" % (i + 1)), (128, 99 - 7.5 * i, "B%d" % (i + 1))]
+    runs += [(146, 182, "Full color print (CMYK)"), (146, 99, "High gloss lamination")]
+    runs += [(219, 152, "PVC room key tag, 42.0 x 26.0 mm, band slots"), (219, 135, "Proof"),
+             (245, 135, "PS-2610-VEL-01"), (219, 128, "Date"), (245, 128, "21 Oct 2026")]
+    runs += [(226 if i < 11 else 259, 66 - 4.4 * (i % 11), item) for i, item in enumerate(KIT_LEGEND)]
+    if reference:
+        runs.append((16, 160, reference))
+    return one_page(stream(b"", placed(runs).encode("latin-1"))).replace(b"/MediaBox [0 0 595 842]",
+                                                                         b"/MediaBox [0 0 841.89 595.28]")
+
+
+def m_body(reference):
+    """No artifacts: the job line in the page's own text, under the reference."""
+    lines = ["Harbor Hotel room key card"] + ([reference] if reference else []) + ["Job ID: HH-24187",
+                                                                              "Size: 85.6 x 54 mm (CR80)"]
+    return one_page(stream(b"", lines_ops(lines + SIGN_OFF).encode("latin-1")))
+
+
+def m_form(reference, labels=True):
+    """A fillable proof form: the labels printed, the values typed into its text fields (an AcroForm, each widget's
+    value in /V); without printed labels the field names are the labels."""
+    fields = [("Job No", "HH-24187"), ("Customer", "Harbor Hotel"), ("Date", "06.12.2026")]
+    ops = [bt(40, 800 - 20 * k, name + ".:" if name == "Job No" else name + ":") for k, (name, _) in
+           enumerate(fields)] if labels else []
+    if reference:
+        ops.append(bt(40, 600, reference))
+    ops += [bt(40, 400 - 14 * k, line) for k, line in enumerate(SIGN_OFF)]
+    widgets = {}
+    for k, (name, value) in enumerate(fields):
+        widgets[20 + k] = (b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s) /V (%s) /F 4 /Rect [108 %d 300 %d] "
+                           b"/P 3 0 R >>" % (name.encode(), value.encode(), 796 - 20 * k, 810 - 20 * k))
+    data = one_page(stream(b"", "\n".join(ops).encode("latin-1")), extra_objs=widgets,
+                    catalog=b" /AcroForm << /Fields [20 0 R 21 0 R 22 0 R] >>")
+    return data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [20 0 R 21 0 R 22 0 R] >>")
+
+
+# The ranking every cell holds to, from strong to weak: a Proof Kit panel's Proof value (tier 0); a job label (1); a
+# proof label (2); a reference, order, PO or ticket label (3); a bare code (4). Within a tier the first in the page's
+# reading order. A date, and a proof round of three digits or fewer, is no job number at all.
+MATRIX_LAYOUTS = [
+    # (name, maker(reference line), job number, the line it is read from, its tier, whether it comes before a body
+    # reference in reading order)
+    ("header-acrobat", lambda ref: case_header("acrobat", ref), "HH-24187", HEADER, 1, True),
+    ("header-word", lambda ref: case_header("word", ref), "HH-24187", HEADER, 1, True),
+    ("footer-libreoffice", lambda ref: case_header("libreoffice", ref), "HH-24187", HEADER, 1, False),
+    ("dense230-footer", lambda ref: case_dense(230, reference=ref), "HH-24187", HEADER, 1, False),
+    ("dense230-header", lambda ref: case_dense(230, "header", reference=ref), "HH-24187", HEADER, 1, True),
+    ("dense650-footer", lambda ref: case_dense(650, reference=ref, size=1, leading=1.2), "HH-24187", HEADER, 1,
+     False),
+    ("dense230-long-footer", lambda ref: case_dense(230, reference=ref, long_lines=True), "HH-24187", HEADER, 1,
+     False),
+    ("carton-4x120", lambda ref: case_carton(reference=ref), "HH-24187", HEADER, 1, False),
+    ("title-header", m_title, "HH-24187", TITLE_HEADERS["job"], 1, True),
+    ("title-order", lambda ref: m_title(ref, "order"), "2026-0511", TITLE_HEADERS["order"], 3, True),
+    ("title-code", lambda ref: m_title(ref, "code"), "HH-24187", TITLE_HEADERS["code"], 4, True),
+    ("twocol-header-code", m_twocol, "HH-24187", TITLE_HEADERS["code"], 4, True),
+    ("parent-labels", m_parent, "24187", "Job No.:   24187", 1, True),
+    ("parent-values", lambda ref: m_parent(ref, swap=True), "24187", "Job No.:   24187", 1, True),
+    ("kit-panel", m_kit, "PS-2610-VEL-01", "Proof   PS-2610-VEL-01", 0, True),
+    ("body-job", m_body, "HH-24187", "Job ID: HH-24187", 1, False),
+    ("form-labels", m_form, "HH-24187", "Job No.:   HH-24187", 1, True),
+    ("form-names", lambda ref: m_form(ref, labels=False), "HH-24187", "Job No: HH-24187", 1, True),
+]
+MATRIX_REFERENCES = [
+    # (name, the reference's line in the body, the value it gives, its tier; None: no job number at all)
+    ("none", None, None, None),
+    ("po", "Customer PO: 4500123987", "4500123987", 3),
+    ("order", "Order No.: 2026-1187", "2026-1187", 3),
+    ("ticket", "Ticket #: 88213", "88213", 3),
+    ("ref", "Ref: AB-77812", "AB-77812", 3),
+    ("sku", "Article SKU-10442", "SKU-10442", 4),
+    ("vip", "Room VIP-00123", "VIP-00123", 4),
+    ("proof-id", "Proof ID: PR-5521", "PR-5521", 2),
+    ("date", "Proof: 30.11.2026", None, None),
+    ("round", "Proof No.: 002", None, None),
+]
+
+
+def matrix_cells():
+    """Every cell: (name, maker, job number, its line, other_references), by the ranking above."""
+    cells = []
+    for layout, make, job, job_line, tier, first in MATRIX_LAYOUTS:
+        for ref, ref_line, value, ref_tier in MATRIX_REFERENCES:
+            if value is None:
+                expect = (job, job_line, [])
+            elif ref_tier < tier or (ref_tier == tier and not first):
+                expect = (value, ref_line, [job])
+            else:
+                expect = (job, job_line, [value])
+            cells.append(("%s+%s" % (layout, ref), (lambda make=make, line=ref_line: make(line))) + expect)
+    return cells
 
 
 def case_many_fonts(pages=3, per_page=100):
@@ -396,7 +563,8 @@ ORDINARY = [
     ("body-references", "a customer PO and an order number above the job line", case_body_references),
     ("dense230-footer", "230 rows of small type, the job line in a footer artifact under them",
      lambda: case_dense(230)),
-    ("dense230-footer-po", "the same with a customer PO in the body", lambda: case_dense(230, reference=REFERENCES["po"])),
+    ("dense230-footer-po", "the same with a customer PO in the body",
+     lambda: case_dense(230, reference=REFERENCES["po"])),
     ("dense230-header", "230 rows of small type, the job line in a header artifact painted after them",
      lambda: case_dense(230, "header")),
     ("dense230-long-footer", "230 rows of some 95 characters (past a page's 20,000), the job line in a footer after",
@@ -562,6 +730,11 @@ def facts(report):
     for key in ("job_number", "link_code", "proof_kit"):
         if key in sheet:
             out.add("sheet.%s = %s" % (key, sheet[key]))
+    if sheet.get("other_references"):
+        out.add("sheet.other_references = " + ", ".join(sheet["other_references"]))
+    if sheet.get("job_number_line"):
+        out.add("sheet.job_number_line = %s: %s" % (sheet["job_number_line"].get("page"),
+                                                    sheet["job_number_line"].get("line")))
     for e in sheet.get("kit_effects", []):
         out.add("kit effect: " + json.dumps(e, sort_keys=True))
     for item in report.get("to_fix", []):
@@ -570,7 +743,7 @@ def facts(report):
     if "--slug" in with_key:
         out.add("--slug " + with_key[with_key.index("--slug") + 1])
     for p in report.get("sheet_text", []):
-        for kind in ("lines", "kit_legend", "artifacts"):
+        for kind in ("lines", "kit_legend", "artifacts", "fields"):
             for line in p.get(kind, []):
                 out.add("page %d %s: %s" % (p["page"], kind, line))
         if "same_as" in p:
@@ -621,6 +794,7 @@ def main(argv=None):
     p.add_argument("--cases", metavar="NAMES", help="only these generated cases (comma-separated)")
     p.add_argument("--work", metavar="DIR", help="where the generated proofs are kept (default: a temp folder)")
     p.add_argument("--hostile", action="store_true", help="also the hostile constructions")
+    p.add_argument("--matrix", action="store_true", help="also every cell of the job-number layout matrix")
     p.add_argument("--json", metavar="FILE", help="write every result to FILE")
     args = p.parse_args(argv)
     if args.fetch:
@@ -631,6 +805,9 @@ def main(argv=None):
     names = set(args.cases.split(",")) if args.cases else None
     ordinary = [c for c in ORDINARY if names is None or c[0] in names]
     hostile = [c for c in HOSTILE if args.hostile and (names is None or c[0] in names)]
+    cells = [c for c in matrix_cells() if args.matrix and (names is None or c[0] in names)]
+    if names is not None and args.matrix:  # (--cases with --matrix names cells only)
+        ordinary = [c for c in ordinary if c[0] in names]
     expected = load_expected(args.expected)
     temp = tempfile.mkdtemp(prefix="proof-corpus-")
     try:
@@ -650,6 +827,14 @@ def main(argv=None):
                                                                                  bound))
         groups += [("ordinary", path) for path in generate(ordinary, work)]
         groups += [("hostile", path) for path in generate(hostile, work)]
+        stated = {}
+        for name, make, job, job_line, others in cells:
+            path = os.path.join(work, name.replace("+", "__") + ".pdf")
+            if not os.path.exists(path):
+                with open(path, "wb") as fh:
+                    fh.write(make())
+            stated[path] = (job, job_line, others)
+            groups.append(("matrix", path))
         results, failed, stored = [], 0, {}
         print("%-52s %8s %8s  %s" % ("file", "base s", "now s", "result"))
         for group, path in groups:
@@ -657,7 +842,17 @@ def main(argv=None):
             name = os.path.basename(path)[:-4]
             row = {"group": group, "file": os.path.basename(path), "seconds": round(seconds, 2), "exit": code}
             problems = []
-            if group == "hostile":
+            if group == "matrix":
+                sheet = report.get("sheet", {})
+                got = (sheet.get("job_number"), (sheet.get("job_number_line") or {}).get("line"),
+                       sheet.get("other_references", []))
+                job = stated[path][0]
+                slug = report.get("next", {}).get("with_key", [])[-2:]
+                if got != stated[path] or sheet.get("link_code") != job or slug != ["--slug", job]:
+                    problems.append("gave %r, stated %r" % (got, stated[path]))
+                if code != 0:
+                    problems.append("exit %d" % code)
+            elif group == "hostile":
                 job = report.get("sheet", {}).get("job_number")
                 row.update(job_number=job, note=report.get("sheet_text_note") or report.get("message"))
                 if seconds > HOSTILE_SECONDS * slow:

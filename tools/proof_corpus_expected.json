@@ -14,6 +14,7 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = PK-2611-ART",
+   "sheet.job_number_line = 1: Job ID: PK-2611-ART   Customer: Larkmoor Foods   Proof version 3",
    "sheet.link_code = PK-2611-ART",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
@@ -71,7 +72,9 @@
    "page 9: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 10",
    "sheet.job_number = PK-2611-01",
+   "sheet.job_number_line = 1: Job ID: PK-2611-01   Customer: Larkmoor Foods   Proof version 3",
    "sheet.link_code = PK-2611-01",
+   "sheet.other_references = PK-2611-02, PK-2611-03, PK-2611-04, PK-2611-05, PK-2611-06",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
   ],
@@ -94,7 +97,9 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job ID: HH-24187   Proof 2",
    "sheet.link_code = HH-24187",
+   "sheet.other_references = 4500123987, 2026-1187",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
   ],
@@ -335,6 +340,7 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
    "sheet.link_code = HH-24187",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
@@ -582,6 +588,7 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
    "sheet.link_code = HH-24187",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
@@ -830,7 +837,9 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
    "sheet.link_code = HH-24187",
+   "sheet.other_references = 4500123987",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
   ],
@@ -1077,6 +1086,7 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
    "sheet.link_code = HH-24187",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
@@ -1309,6 +1319,7 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
    "sheet.link_code = HH-24187",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
@@ -1930,6 +1941,7 @@
    "page 3: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 3",
    "sheet.job_number = TY-2611-77",
+   "sheet.job_number_line = 1: Job ID: TY-2611-77   Customer: Harbor Hotel",
    "sheet.link_code = TY-2611-77",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Face0-0, Face0-1, Face0-10, Face0-11, Face0-12, Face0-13, Face0-14, Face0-15, Face0-16, Face0-17, Face0-18, Face0-19, Face0-2, Face0-20, Face0-21, Face0-22, Face0-23, Face0-24, Face0-25, Face0-26, Face0-27, Face0-28, Face0-29, Face0-3, Face0-30, Face0-31, Face0-32, Face0-33, Face0-34, Face0-35, Face0-36, Face0-37, Face0-38, Face0-39, Face0-4, Face0-40, Face0-41, Face0-42, Face0-43, Face0-44, Face0-45, Face0-46, Face0-47, Face0-48, Face0-49, Face0-5, Face0-50, Face0-51, Face0-52, Face0-53, Face0-54, Face0-55, Face0-56, Face0-57, Face0-58, Face0-59, Face0-6, Face0-60, Face0-61, Face0-62, Face0-63, Face0-64, Face0-65, Face0-66, Face0-67, Face0-68, Face0-69, Face0-7, Face0-70, Face0-71, Face0-72, Face0-73, Face0-74, Face0-75, Face0-76, Face0-77, Face0-78, Face0-79, Face0-8, Face0-80, Face0-81, Face0-82, Face0-83, Face0-84, Face0-85, Face0-86, Face0-87, Face0-88, Face0-89, Face0-9, Face0-90, Face0-91, Face0-92, Face0-93, Face0-94, Face0-95, Face0-96, Face0-97, Face0-98, Face0-99, Face1-0, Face1-1, Face1-10, Face1-11, Face1-12, Face1-13, Face1-14, Face1-15, Face1-16, Face1-17, Face1-18, Face1-19, Face1-2, Face1-20, Face1-21, Face1-22, Face1-23, Face1-24, Face1-25, Face1-26, Face1-27, Face1-28, Face1-29, Face1-3, Face1-30, Face1-31, Face1-32, Face1-33, Face1-34, Face1-35, Face1-36, Face1-37, Face1-38, Face1-39, Face1-4, Face1-40, Face1-41, Face1-42, Face1-43, Face1-44, Face1-45, Face1-46, Face1-47, Face1-48, Face1-49, Face1-5, Face1-50, Face1-51, Face1-52, Face1-53, Face1-54, Face1-55, Face1-56, Face1-57, Face1-58, Face1-59, Face1-6, Face1-60, Face1-61, Face1-62, Face1-63, Face1-64, Face1-65, Face1-66, Face1-67, Face1-68, Face1-69, Face1-7, Face1-70, Face1-71, Face1-72, Face1-73, Face1-74, Face1-75, Face1-76, Face1-77, Face1-78, Face1-79, Face1-8, Face1-80, Face1-81, Face1-82, Face1-83, Face1-84, Face1-85, Face1-86, Face1-87, Face1-88, Face1-89, Face1-9, Face1-90, Face1-91, Face1-92, Face1-93, Face1-94, Face1-95, Face1-96, Face1-97, Face1-98, Face1-99, Face2-0, Face2-1, Face2-10, Face2-11, Face2-12, Face2-13, Face2-14, Face2-15, Face2-16, Face2-17, Face2-18, Face2-19, Face2-2, Face2-20, Face2-21, Face2-22, Face2-23, Face2-24, Face2-25, Face2-26, Face2-27, Face2-28, Face2-29, Face2-3, Face2-30, Face2-31, Face2-32, Face2-33, Face2-34, Face2-35, Face2-36, Face2-37, Face2-38, Face2-39, Face2-4, Face2-40, Face2-41, Face2-42, Face2-43, Face2-44, Face2-45, Face2-46, Face2-47, Face2-48, Face2-49, Face2-5, Face2-50, Face2-51, Face2-52, Face2-53, Face2-54, Face2-55, Face2-56, Face2-57, Face2-58, Face2-59, Face2-6, Face2-60, Face2-61, Face2-62, Face2-63, Face2-64, Face2-65, Face2-66, Face2-67, Face2-68, Face2-69, Face2-7, Face2-70, Face2-71, Face2-72, Face2-73, Face2-74, Face2-75, Face2-76, Face2-77, Face2-78, Face2-79, Face2-8, Face2-80, Face2-81, Face2-82, Face2-83, Face2-84, Face2-85, Face2-86, Face2-87, Face2-88, Face2-89, Face2-9, Face2-90, Face2-91, Face2-92, Face2-93, Face2-94, Face2-95, Face2-96, Face2-97, Face2-98, Face2-99.",
    "uploadable = True"
@@ -1954,6 +1966,7 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
    "sheet.link_code = HH-24187",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
@@ -1979,7 +1992,9 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
    "sheet.link_code = HH-24187",
+   "sheet.other_references = 88213",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
   ],
@@ -2003,6 +2018,7 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
    "sheet.link_code = HH-24187",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
@@ -2028,7 +2044,9 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
    "sheet.link_code = HH-24187",
+   "sheet.other_references = 4500123987",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
   ],
@@ -2053,6 +2071,7 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
    "sheet.link_code = HH-24187",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
@@ -2079,7 +2098,9 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = HH-24187",
+   "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
    "sheet.link_code = HH-24187",
+   "sheet.other_references = 2026-1187",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
   ],
@@ -2098,6 +2119,7 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = PS-2611-LZW-01",
+   "sheet.job_number_line = 1: Job ID: PS-2611-LZW-01   Customer: Harbor Hotel",
    "sheet.link_code = PS-2611-LZW-01",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
@@ -3072,7 +3094,9 @@
    "page 9: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 60",
    "sheet.job_number = CG-2611-000",
+   "sheet.job_number_line = 1: Job ID: CG-2611-000",
    "sheet.link_code = CG-2611-000",
+   "sheet.other_references = CG-2611-001, CG-2611-002, CG-2611-003, CG-2611-004, CG-2611-005",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"
   ],
@@ -3089,6 +3113,7 @@
    "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
    "pages = 1",
    "sheet.job_number = RS-2611-08",
+   "sheet.job_number_line = 1: Job ID: RS-2611-08",
    "sheet.link_code = RS-2611-08",
    "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
    "uploadable = True"

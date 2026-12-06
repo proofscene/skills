@@ -94,5 +94,5 @@ jobs:
         run: python tools/check_links.py
       - name: the live MCP server, the API's 401 and every link the scripts print
         run: python -m pytest -q --live -m live
-      - name: the proof check's regression gate (each generated proof against its stored facts)
-        run: python tools/proof_corpus.py
+      - name: the proof check's regression gate (each generated proof against its stored facts, the job-number matrix)
+        run: python tools/proof_corpus.py --matrix
