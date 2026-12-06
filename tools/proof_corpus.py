@@ -117,8 +117,9 @@ SIGN_OFF = ["Approved by: ____________________   Date: ____________",
 
 
 def esc(text):
-    """Text as a PDF string for the WinAnsi font: escapes, and an en dash as WinAnsi's 0x96."""
-    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)").replace("\u2013", "\x96")
+    """Text as a PDF string for the WinAnsi font: escapes, and an en or em dash as WinAnsi's 0x96 or 0x97."""
+    return (text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)").replace("\u2013", "\x96")
+            .replace("\u2014", "\x97"))
 
 
 def lines_ops(lines, top=780, font="F1", size=10):
@@ -349,7 +350,7 @@ def case_carton(rows=120, reference=None):
 
 # ---------------------------------------------------------------- the job-number layout matrix
 #
-# Every layout a review has used for the job number (rounds 16 to 21), each crossed with every competing reference a
+# Every layout a review has used for the job number (rounds 16 to 22), each crossed with every competing reference a
 # body can carry. Each layout states its job number and the line it is read from; each reference states what the check
 # also lists in other_references (a date is no job number, so it lists nothing). Every cell must give exactly that.
 
@@ -477,13 +478,37 @@ def m_form_over(reference, names="generic", where="over"):
     return data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [20 0 R 21 0 R 22 0 R] >>")
 
 
+FORM_GRID = {
+    # what is printed around the one box (Text1, HH-24187): over it, before it on its line, or both
+    "grid": [(108, 792, "Job number", 8), (40, 778, "Front:", 9)],
+    "value-over": [(40, 792, "Customer", 9), (108, 792, "Harbor Hotel", 9), (40, 778, "Job number", 9)],
+    "heading-edge": [(108, 792, "Order details", 9), (40, 778, "Job number", 9)],
+    "two-line": [(40, 786, "Job", 9), (40, 776, "number:", 9)],
+}
+
+
+def m_form_grid(reference, variant="grid"):
+    """A fillable form's one box, named Text1 as a form tool names it, with what is printed around it (FORM_GRID): a
+    grid's column label over the box and its row label before it; a row of a label and a printed value over the box
+    and the box's own label before it; a heading over the box at its left edge; a label on two lines before it."""
+    ops = [bt(x, y, text, size) for x, y, text, size in FORM_GRID[variant]]
+    if reference:
+        ops.append(bt(40, 600, reference))
+    ops += [bt(40, 400 - 14 * k, line) for k, line in enumerate(SIGN_OFF)]
+    widget = b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Text1) /V (HH-24187) /F 4 /Rect [108 774 300 788] /P 3 0 R >>"
+    data = one_page(stream(b"", "\n".join(ops).encode("latin-1")), extra_objs={20: widget},
+                    catalog=b" /AcroForm << /Fields [20 0 R] >>")
+    return data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [20 0 R] >>")
+
+
 # The ranking every cell holds to, from strong to weak: a Proof Kit panel's Proof value (tier 0); a job label (1); a
-# proof label (2); a reference, order, PO or ticket label (3); a bare code (4); a proof round, a short number under a
-# proof label (5: "Proof: 003", the job only when nothing else is). Within a tier the first in the page's reading
-# order. A real calendar date is no job number at all; nor is a version or revision mark under a proof label or
+# proof label (2); a reference, order, PO or ticket label (3); a proof round, a short number under a proof label (4:
+# "Proof: 003"); a bare code (5). Within a tier the first in the page's reading order. A value under a Chip, IC,
+# Material or FSC label, an FSC licence code and a chip model (NTAG213, T5577, EM4100) are no candidate at all. A real calendar date is no job number at all; nor is a version or revision mark under a proof label or
 # unlabelled ("v2.1", "R02"), or shaped like one under a Ref or PO label; under a Job, Order or Ticket label a value is
 # never taken for a version ("Job No.: R482"). A code shaped like a date that cannot be one ("26.11.0042") is a job
-# number. An en dash joins a code ("HH-24187" with an en dash) but no range ("4471-4480" reads as 4471).
+# number. An en or em dash is cut only in a real range ("4471-4480" reads as 4471); anything else keeps it
+# ("2026-0042", "HH-24187").
 MATRIX_LAYOUTS = [
     # (name, maker(reference line), job number, the line it is read from, its tier, whether it comes before a body
     # reference in reading order)
@@ -499,8 +524,8 @@ MATRIX_LAYOUTS = [
     ("carton-4x120", lambda ref: case_carton(reference=ref), "HH-24187", HEADER, 1, False),
     ("title-header", m_title, "HH-24187", TITLE_HEADERS["job"], 1, True),
     ("title-order", lambda ref: m_title(ref, "order"), "2026-0511", TITLE_HEADERS["order"], 3, True),
-    ("title-code", lambda ref: m_title(ref, "code"), "HH-24187", TITLE_HEADERS["code"], 4, True),
-    ("twocol-header-code", m_twocol, "HH-24187", TITLE_HEADERS["code"], 4, True),
+    ("title-code", lambda ref: m_title(ref, "code"), "HH-24187", TITLE_HEADERS["code"], 5, True),
+    ("twocol-header-code", m_twocol, "HH-24187", TITLE_HEADERS["code"], 5, True),
     ("parent-labels", m_parent, "24187", "Job No.:   24187", 1, True),
     ("parent-values", lambda ref: m_parent(ref, swap=True), "24187", "Job No.:   24187", 1, True),
     ("kit-panel", m_kit, "PS-2610-VEL-01", "Proof   PS-2610-VEL-01", 0, True),
@@ -514,6 +539,11 @@ MATRIX_LAYOUTS = [
     ("form-over", m_form_over, "HH-24187", "Job number: HH-24187", 1, False),
     ("form-over-named", lambda ref: m_form_over(ref, names="named"), "HH-24187", "job number: HH-24187", 1, False),
     ("dense590-art40", lambda ref: case_dense_art(590, 40, ref), "HH-24187", HEADER, 1, False),
+    # round 22: one box with a grid's labels, a value row over it, a heading at its edge, a two-line label
+    ("form-grid", lambda ref: m_form_grid(ref, "grid"), "HH-24187", "Job number: HH-24187", 1, False),
+    ("form-value-over", lambda ref: m_form_grid(ref, "value-over"), "HH-24187", "Job number: HH-24187", 1, False),
+    ("form-heading-edge", lambda ref: m_form_grid(ref, "heading-edge"), "HH-24187", "Job number: HH-24187", 1, False),
+    ("form-two-line", lambda ref: m_form_grid(ref, "two-line"), "HH-24187", "Job number: HH-24187", 1, False),
 ]
 MATRIX_REFERENCES = [
     # (name, the reference's line in the body, the value it gives, its tier; None: no job number at all)
@@ -522,19 +552,26 @@ MATRIX_REFERENCES = [
     ("order", "Order No.: 2026-1187", "2026-1187", 3),
     ("ticket", "Ticket #: 88213", "88213", 3),
     ("ref", "Ref: AB-77812", "AB-77812", 3),
-    ("sku", "Article SKU-10442", "SKU-10442", 4),
-    ("vip", "Room VIP-00123", "VIP-00123", 4),
+    ("sku", "Article SKU-10442", "SKU-10442", 5),
+    ("vip", "Room VIP-00123", "VIP-00123", 5),
     ("proof-id", "Proof ID: PR-5521", "PR-5521", 2),
     ("date", "Proof: 30.11.2026", None, None),
-    ("proof-no", "Proof No.: 482", "482", 5),
+    ("proof-no", "Proof No.: 482", "482", 4),
     ("version", "Proof: v2.1", None, None),
     ("revision", "Proof: R02", None, None),
     ("order-coded", "Order No.: 26.11.0042", "26.11.0042", 3),
     # round 21: a short job code under a Job label (no version), a proof round, a range, an en-dash code
     ("job-short", "Job No.: R482", "R482", 1),
-    ("proof-round", "Proof: 003", "003", 5),
+    ("proof-round", "Proof: 003", "003", 4),
     ("order-range", "Order No.: 4471\u20134480", "4471", 3),
     ("ref-endash", "Ref: AB\u201377812", "AB\u201377812", 3),
+    # round 22: a chip, an FSC licence code, a bare chip model (none a job); a year-sequence job with an en dash; an em
+    # dash code
+    ("chip", "Chip: NTAG213", None, None),
+    ("fsc", "FSC C012345", None, None),
+    ("chip-model", "Inlay T5577 125 kHz", None, None),
+    ("job-year", "Job No.: 2026\u20130042", "2026\u20130042", 1),
+    ("job-emdash", "Job No.: KT\u20145521", "KT\u20145521", 1),
 ]
 
 
@@ -788,7 +825,8 @@ SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,58}[A-Za-z0-9]$|^[A-Za-z0-9]{
 
 def link_code(job):
     """The link code a job number makes, by the rule the check documents: the number itself when it is a link code
-    as it stands, else with each run of other characters as a hyphen (26.11.0042 makes 26-11-0042), at most 60."""
+    as it stands, else with each run of other characters as a hyphen (26.11.0042 makes 26-11-0042, an en-dash
+    2026-0042 makes 2026-0042), at most 60."""
     if SLUG_RE.match(job):
         return job
     code = re.sub(r"[^A-Za-z0-9_-]+", "-", job).strip("-_")[:60]

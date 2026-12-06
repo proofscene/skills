@@ -2449,15 +2449,15 @@ def test_the_worker_is_started_with_the_memory_limit_of_its_platform(monkeypatch
     ([b"Proof #: 002", b"Customer PO: 4500123987"], "4500123987", ["002"]),
     ([b"Proof No.: 001", b"Order No.: 2026-1187"], "2026-1187", ["001"]),
     ([b"Proof No.: 00482", b"Ticket #: 88213"], "88213", ["00482"]),
-    ([b"Proof No.: 482", b"Article SKU-10442"], "SKU-10442", ["482"]),
+    ([b"Proof No.: 482", b"Article SKU-10442"], "482", ["SKU-10442"]),
     ([b"Proof No.: 482"], "482", []),
     ([b"Proof No.: 2611", b"Order No.: 2026-1187"], "2026-1187", ["2611"]),
     ([b"Proof: 1\x963", b"Order No.: 2026-1187"], "2026-1187", [])])
 def test_a_short_number_under_a_proof_label_is_a_round_below_every_other_reference(tmp_path, lines, job, others):
     """Review 21 #2: with the round filter gone, "Proof: 003" (a LibreOffice export's third proof) beat "Order No.:
     2026-1187", so every order's third proof asked for the link code 003. An all-digit value of four digits or fewer,
-    or zero-padded, under a proof label is a proof round: the job only when nothing else is (a bare code ranks above
-    it). An en dash joins no range onto it ("Proof: 1-3" is no value)."""
+    or zero-padded, under a proof label is a proof round: below every labelled order, PO, ticket or Ref value, and
+    (review 22) above a bare code. An en dash joins no range onto it ("Proof: 1-3" is no value)."""
     objs = text_page({}, [b"Harbor Hotel room key card"] + lines)
     code, r, _ = run(write(tmp_path, "round.pdf", build(objs)))
     assert (r["sheet"].get("job_number"), r["sheet"].get("other_references", [])) == (job, others), r["sheet"]
@@ -2476,16 +2476,24 @@ def test_a_job_order_or_ticket_value_is_never_refused_as_a_version(tmp_path, lin
     assert r["sheet"].get("job_number") == job and r["sheet"].get("other_references") == ["4500123987"], r["sheet"]
 
 
-@pytest.mark.parametrize("line, job", [(b"Order No.: 4471\x964480", "4471"), (b"Job No.: 24187\x96Harbor", "24187"),
-                                       (b"Job No.: HH\x9624187", "HH\u201324187"),
-                                       (b"Job No.: PS\x962610\x96ALD\x9601", "PS\u20132610\u2013ALD\u201301")])
-def test_an_en_dash_joins_a_code_but_no_range(tmp_path, line, job):
-    """Review 21 #6: an en dash joined anything after a value, so "Order No.: 4471-4480" (a range) read as one number
-    and "24187-Harbor" as a job. An en dash joins a value that has a letter before it (HH-24187, PS-2610-ALD-01);
-    after digits alone it ends the value, so a range reads as its first number."""
+@pytest.mark.parametrize("line, job, link", [
+    (b"Order No.: 4471\x964480", "4471", "4471"), (b"Job No.: 2026\x960042", "2026\u20130042", "2026-0042"),
+    (b"Order No.: 2026\x960511", "2026\u20130511", "2026-0511"), (b"Job No.: 24187\x96Harbor", "24187\u2013Harbor",
+                                                                   "24187-Harbor"),
+    (b"Job No.: HH\x9624187", "HH\u201324187", "HH-24187"), (b"Job No.: HH\x9724187", "HH\u201424187", "HH-24187"),
+    (b"Job No.: 2026\x970042", "2026\u20140042", "2026-0042"), (b"Order No.: 4471\x974480", "4471", "4471"),
+    (b"Order No.: 482\x961187", "482\u20131187", "482-1187"),
+    (b"Job No.: PS\x962610\x96ALD\x9601", "PS\u20132610\u2013ALD\u201301", "PS-2610-ALD-01")])
+def test_an_en_dash_joins_a_code_but_no_range(tmp_path, line, job, link):
+    """Review 21 #6: an en dash joined a range onto a value ("Order No.: 4471-4480" read as one number). Review 22
+    B2: the round-21 fix cut every en dash after digits, so a year-sequence job ("Job No.: 2026-0042") became 2026. An
+    en dash is cut only in a real range: digits on both sides, as many on each, the right side larger (4471-4480 reads
+    as 4471, 1-3 as 1); anything else keeps the dash as the sheet shows it, with a hyphen in the link code. Review 22
+    N2: the em dash Word's AutoCorrect sets ("HH-24187" with an em dash) is read exactly as an en dash."""
     objs = text_page({}, [b"Harbor Hotel room key card", line, b"Customer PO: 4500123987"])
     code, r, _ = run(write(tmp_path, "dash.pdf", build(objs)))
-    assert r["sheet"].get("job_number") == job and r["sheet"].get("other_references") == ["4500123987"], r["sheet"]
+    assert (r["sheet"].get("job_number"), r["sheet"].get("link_code"), r["sheet"].get("other_references")) == \
+        (job, link, ["4500123987"]), r["sheet"]
 
 
 def test_a_fields_own_label_before_its_box_wins_over_a_value_printed_above_it(tmp_path):
@@ -2507,3 +2515,53 @@ def test_a_label_before_the_box_wins_over_a_heading_that_does_not_start_at_its_e
     content = b"BT /F1 9 Tf 190 792 Td (Details) Tj ET BT /F1 9 Tf 40 778 Td (Job number) Tj ET"
     code, r, _ = run(write(tmp_path, "heading.pdf", form_pdf(widgets, content)))
     assert r["sheet_text"][0]["fields"] == ["Job number: HH-24187"], r["sheet_text"]
+
+
+# ---------------------------------------------------------------- round 22 (v1.0.1)
+
+@pytest.mark.parametrize("lines, job, others", [
+    ([b"Proof No.: 482", b"Chip: NTAG213"], "482", []),
+    ([b"Proof: 003", b"Chip: NTAG215"], "003", []),
+    ([b"Proof No.: 482", b"FSC C012345"], "482", []),
+    ([b"Proof No.: 1187", b"Chip: T5577 125 kHz"], "1187", []),
+    ([b"Order No.: 2026-1187", b"FSC\xae C012345   Printed on certified board"], "2026-1187", []),
+    ([b"Order No.: 2026-1187", b"Material: PVC 0.76 mm   IC: SLE4442"], "2026-1187", []),
+    ([b"Ref: FSC-C012345", b"Order No.: 2026-1187"], "2026-1187", []),
+    ([b"Inlay EM4100   Antenna TK4100   Tag MF1S50 NTAG216 SLE5542 ATA5577"], None, []),
+    ([b"Chip type: NTAG424 DNA", b"Article SKU-10442"], "SKU-10442", []),
+    ([b"Proof No.: 482", b"Chip: FM1208"], "482", [])])
+def test_a_chip_material_or_fsc_value_is_never_the_job_number(tmp_path, lines, job, others):
+    """Review 22 B1: a proof round ranked below a bare code, so "Proof No.: 482" with "Chip: NTAG213" gave the job
+    NTAG213, and with "FSC C012345" the licence code C012345. A value under a Chip, IC, Material or FSC label and an
+    FSC licence code (FSC C and six digits, with or without the registered mark) are no candidate at any tier, and a
+    chip model (NTAG21x, EM4100, TK4100, T5577, SLE44xx, MIFARE, ICODE) is never a bare-code job."""
+    objs = text_page({}, [b"Harbor Hotel room key card"] + lines)
+    code, r, _ = run(write(tmp_path, "chip.pdf", build(objs)))
+    assert (r["sheet"].get("job_number"), r["sheet"].get("other_references", [])) == (job, others), r["sheet"]
+
+
+@pytest.mark.parametrize("variant", ["grid", "value-over", "heading-edge", "two-line"])
+def test_a_forms_job_label_is_found_in_grids_value_rows_and_two_line_labels(tmp_path, variant):
+    """Review 22 N1: a grid form ("Job number" printed over the box at its left edge, the row's "Front:" before it)
+    listed "Front: HH-24187" and the PO became the job: a job label over the box beats a label before it that names
+    no job. And the gaps that were there before: a value printed over the box in a row of its own ("Customer   Harbor
+    Hotel"), a heading over the box at its edge ("Order details") and a label set on two lines before the box ("Job"
+    over "number:"). Each is listed as "Job number: HH-24187" and gives the job."""
+    c = corpus()
+    code, r, _ = run(write(tmp_path, "grid.pdf", c.m_form_grid(c.REFERENCES["po"], variant)))
+    assert r["sheet_text"][0]["fields"] == ["Job number: HH-24187"], r["sheet_text"]
+    assert (r["sheet"]["job_number"], r["sheet"]["other_references"]) == ("HH-24187", ["4500123987"]), r["sheet"]
+
+
+def test_the_matrix_holds_the_round_22_cases():
+    """Every round-22 case is a matrix cell with its stated expectation."""
+    c = corpus()
+    layouts = {name for name, _, _, _, _, _ in c.MATRIX_LAYOUTS}
+    assert {"form-grid", "form-value-over", "form-heading-edge", "form-two-line"} <= layouts
+    refs = {name: (line, value, tier) for name, line, value, tier in c.MATRIX_REFERENCES}
+    assert refs["chip"] == ("Chip: NTAG213", None, None) and refs["fsc"] == ("FSC C012345", None, None)
+    assert refs["job-year"] == ("Job No.: 2026\u20130042", "2026\u20130042", 1)
+    assert refs["job-emdash"][1:] == ("KT\u20145521", 1)
+    cells = {cell[0]: cell[2:] for cell in c.matrix_cells()}
+    assert cells["title-code+proof-no"] == ("482", "Proof No.: 482", ["HH-24187"])
+    assert cells["title-code+chip"] == ("HH-24187", c.TITLE_HEADERS["code"], [])
