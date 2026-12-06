@@ -69,7 +69,8 @@ jobs:
       - name: the skills CLI finds exactly 3 skills
         run: |
           npx --yes skills@1.9.1 add . --list | tee list.txt
-          grep -q "Found 3 skills" list.txt
+          # the CLI colours the count on CI (FORCE_COLOR), so its escape codes are taken out before the match
+          sed 's/\x1b\[[0-9;]*m//g' list.txt | grep -q "Found 3 skills"
       - name: well-known discovery bundle builds
         run: python tools/build_wellknown.py --out dist/site
 

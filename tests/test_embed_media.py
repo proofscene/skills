@@ -350,18 +350,26 @@ def test_a_complete_triangle_glb_passes(run, tmp_path):
     assert run("embed_snippet", "q.glb").code == 0
 
 
-def test_the_email_copy_command_quotes_file_names_for_the_shell(run, tmp_path):
-    name = "spin $HOME `x` 'q'.gif"  # a valid file name that a double-quoted command would expand or break
+@pytest.mark.parametrize("msystem", ["MINGW64", ""])
+def test_the_email_copy_command_quotes_file_names_for_the_shell(run, tmp_path, msystem):
+    """The command is quoted for the shell it is shown for: sh/bash/zsh (also Git Bash, where MSYSTEM is set), else
+    PowerShell (single quotes) and cmd.exe (double quotes, where $ and ` are plain). Both MSYSTEM states run on every
+    platform; CI's Windows runner has no MSYSTEM, the build machine's Git Bash has one."""
+    name = "spin $HOME `x` 'q'.gif"  # a valid file name that a double-quoted sh or PowerShell command would expand
     (tmp_path / name).write_bytes(media.gif_bytes(640, 640))
-    r = run("embed_snippet", name, "--use", "email")
+    r = run("embed_snippet", name, "--use", "email", env_extra={"MSYSTEM": msystem})
     assert r.code == 0, r.err
     argv = r.json["info"]["email_copy_args"]
     assert argv[:3] == ["ffmpeg", "-i", name] and argv[-1] == "spin $HOME `x` 'q'-email.gif"
     note = next(n for n in r.json["notes"] if "ffmpeg" in n)
-    assert '"' + name not in note and '"spin' not in note
     posix = "'spin $HOME `x` '\"'\"'q'\"'\"'.gif'"  # shlex.quote
-    powershell = "'spin $HOME `x` ''q''.gif'"
-    assert posix in note or powershell in note, note
+    powershell = "& ffmpeg -i 'spin $HOME `x` ''q''.gif'"
+    if os.name != "nt" or msystem:
+        assert posix in note and '"spin' not in note, note
+    else:
+        shown_ps, _, shown_cmd = note.partition(" (PowerShell); in cmd.exe: ")
+        assert powershell in shown_ps and '"spin' not in shown_ps, note
+        assert shown_cmd.startswith('"ffmpeg" "-i" "' + name + '"'), note
 
 
 def test_powershell_quoting_keeps_dollars_and_backticks_literal():
