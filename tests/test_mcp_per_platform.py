@@ -2,7 +2,16 @@
 own documentation says it finds servers.
 
 - Claude Code: `.mcp.json` at the plugin root plus any `mcpServers` in `.claude-plugin/plugin.json` (both load, so
-  only one of them may name the server).
+  only one of them may name the server). It reads neither `plugin.json` nor `mcp.json` at the root.
+- GitHub Copilot and VS Code (Agent Plugins 1.0.0): a `plugin.json` at the root is the manifest, and the servers come
+  from `mcp.json` beside it ("Copilot only loads MCP servers from mcp.json at the plugin root", awesome-copilot
+  `.github/scripts/lib/agent-plugin-schema.mjs` at 43a1165). Copilot CLI 1.0.121 then loads none from
+  `.claude-plugin/plugin.json`.
+- Codex: a root `plugin.json` with the Agent Plugins schema is the manifest and its servers come from `./mcp.json`
+  (openai/codex 4a7cc49, `codex-rs/core-plugins/src/agent_plugin_manifest.rs`); `.codex-plugin/plugin.json` would only
+  add environment variables to stdio servers of the same name (`agent_plugin_mcp_overlay.rs`).
+- cursor.directory: one listing per server in `.mcp.json` and one per server in `mcp.json` at the root
+  (cursor/community-plugins `packages/plugins/src/github.ts`, `parseGitHubPlugin`, read 2026-12-06).
 - Cursor (a `.cursor-plugin/plugin.json` plugin): "`mcpServers` | string, object, or array | Path to MCP config
   file, inline MCP server config, or an array of either. Overrides default `mcp.json` discovery."
   (https://docs.grok.com/build/agents-window/reference/plugins, served for https://cursor.com/docs/plugins,
@@ -22,6 +31,7 @@ import pytest
 from conftest import ROOT, FIXTURES
 
 MCP_URL = "https://proofscene.com/api/mcp"
+AGENT_PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 
 
 def load(rel):
@@ -47,9 +57,13 @@ def servers_from(value, base):
     return value.get("mcpServers", value) if set(value) <= {"mcpServers", "$schema"} else value
 
 
+def exists(rel):
+    return os.path.isfile(os.path.join(ROOT, rel))
+
+
 def claude_code():
     manifest = load(".claude-plugin/plugin.json")
-    found = dict(load(".mcp.json")["mcpServers"])
+    found = dict(load(".mcp.json")["mcpServers"]) if exists(".mcp.json") else {}
     for name, cfg in servers_from(manifest.get("mcpServers"), ROOT).items():
         assert name not in found, "Claude Code would load %s twice" % name
         found[name] = cfg
@@ -68,6 +82,30 @@ def cursor():
     return {n: c["url"] for n, c in found.items() if "url" in c and "command" not in c}
 
 
+def copilot():
+    assert load("plugin.json")["$schema"] == AGENT_PLUGIN_SCHEMA
+    found = load("mcp.json")["mcpServers"] if exists("mcp.json") else {}
+    return {n: c["url"] for n, c in found.items() if c.get("type") == "streamable-http"}
+
+
+def codex():
+    assert load("plugin.json")["$schema"] == AGENT_PLUGIN_SCHEMA  # the one schema Codex supports
+    found = load("mcp.json")["mcpServers"] if exists("mcp.json") else {}
+    overlay = load(".codex-plugin/plugin.json") if exists(".codex-plugin/plugin.json") else {}
+    assert not set(servers_from(overlay.get("mcpServers"), ROOT)) - set(found), "an overlay adds no server"
+    return {n: c["url"] for n, c in found.items() if c.get("type") in ("streamable-http", "sse")}
+
+
+def cursor_directory():
+    found = {}
+    for rel in (".mcp.json", "mcp.json"):
+        if exists(rel):
+            config = load(rel)
+            for name, cfg in config.get("mcpServers", config).items():
+                found["%s in %s" % (name, rel)] = cfg["url"]
+    return found
+
+
 def gemini():
     return {n: c["httpUrl"] for n, c in load("gemini-extension.json")["mcpServers"].items()}
 
@@ -77,18 +115,26 @@ def registry():
     return {s["name"]: r["url"] for r in s["remotes"] if r["type"] == "streamable-http"}
 
 
-@pytest.mark.parametrize("platform", [claude_code, cursor, gemini, registry], ids=lambda f: f.__name__)
+@pytest.mark.parametrize("platform", [claude_code, cursor, cursor_directory, copilot, codex, gemini, registry],
+                         ids=lambda f: f.__name__)
 def test_exactly_one_mcp_server_per_platform(platform):
     found = platform()
     assert list(found.values()) == [MCP_URL], found
 
 
 def test_cursor_has_one_definition_of_the_server():
-    """The inline config overrides mcp.json discovery; with no root mcp.json there is nothing for it to override.
-    `.mcp.json` is Claude Code's file and not a name Cursor discovers."""
+    """The inline config overrides mcp.json discovery, so Cursor uses it and not the root mcp.json the Agent Plugins
+    clients read. Both name the same server at the same address all the same."""
     assert "mcpServers" in load(".cursor-plugin/plugin.json")
-    assert not os.path.exists(os.path.join(ROOT, "mcp.json"))
-    assert cursor() == {"proofscene": MCP_URL}
+    assert cursor() == {"proofscene": MCP_URL} == copilot()
+
+
+def test_one_server_name_everywhere():
+    """Every file that defines the server calls it proofscene, so a client that reads two of them still has one."""
+    names = set()
+    for rel in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", "mcp.json", "gemini-extension.json"):
+        names |= set(load(rel)["mcpServers"])
+    assert names == {"proofscene"}
 
 
 def test_codex_skill_dependencies_name_the_same_server():

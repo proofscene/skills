@@ -730,16 +730,13 @@ def main(argv=None):
                                         "without a leading public/)")
     p.add_argument("--version", action="version", version="%(prog)s " + VERSION)
     args = p.parse_args(argv)
-    for option in ("--src-prefix",):
-        attr = option[2:].replace("-", "_")
-        try:
-            value, note = web_path_arg(getattr(args, attr), option)
-        except ValueError as e:
-            sys.stderr.write("%s: %s\n" % (p.prog, e))
-            return 2
-        setattr(args, attr, value)
-        if note:
-            sys.stderr.write("%s: %s\n" % (p.prog, note))
+    try:
+        args.src_prefix, note = web_path_arg(args.src_prefix, "--src-prefix")
+    except ValueError as e:
+        sys.stderr.write("%s: %s\n" % (p.prog, e))
+        return 2
+    if note:
+        sys.stderr.write("%s: %s\n" % (p.prog, note))
     if not math.isfinite(args.height) or args.height <= 0 or args.height > 1000:
         p.error("--height must be a number above 0 and at most 1000")
     if not math.isfinite(args.max_width) or args.max_width < 0:

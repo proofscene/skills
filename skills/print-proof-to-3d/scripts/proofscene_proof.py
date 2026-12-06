@@ -11,7 +11,7 @@ Commands:
   get       read one link by its id (prf_...) or its link code
   list      list the workspace's links, newest first
 
-Reads the API key from PROOFSCENE_API_KEY (the environment, else a .env file in the current folder) and sends it
+Reads the API key from PROOFSCENE_API_KEY (the environment, else a `.env` file in the current folder) and sends it
 only to proofscene.com. Never prints or writes the key, nor anything shaped like a Proofscene key.
 Every follow-up command it prints is complete: "next_args" is the whole argument list (this Python, this script, the
 arguments), ready to run as it is; "next" is the same command as one line for the shell.
@@ -171,7 +171,7 @@ KEY_RE = re.compile(r"^[\x21-\x7e]{1,512}$")
 
 
 def read_dotenv(path=".env"):
-    """The .env file as text: UTF-8 with or without a byte-order mark, or UTF-16 (what PowerShell 5.1's > writes)."""
+    """The `.env` file as text: UTF-8 with or without a byte-order mark, or UTF-16 (what PowerShell 5.1's > writes)."""
     try:
         with open(path, "rb") as fh:
             raw = fh.read(1024 * 1024)
@@ -184,7 +184,7 @@ def read_dotenv(path=".env"):
 
 
 def load_key():
-    """PROOFSCENE_API_KEY from the environment, else from a .env file in the current folder. Never printed."""
+    """PROOFSCENE_API_KEY from the environment, else from a `.env` file in the current folder. Never printed."""
     key = os.environ.get("PROOFSCENE_API_KEY", "").strip()
     if key:
         return key
@@ -554,7 +554,7 @@ def do_publish(c, args, job_id, proof_id=None):
     res = c.call("POST", "/api/v1/jobs/%s/publish" % urllib.parse.quote(job_id, safe=""), body=publish_body(args, proof_id))
     proof = proof_out(need_proof(res))
     out = {"published": True, "job": job_id, "rev": res.get("rev"), "proof": proof}
-    if not args.no_check:
+    if not args.no_link_check:
         out["check"] = check_link(proof.get("url"), c.timeout, c.base)
     return out
 
@@ -564,13 +564,13 @@ def _link_options(args):
     argv = []
     for flag, name in (("--proof-id", "proof_id"), ("--slug", "slug"), ("--title", "title"), ("--client", "client"),
                        ("--password", "password")):
-        value = getattr(args, name, None)
+        value = vars(args).get(name)
         if value:
             argv += [flag, value]
     if getattr(args, "remove_password", False):
         argv.append("--remove-password")
-    if getattr(args, "no_check", False):
-        argv.append("--no-check")
+    if getattr(args, "no_link_check", False):
+        argv.append("--no-link-check")
     return argv
 
 
@@ -633,8 +633,8 @@ def next_step(argv, name="next"):
 
 
 def finish_reading(c, args, job):
-    """Wait for the reading and show it. With send --publish, publish a reading without warnings; a reading with
-    warnings is never published here: it is shown, and the next command (publish ... --yes) runs once the person
+    """Wait for the reading and show it. With send --publish, publish a clean reading (nothing to confirm); a reading
+    with warnings is never published here: it is shown, and the next command (publish ... --yes) runs once the person
     confirmed it."""
     job_id = job["id"]
     # every stop prints the wait that picks the reading up again and the publish for once it is read, both with every
@@ -765,7 +765,7 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
         if args.password and proof.get("protected") is False:
             differs.append("password")
         for name, field in (("title", "title"), ("client", "client_name")):
-            if getattr(args, name, None) and not _same_text(getattr(args, name), proof.get(field), 120):
+            if vars(args).get(name) and not _same_text(vars(args)[name], proof.get(field), 120):
                 differs.append(name)
         if not differs:
             return emit({"already_attached": True, "published": True, "proof": proof_out(proof),
@@ -887,8 +887,8 @@ def reuse(args, proof, live=False):
     must_give = ("title", "client") if protected and live else ()
     differs = [name for name, field, cap in (("title", "title", 120), ("client", "client_name", 120),
                                              ("product_type", "product_type", 60))
-               if (name in must_give and not (getattr(args, name, None) or "").strip())
-               or not _same_text(getattr(args, name, None), proof.get(field), cap, live)]
+               if (name in must_give and not (vars(args).get(name) or "").strip())
+               or not _same_text(vars(args).get(name), proof.get(field), cap, live)]
     if protected:
         if differs or not live:
             differs.append("password")
@@ -920,8 +920,8 @@ def reuse(args, proof, live=False):
     else:
         fix = ["send", "--file", "<proof.pdf>", "--proof-id", proof["id"], "--publish"]
         for flag, name in (("--title", "title"), ("--client", "client"), ("--password", "password")):
-            if getattr(args, name, None):
-                fix += [flag, getattr(args, name)]
+            if vars(args).get(name):
+                fix += [flag, vars(args)[name]]
         fix_args, fix_line = command(fix, keep=("<proof.pdf>",))
         out.update({"message": "A link with this code already exists and its %s %s not match this request, so it was "
                                "not reused and nothing was changed. If it is the same order, the fix command sets this "
@@ -1001,7 +1001,7 @@ def build_parser():
     s.add_argument("--expect-sha256", help="a retry onto a live reserved link: the sha256 the first send of this PDF "
                                            "printed (it proves this is that same PDF)")
     # (no --yes here: a reading with warnings is shown first, and its "next" command publishes it once confirmed)
-    s.add_argument("--no-check", action="store_true", help="do not open the published link to check it")
+    s.add_argument("--no-link-check", action="store_true", help="do not open the published link to check it")
     link_fields(s)
     waiting(s)
 
@@ -1010,7 +1010,7 @@ def build_parser():
     w.add_argument("--publish", action="store_true", help="publish the link once read, as send --publish does")
     w.add_argument("--proof-id", help="publish onto a link reserved before (prf_...)")
     w.add_argument("--remove-password", action="store_true", help="take the password off the link")
-    w.add_argument("--no-check", action="store_true", help="do not open the published link to check it")
+    w.add_argument("--no-link-check", action="store_true", help="do not open the published link to check it")
     link_fields(w)
     waiting(w)
 
@@ -1020,7 +1020,7 @@ def build_parser():
     pb.add_argument("--remove-password", action="store_true", help="take the password off the link")
     pb.add_argument("--yes", action="store_true", help="publish although the reading has warnings (after the person "
                                                       "confirmed them)")
-    pb.add_argument("--no-check", action="store_true", help="do not open the published link to check it")
+    pb.add_argument("--no-link-check", action="store_true", help="do not open the published link to check it")
     link_fields(pb)
 
     r = sub.add_parser("reserve", help="reserve a link before the proof exists")

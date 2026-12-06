@@ -1192,8 +1192,9 @@ _PS_WORD_RE = re.compile(r"^-{0,2}[A-Za-z_][A-Za-z0-9_./:\\=-]*$")
 
 
 def _ps_quote(arg):
-    """One argument for PowerShell: as it is when plain, else in single quotes, where nothing is expanded ($ and `
-    stay as they are) and a single quote (PowerShell also counts the curly ones) is written twice."""
+    """One argument for PowerShell: as it is when plain, else in single quotes, where nothing is expanded (the dollar
+    sign and the backtick stay as they are) and a single quote (PowerShell also counts the curly ones) is written
+    twice."""
     if _PS_WORD_RE.match(arg):
         return arg
     return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", arg) + "'"

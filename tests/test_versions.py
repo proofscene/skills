@@ -60,7 +60,8 @@ def test_every_manifest_carries_the_release_version():
         with open(path, encoding="utf-8") as fh:
             walk(json.load(fh), os.path.relpath(path, ROOT))
     assert {w for w, _ in seen} >= {os.path.join(".claude-plugin", "plugin.json"),
-                                    os.path.join(".cursor-plugin", "plugin.json"), "gemini-extension.json", "server.json"}
+                                    os.path.join(".cursor-plugin", "plugin.json"), "gemini-extension.json", "server.json",
+                                    "plugin.json"}
     assert [(w, v) for w, v in seen if v != release()] == []
 
 

@@ -1,4 +1,5 @@
-"""Every manifest the directories read: Claude Code, Cursor, Codex, Gemini CLI, the MCP Registry and .mcp.json."""
+"""Every manifest the directories read: Claude Code, Cursor, Codex, Gemini CLI, the MCP Registry and the Agent Plugins
+manifests (plugin.json and mcp.json at the root) that GitHub Copilot, VS Code and Codex read."""
 import json
 import os
 import re
@@ -28,7 +29,8 @@ def test_claude_plugin():
            "3d print logo", "logo finder", "company logo", "logo download", "svg logo", "card mockup", "3d proof",
            "print proof", "packaging mockup"]
     assert set(pkg) | {"logo api", "logo finder", "3d mockup"} <= set(p["keywords"])
-    assert "mcpServers" not in p, "the server comes from .mcp.json only, so it is never listed twice"
+    # Claude Code takes the server from here; .mcp.json is gone because the Copilot intake refuses a plugin that has one
+    assert p["mcpServers"] == {"proofscene": {"type": "http", "url": MCP_URL}}
 
 
 def test_claude_marketplace():
@@ -39,8 +41,37 @@ def test_claude_marketplace():
     assert m["description"]
 
 
-def test_mcp_json():
-    assert load(".mcp.json") == {"mcpServers": {"proofscene": {"type": "http", "url": MCP_URL}}}
+AGENT_PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+AGENT_MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
+# the top-level fields the Agent Plugins 1.0.0 schema allows (it sets additionalProperties false)
+AGENT_PLUGIN_FIELDS = {"$schema", "name", "version", "description", "author", "homepage", "repository", "license",
+                       "keywords", "extensions"}
+
+
+def test_agent_plugin_manifest():
+    """plugin.json at the root is the Agent Plugins 1.0.0 manifest that the GitHub Copilot / VS Code intake
+    (github/awesome-copilot) requires and that Copilot and Codex read first: only the schema's own fields, a lowercase
+    name, a version and a description, all the same as the Claude Code manifest."""
+    a = load("plugin.json")
+    assert a["$schema"] == AGENT_PLUGIN_SCHEMA
+    assert set(a) <= AGENT_PLUGIN_FIELDS and set(a["author"]) <= {"name", "email", "url"}
+    assert re.fullmatch(r"(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", a["name"]) and len(a["name"]) <= 64
+    assert a["version"].strip() and a["description"].strip()
+    c = load(".claude-plugin/plugin.json")
+    for key in ("name", "version", "description", "author", "homepage", "repository", "license", "keywords"):
+        assert a[key] == c[key], key
+
+
+def test_agent_plugin_mcp_json():
+    """mcp.json at the root, in the Agent Plugins MCP schema: Copilot loads plugin MCP servers from this file only."""
+    assert load("mcp.json") == {"$schema": AGENT_MCP_SCHEMA,
+                                "mcpServers": {"proofscene": {"type": "streamable-http", "url": MCP_URL}}}
+
+
+def test_no_dot_mcp_json():
+    """The Copilot intake fails a plugin that has .mcp.json ("MCP configuration must live at mcp.json in the plugin
+    root, not .mcp.json"), and cursor.directory would list the server once from each file."""
+    assert not os.path.exists(os.path.join(ROOT, ".mcp.json"))
 
 
 def test_cursor_plugin():

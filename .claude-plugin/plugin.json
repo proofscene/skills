@@ -34,5 +34,11 @@
     "packaging mockup",
     "logo api",
     "3d mockup"
-  ]
+  ],
+  "mcpServers": {
+    "proofscene": {
+      "type": "http",
+      "url": "https://proofscene.com/api/mcp"
+    }
+  }
 }

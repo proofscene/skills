@@ -76,10 +76,10 @@ def test_readme_and_license():
 
 
 def test_mcp_is_https_http_type_and_no_unpinned_launchers():
-    for rel in (".mcp.json",):
+    for rel, kind in ((".claude-plugin/plugin.json", "http"), ("mcp.json", "streamable-http")):
         servers = json.loads(read(rel))["mcpServers"]
         for s in servers.values():
-            assert s["type"] == "http" and s["url"].startswith("https://")
+            assert s["type"] == kind and s["url"].startswith("https://")
             assert "command" not in s
     for f in text_files():
         t = read(f)
@@ -174,7 +174,7 @@ def test_no_free_in_any_description():
             desc = re.search(r'^description: "(.*)"$', fm, re.M).group(1)
             assert not re.search(r"\bfree\b", desc, re.I)
     for rel in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", "gemini-extension.json", "server.json",
-                ".claude-plugin/marketplace.json"):
+                ".claude-plugin/marketplace.json", "plugin.json"):
         assert not re.search(r"\bfree\b", json.loads(read(rel)).get("description", ""), re.I)
 
 

@@ -268,10 +268,10 @@ def test_proof_script_scrubs_a_reflected_key_everywhere(run, mirror, tmp_path):
     pdf.write_bytes(minimal_pdf())
     me = run("proofscene_proof", "me", key="k_reflect", base=mirror.url)
     assert me.code == 0 and me.json["key_name"] == "key [key removed] [key removed]", me.out
-    sent = run("proofscene_proof", "send", "--file", pdf, "--publish", "--interval", "0.01", "--no-check",
+    sent = run("proofscene_proof", "send", "--file", pdf, "--publish", "--interval", "0.01", "--no-link-check",
                key="k_reflect", base=mirror.url)
     assert sent.code == 10 and sent.json["job"]["warnings"] == ["close to the cut line [key removed] [key removed]"]
-    published = run("proofscene_proof", "publish", "stj_reflect1", "--yes", "--no-check", key="k_reflect",
+    published = run("proofscene_proof", "publish", "stj_reflect1", "--yes", "--no-link-check", key="k_reflect",
                     base=mirror.url)
     assert published.code == 0 and published.json["proof"]["title"] == "Title [key removed] [key removed]"
     err = run("proofscene_proof", "publish", "stj_reflect1", "--yes", key="k_reflect_err9", base=mirror.url)
