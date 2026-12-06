@@ -754,7 +754,7 @@ def test_sheet_text_reads_rows_top_to_bottom_and_keeps_columns_apart(tmp_path):
 
 def test_sheet_text_is_bounded_per_line_per_page_and_per_file(tmp_path):
     mod = load_module()
-    many = text_page(dict(EMBEDDED_ARIAL), [b"Line %d" % i for i in range(250)])
+    many = text_page(dict(EMBEDDED_ARIAL), [b"Line %d" % i for i in range(650)])
     code, r, _ = run(write(tmp_path, "many.pdf", build(many)))
     page = r["sheet_text"][0]
     assert len(page["lines"]) == mod.PAGE_LINES_MAX and page["truncated"] is True and r["sheet_text_truncated"] is True
@@ -763,7 +763,7 @@ def test_sheet_text_is_bounded_per_line_per_page_and_per_file(tmp_path):
     assert r["sheet_text"][0]["lines"] == ["x" * (mod.LINE_MAX - 3) + "...", "after"]
     assert r["sheet_text"][0]["truncated"] is True
     # a file reads FILE_TEXT_MAX characters in all: pages past it are not read
-    assert mod.TEXT_MAX == 20 * 1000 and mod.FILE_TEXT_MAX == 100 * 1000 and mod.PAGE_LINES_MAX == 200
+    assert mod.TEXT_MAX == 20 * 1000 and mod.FILE_TEXT_MAX == 100 * 1000 and mod.PAGE_LINES_MAX == 600
 
 
 def test_a_file_reads_its_text_up_to_the_file_limit(tmp_path):
@@ -1873,8 +1873,7 @@ def test_the_skill_says_artifacts_answer_the_checklist_too():
     ref = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "references", "proof-sheets.md"),
                         encoding="utf-8").read().split())
     assert "Answer each checklist item from those lines and the page's `artifacts` both" in ref
-    assert ("A page marked `same_as` (in `sheet_text`, and in `page_sizes` past its first 100 pages) shows what that "
-            "earlier page shows: its text is that page's text.") in flat
+    # (what same_as means in each list: test_the_skill_says_what_same_as_means_in_each_list)
 
 
 def test_the_corpus_gate_compares_every_generated_proof_with_its_stored_facts(tmp_path, capsys):
@@ -1884,7 +1883,8 @@ def test_the_corpus_gate_compares_every_generated_proof_with_its_stored_facts(tm
     c = corpus()
     stored = json.load(open(c.EXPECTED, encoding="utf-8"))
     assert set(stored) == {name for name, _, _ in c.ORDINARY}
-    cases = ["--cases", "header-acrobat-po,raster-one-line", "--work", str(tmp_path / "work")]
+    # (dense230-long-footer is stored truncated: a cut that is meant is in the stored flags, not a failure)
+    cases = ["--cases", "header-acrobat-po,raster-one-line,dense230-long-footer", "--work", str(tmp_path / "work")]
     assert c.main(cases) == 0
     doctored = dict(stored)
     po = stored["header-acrobat-po"]
@@ -1954,3 +1954,125 @@ def test_object_streams_read_for_a_missing_object_are_dropped_as_the_next_is_rea
                       "assert code == 0 and report['sheet']['job_number'] == 'PS-2611-HOST-01', report.get('sheet')\n"
                       "print(peak)" % str(path), timeout=300)
     assert int(out.split()[-1]) < 260 * 1024 * 1024, out
+
+
+# ---------------------------------------------------------------- round 18
+
+DENSE = ["dense230-footer", "dense230-footer-po", "dense230-header", "dense230-long-footer", "carton-4x120"]
+
+
+@pytest.mark.parametrize("name", DENSE)
+def test_a_job_line_in_a_header_or_footer_of_a_dense_page_is_read(tmp_path, name):
+    """Review 18 #1: the job search laid the body and its header or footer out together and cut at 200 rows, so a
+    footer under a dense page (230 rows of small type, a four-panel carton) was never searched, and a body PO became
+    the job. The header and footer are searched on their own, before and after the body. Review 18 #3: a header or
+    footer painted after 20,000 characters of body never arrived; artifacts have a small allowance of their own."""
+    c = corpus()
+    make = {case: maker for case, _, maker in c.ORDINARY}[name]
+    code, r, _ = run(write(tmp_path, name + ".pdf", make()))
+    assert code == 0 and r["sheet"]["job_number"] == "HH-24187", r["sheet"]
+    assert r["sheet"]["job_number_line"] == {"line": c.HEADER, "page": 1}
+    assert r["next"]["with_key"][-2:] == ["--slug", "HH-24187"]
+    assert c.HEADER in r["sheet_text"][0]["artifacts"]
+    if name.endswith("-po"):
+        assert r["sheet"]["other_references"] == ["4500123987"], r["sheet"]
+    if name != "dense230-long-footer":  # (its body passes a page's 20,000 characters)
+        assert "sheet_text_truncated" not in r, r.get("sheet_text_note")
+
+
+def test_a_footer_under_more_rows_than_a_page_keeps_is_still_searched(tmp_path):
+    """Review 18 #1: the footer is searched on its own, so a page of more rows than sheet_text keeps (650 rows of 1 pt
+    type, past PAGE_LINES_MAX) still gives the footer's job number, with the body's PO among the other references."""
+    c = corpus()
+    data = c.case_dense(650, reference=c.REFERENCES["po"], size=1, leading=1.2)
+    code, r, _ = run(write(tmp_path, "dense650.pdf", data))
+    assert r["sheet_text"][0]["truncated"] is True and len(r["sheet_text"][0]["lines"]) == load_module().PAGE_LINES_MAX
+    assert r["sheet"]["job_number"] == "HH-24187" and r["sheet"]["other_references"] == ["4500123987"], r["sheet"]
+
+
+@pytest.mark.parametrize("added", [b"Room 1204   Ticket #: 00042", b"VIP-00123"], ids=["ticket", "code"])
+def test_on_a_proof_kit_sheet_the_panels_proof_value_is_the_job(tmp_path, added):
+    """Review 18 #2: the kit's side panel sets the job as a label over its value, "Proof   PS-2610-VEL-01", with no
+    colon, so it read as a bare code: a ticket number or a code-shaped word in the artwork became the job and the
+    --slug. On a page the kit test accepts, the panel's Proof value is the job."""
+    runs = [run_ for run_ in kit_runs([b"Full color print (CMYK)"], [b"High gloss lamination"])
+            if run_[1] != 135]
+    runs += [(219, 135, b"Proof"), (245, 135, b"PS-2610-VEL-01"), (16, 160, added)]
+    code, r, _ = run(write(tmp_path, "kit.pdf", build(placed_page(runs))))
+    assert r["sheet"]["proof_kit"] is True, r["sheet"]
+    assert r["sheet"]["job_number"] == "PS-2610-VEL-01", r["sheet"]
+    assert r["sheet"]["job_number_line"] == {"line": "Proof   PS-2610-VEL-01", "page": 1}
+    assert r["next"]["with_key"][-2:] == ["--slug", "PS-2610-VEL-01"]
+
+
+def test_a_proof_line_with_a_gap_is_no_job_label_on_other_sheets(tmp_path):
+    """Outside a kit sheet a "Proof   ..." row is no label: a proof sheet's "Proof   30.11.2026" is a date."""
+    objs = text_page({}, [b"Proof   30.11.2026", b"Order No.: 2611/BRM.A"])
+    code, r, _ = run(write(tmp_path, "o.pdf", build(objs)))
+    assert r["sheet"]["job_number"] == "2611/BRM.A", r["sheet"]
+
+
+def test_the_skill_says_what_same_as_means_in_each_list():
+    """Review 18 #4: in page_sizes, same_as means the same size and format only, not the same text."""
+    flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
+    assert ("In `sheet_text` a page marked `same_as` shows the same text as that earlier page; in `page_sizes` (past "
+            "its first 100 pages) `same_as` means the same size and format only.") in flat
+    assert "shows what that earlier page shows" not in flat
+
+
+def test_the_reduced_report_keeps_the_kit_effects(tmp_path):
+    """Review 18 #5: the report built from less dropped the kit effects but kept proof_kit true."""
+    runs = kit_runs([b"Laser engraving", b"Contactless chip (NFC)"], [b"Laser engraving"])
+    path = write(tmp_path, "kit.pdf", build(placed_page(runs)))
+    out = run_snippet(
+        "full, _ = pre.check_limited(%r)\n"
+        "real, calls = pre.assemble, []\n"
+        "def failing(*args, **kwargs):\n"
+        "    calls.append(1)\n"
+        "    if len(calls) == 1:\n"
+        "        raise MemoryError\n"
+        "    return real(*args, **kwargs)\n"
+        "pre.assemble = failing\n"
+        "reduced, _ = pre.check_limited(%r)\n"
+        "assert reduced['sheet_text_note'].startswith('The check could not hold all'), reduced\n"
+        "assert reduced['sheet']['proof_kit'] is True and reduced['sheet']['kit_effects'] == "
+        "full['sheet']['kit_effects'] != [], reduced['sheet']\n"
+        "print('ok')" % (str(path), str(path)))
+    assert out.strip().endswith("ok")
+
+
+def test_the_pre_read_gives_up_after_its_time_bound():
+    """Review 18 #6: the parent's pre-read had no time bound, so a stalled network drive could hang the check before
+    its worker's clock started. It reads in a thread and goes on after FETCH_SECONDS whatever the drive does."""
+    out = run_snippet(
+        "import time\n"
+        "class Stalled:\n"
+        "    def __enter__(self):\n"
+        "        return self\n"
+        "    def __exit__(self, *exc):\n"
+        "        return False\n"
+        "    def read(self, n):\n"
+        "        time.sleep(60)\n"
+        "        return b''\n"
+        "pre.open = lambda *args, **kwargs: Stalled()\n"
+        "pre.FETCH_SECONDS = 0.5\n"
+        "start = time.monotonic()\n"
+        "pre.fetch_first('x.pdf')\n"
+        "print(time.monotonic() - start)")
+    assert float(out.split()[-1]) < allowed(3), out
+
+
+def test_the_look_past_a_full_page_for_an_artifact_ends_after_art_tail_bytes(tmp_path):
+    """Round 18 #3: past a full page the reader looks on for a header or footer, but only ART_TAIL bytes of the page's
+    contents: a footer behind megabytes more is not looked for, and the page says it was cut."""
+    mod = load_module()
+    # (rows 3.4 pt apart, each its own line: only the reader's own cut can say the page was cut)
+    body = b"".join(b"BT /F1 3 Tf 30 %.1f Td (%s) Tj ET\n" % (820 - 3.4 * k, b"x" * 100) for k in range(230))
+    footer = (b"/Artifact <</Type /Pagination /Subtype /Footer>> BDC BT /F1 8 Tf 30 12 Td (Job No.: HH-24187) Tj ET "
+              b"EMC")
+    for gap, found in ((b"", True), (b"%" + b"0" * (2 * mod.ART_TAIL) + b"\n", False)):
+        objs = text_page({}, [b"x"])
+        objs[4] = stream(b"", body + gap + footer)
+        code, r, _ = run(write(tmp_path, "tail.pdf", build(objs)))
+        assert r["sheet_text"][0]["truncated"] is True, r["sheet_text"][0].keys()
+        assert ("artifacts" in r["sheet_text"][0]) is found and (r["sheet"].get("job_number") == "HH-24187") is found
