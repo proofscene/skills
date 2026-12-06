@@ -50,11 +50,12 @@ The job number becomes the link's code: `--slug` with the same reference keeps t
   the one that answers it, against section 1: a sign-off block is one to fill in ("Signed: ____", "Approved by:",
   approval boxes), not a heading such as "Proof for approval"; a colour build names its inks ("CMYK 4/4", "Pantone
   286 C"), not a date or a disclaimer about colours.
-- Many shops outline every word before sending. The check names those pages (`pages_without_text`, with a
-  `text_note`): their words are drawn as outlines or an image, so `sheet_text` holds nothing for them. Look at the
-  pages themselves when you can read PDFs or images, and otherwise give the person the checklist to confirm item by
-  item. A block is never missing just because `sheet_text` is empty there, nor past the cut on a page marked
-  `truncated`.
+- Many shops outline every word before sending. The check names those pages (`pages_without_text`, and
+  `pages_with_little_text` when a slug line or one heading is the only live text, each with a `text_note`), and sets a
+  watermark the PDF marks as such apart as `artifacts`. Before telling the shop a block is missing, look at the page
+  itself when you can read PDFs or images; when you cannot, say the check did not find that block in the sheet's text
+  and ask them to confirm it. A block is never missing from `sheet_text` alone, nor past the cut on a page marked
+  `truncated` or `not_read`.
 - One proof per PDF, up to 32 MB through the API; flatten or downsample very large images to get under it.
 - Keep text as text or outlines and images at print resolution, so small print stays sharp when the client zooms.
 - Front and back orientation and every finish instruction unambiguous: "foil: gold, area as marked", not "foil logo".

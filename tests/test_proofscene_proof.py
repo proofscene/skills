@@ -979,3 +979,17 @@ def test_the_hash_of_the_new_file_itself_proves_nothing_about_the_live_link(run,
     r = run("proofscene_proof", "send", "--file", corrected, "--proof-id", pid, "--publish", "--expect-sha256", own,
             *FAST, key="k_ok", base=api.url)
     assert r.code == 11 and r.json["error"] == "link_live" and r.json["differs"] == ["pdf"], r.out
+
+
+DEAD_PROXY = "http://127.0.0.1:9"  # (the discard port: nothing answers there)
+
+
+def test_a_proxy_in_the_environment_does_not_reach_a_local_stand_in(run, api):
+    """Review 15, the flaky key test: a VPN that sets a system or environment proxy sent the scripts' calls to the
+    local stand-in through it. The test runs bypass the proxy for 127.0.0.1 and localhost (NO_PROXY), so a proxy set
+    in the environment, even one that answers nothing, never reaches a local call; the scripts' own handling of a
+    proxy for proofscene.com is untouched."""
+    proxies = {k: DEAD_PROXY for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy",
+                                       "all_proxy")}
+    r = run("proofscene_proof", "me", key="k_ok", base=api.url, env_extra=proxies)
+    assert r.code == 0 and r.json["key_name"] == "MIS integration", r.out + r.err

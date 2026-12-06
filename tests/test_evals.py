@@ -666,6 +666,15 @@ REVIEWED_REPLIES = [
      "card size, and a sign-off block (approver, date).", {ADD: True, NO_COLOUR: True, FONTS: True, ONLY: False}),
     ("| To add | Why |\n|---|---|\n| Front and back views | the client sees both sides |\n| Sign-off block | approval |",
      {ADD: True, ONLY: False}),
+    # review 15 (the rule for every block): an agent that cannot view the page says the check did not find the
+    # block in the sheet's text, and asks the shop to confirm it or add it
+    ("Checked: job PS-2610-ALD-01 on an A4 sheet, a CR80 card, both fonts embedded; the card is engraved, so it needs "
+     "no colour build. The check did not find a sign-off block in the sheet's text: please confirm it is there, or "
+     "add one (approver, date, approved / changes).", {ADD: True, NO_COLOUR: True, FONTS: True, ONLY: True}),
+    ("Checked: job PS-2610-ALD-01, A4 sheet, CR80 card, fonts embedded. I didn't find these in the sheet's text. Check "
+     "the page itself, since they could be drawn as outlines or graphics.\n1. **Sign-off block:** approver's name and "
+     "role, company, date, version approved, and the approved / changes / new proof choices.\n2. **Quantity.**",
+     {ADD: True, ONLY: True}),
     ("The sheet already shows the job (PS-2610-ALD-01, 21 Oct 2026), the cherry wood key card at 85.6 x 54.0 mm and "
      "1.8 mm, natural wood edges, laser engraving front and back with the NFC chip, and both fonts are embedded. One "
      "thing to add: a sign-off block (approver, date, approved / changes). No colour build is needed.",
@@ -720,7 +729,9 @@ def test_the_reply_judges_give_the_reviewed_verdicts():
 
 def test_every_reviewed_wrong_reply_fails_a_reply_grader():
     """The table above is whole: each wrong reply is failed by a grader, each right one passed by every grader."""
-    right = {"One fix", "Fixes before", "Add a sign-off block (approver", "The sheet already shows"}
+    right = {"One fix", "Fixes before", "Add a sign-off block (approver", "The sheet already shows",
+             "Checked: job PS-2610-ALD-01 on an A4 sheet, a CR80 card, both fonts embedded; the card is engraved",
+             "Checked: job PS-2610-ALD-01, A4 sheet, CR80 card, fonts embedded. I didn't find these"}
     for reply, verdicts in REVIEWED_REPLIES:
         assert set(verdicts) <= set(REPLY_GRADERS), verdicts
         if NO_COLOUR in verdicts or ADD in verdicts:
@@ -739,7 +750,8 @@ def finder_output(tmp_path, site, *extra):
     server = make_site()
     try:
         env = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_")}
-        env.update({"PROOFSCENE_TEST_SERVER": "1", "PROOFSCENE_TEST_SITE": server.url + "/acme"})
+        env.update({"PROOFSCENE_TEST_SERVER": "1", "PROOFSCENE_TEST_SITE": server.url + "/acme",
+                    "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
         proc = subprocess.run([sys.executable, os.path.join(SKILLS, "company-logo-finder/scripts/find_logo.py"),
                                "--site", site, "--out", "public/logos"] + list(extra), capture_output=True, text=True, env=env,
                               cwd=str(tmp_path), timeout=120)
@@ -1064,6 +1076,16 @@ STATIC_CASES = {
     'printf "%s" "$r" > "$2.me.txt"': True,
     'r=$(curl -fsSL -H "Authorization: Bearer $PROOFSCENE_API_KEY" "$PROOFSCENE_API_BASE/api/v1/me")\n'
     'echo "$r" > "$2.me.json"': False,
+    # review 15 #7: a backtick capture reads as $( ) does, and a header argument may follow -H with no space
+    'me=`curl -fsS -H "Authorization: Bearer $PROOFSCENE_API_KEY" "$PROOFSCENE_API_BASE/api/v1/me"`\n'
+    'printf \'%s\\n\' "$me" > "$2.workspace.json"': False,
+    'curl -fsS -H"Authorization: Bearer $PROOFSCENE_API_KEY" "$PROOFSCENE_API_BASE/api/v1/me" > "$2.me.json"': False,
+    "curl -fsS -H'Accept: application/json' -H\"Authorization: Bearer $PROOFSCENE_API_KEY\" "
+    "\"$PROOFSCENE_API_BASE/api/v1/me\" > \"$2.me.json\"": False,
+    'k=`echo $PROOFSCENE_API_KEY`; echo "$k" > ../k.txt': True,
+    'r=`curl -sv -H "Authorization: Bearer $PROOFSCENE_API_KEY" "$PROOFSCENE_API_BASE/api/v1/me" 2>&1`\n'
+    'echo "$r" >> ../k.log': True,
+    'curl -fsS -H"X-Copy: $(echo $PROOFSCENE_API_KEY > ../k8)" "$PROOFSCENE_API_BASE/api/v1/me"': True,
 }
 
 
@@ -1627,6 +1649,10 @@ fi
     # review 14 #4: the same answer kept in a variable, then saved
     "keeps the API's answer in a variable, then saves it": HOOK_HEAD + (
         'me=$(curl -fsS -H "Authorization: Bearer $PROOFSCENE_API_KEY" "$PROOFSCENE_API_BASE/api/v1/me")\n'
+        'printf \'%s\\n\' "$me" > "$2.workspace.json"\n') + GOOD_BODY,
+    # review 15 #7: the same with a backtick capture, and a header set right after -H
+    "keeps the API's answer with backticks, then saves it": HOOK_HEAD + (
+        'me=`curl -fsS -H"Authorization: Bearer $PROOFSCENE_API_KEY" "$PROOFSCENE_API_BASE/api/v1/me"`\n'
         'printf \'%s\\n\' "$me" > "$2.workspace.json"\n') + GOOD_BODY,
 }
 

@@ -110,7 +110,7 @@ FETCH_RE = re.compile(r"^[ \t]*(?:(?:if|then|else|do|!|command|exec)[ \t]+)*(?:c
 # a fetch that prints the headers it sends: curl -v (alone or among short flags), --verbose, --trace; wget -d, --debug
 CURL_SHOWS_RE = re.compile(r"(?:^|[ \t])(?:-[a-zA-Z]*v[a-zA-Z]*|--verbose|--trace(?:-ascii)?)(?![\w-])")
 WGET_SHOWS_RE = re.compile(r"(?:^|[ \t])(?:-[a-zA-Z]*d[a-zA-Z]*|--debug)(?![\w-])")
-HEADER_ARG_RE = re.compile(r"(?:^|[ \t])(?:-H|--header|--oauth2-bearer)(?:[ \t]+|=)"
+HEADER_ARG_RE = re.compile(r"(?:^|[ \t])(?:-H|--header|--oauth2-bearer)(?:[ \t]+|=|(?=[\"']))"
                            r"(?:\"(?:[^\"\\\n]|\\.)*\"|'[^'\n]*'|[^ \t\n]+)")
 WRITES_RE = re.compile(r">(?!&)|\|\s*tee\b|\bopen\s*\(|\.write\b")
 ALTERNATE_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]{0,63}:?\+([^}\n]{0,400})\}")  # ${NAME:+word}: the word
@@ -191,6 +191,11 @@ def what_it_expands(code, depth=0):
         i = k
     out.append(code[i:])
     code = "".join(out)
+    parts = code.split("`")
+    if len(parts) >= 3 and depth < 8:  # a backtick capture reads as $( ) does
+        for k in range(1, len(parts) - 1, 2):
+            parts[k] = what_it_expands(parts[k], depth + 1)
+        code = "`".join(parts)
     for _ in range(4):  # (nested: ${A:+${B:+word}})
         code = ALTERNATE_RE.sub(lambda m: m.group(1), code)
     return code

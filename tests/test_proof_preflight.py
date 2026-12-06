@@ -375,6 +375,7 @@ def test_every_filter_output_is_held_to_the_stream_limit(tmp_path):
                        (bytes([129, 0x41]) * 300).hex().encode() + b">")
     doc = mod.Document.__new__(mod.Document)
     doc.decoded, doc.data = 0, b""
+    doc.reset_meter()
     doc.get = lambda v, depth=0: v
     assert doc.decode(small) == b"A" * 128 * 300
     mod.STREAM_MAX = 1000
@@ -490,15 +491,21 @@ def test_the_skill_says_how_to_read_a_legend_a_cut_page_and_an_outlined_page():
     empty text never make a block missing; an outlined page is looked at, or its checklist confirmed by the person."""
     flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
     assert "set apart as `kit_legend`: it is a key, not the sheet's effects, which are its numbered lines" in flat
-    assert "A page marked `truncated` was cut where the check stopped reading: do not report blocks missing from text " \
-           "past the cut." in flat
-    assert ("A page in `pages_without_text` has its words drawn as outlines or an image (`text_note`): view that page "
-            "itself if you can read PDFs or images, or else give the person the checklist to confirm. Never report a "
-            "block missing because `sheet_text` is empty.") in flat
+    assert ("A page marked `truncated` was cut where the check stopped reading, and one marked `not_read` came after "
+            "the file's cut (`sheet_text_note` says why): do not report blocks missing from text past the cut.") in flat
+    # review 15 #2: one rule for every block, whatever the page holds
+    assert ("A page in `pages_without_text` or `pages_with_little_text` has its words, or most of them, drawn as "
+            "outlines or an image (`text_note`), and a watermark, header or footer the PDF marks as such is set apart "
+            "as `artifacts`.") in flat
+    assert ("Before telling the person a block is missing, view the page itself if you can read PDFs or images; if "
+            "you cannot, say the check did not find that block in the sheet's text and ask them to confirm it. Never "
+            "call a block missing from `sheet_text` alone.") in flat
     ref = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "references", "proof-sheets.md"),
                         encoding="utf-8").read().split())
-    assert "`pages_without_text`" in ref and "give the person the checklist to confirm item by item" in ref
-    assert "A block is never missing just because `sheet_text` is empty there" in ref
+    assert "`pages_without_text`" in ref and "`pages_with_little_text`" in ref
+    assert ("Before telling the shop a block is missing, look at the page itself when you can read PDFs or images; "
+            "when you cannot, say the check did not find that block in the sheet's text and ask them to confirm it. A "
+            "block is never missing from `sheet_text` alone") in ref
 
 
 def test_words_and_lines_come_from_where_the_glyphs_land(tmp_path):
@@ -745,8 +752,11 @@ def test_a_file_reads_its_text_up_to_the_file_limit(tmp_path):
                         b" /Resources << /Font << /F1 5 0 R >> >> /Contents %d 0 R >>" % (30 + i))
         objs[30 + i] = stream(b"", content)
     code, r, _ = run(write(tmp_path, "pages.pdf", build(objs)))
-    assert code == 0 and r["pages"] == 8 and len(r["sheet_text"]) == mod.FILE_TEXT_MAX // mod.TEXT_MAX
-    assert r["sheet_text_truncated"] is True and all(p["truncated"] for p in r["sheet_text"])
+    read = mod.FILE_TEXT_MAX // mod.TEXT_MAX
+    assert code == 0 and r["pages"] == 8 and len(r["sheet_text"]) == 8
+    assert r["sheet_text_truncated"] is True and all(p["truncated"] for p in r["sheet_text"][:read])
+    # (review 15 #5: each page past the file's cut is listed, marked not_read)
+    assert all(p == {"page": read + 1 + k, "lines": [], "not_read": True} for k, p in enumerate(r["sheet_text"][read:]))
 
 
 def test_a_job_number_comes_with_the_line_it_is_on_and_the_other_candidates(tmp_path):
@@ -871,6 +881,49 @@ def test_every_hosted_kit_sheet_reports_its_numbered_effects(tmp_path, name):
     assert code == 0 and s["proof_kit"] is True and r["to_fix"] == [] and r["uploadable"] is True
     assert [e["line"] + " " + e["effect"] for e in s["kit_effects"]] == HOSTED_KIT_EFFECTS[name]
     assert_no_verdicts(r)
+    # the side panel, line for line (review 15 #1: the printed sheets set the edge colour after a swatch)
+    lines = r["sheet_text"][0]["lines"]
+    panel = HOSTED_KIT_PANEL[name]
+    at = lines.index(panel[0])
+    assert lines[at:at + len(panel)] == panel, lines
+
+
+# each hosted kit sheet's side panel as sheet_text reads it: the product, then each small label with its value
+HOSTED_KIT_PANEL = {
+    "alder-house-cherry-card": ["Cherry wood key card, 85.6 × 54.0 mm,", "contactless", "Proof   PS-2610-ALD-01",
+                                "Date   21 Oct 2026", "Scale   1:1", "Material   Cherry wood", "Thickness   1.8 mm",
+                                "Edge color   Natural wood", "Metallic edge foil   No"],
+    "aurevane-bamboo-casino-chip": ["Bamboo casino chip, 50.8 mm round, contactless", "Proof   PS-2610-AUR-02",
+                                    "Date   21 Oct 2026", "Scale   1:1", "Material   Bamboo wood", "Thickness   1.8 mm",
+                                    "Edge color   Natural wood", "Metallic edge foil   No"],
+    "avium-cherry-sim-fob": ["Cherry wood SIM fob, 21.2 × 35.0 mm,", "contactless", "Proof   PS-2610-AVI-01",
+                             "Date   21 Oct 2026", "Scale   1:1", "Material   Cherry wood", "Thickness   3 mm",
+                             "Edge color   Natural wood", "Metallic edge foil   No"],
+    "bluewake-pearl-pick-tag": ["PVC pick tag, 42.0 × 37.0 mm, two holes", "Proof   PS-2610-BLW-01",
+                                "Date   21 Oct 2026", "Scale   1:1", "Material   PVC", "Thickness   1.3 mm",
+                                "Edge color   White", "Metallic edge foil   No"],
+    "card-template": ["PVC card, 85.6 × 54.0 mm,", "ready for your artwork", "Proof   PS-TPL-CARD",
+                      "Date   21 Oct 2026", "Scale   1:1", "Material   PVC", "Thickness   0.76 mm", "Edge color   White",
+                      "Metallic edge foil   No"],
+    "hesper-crystal-pay-fob": ["Crystal epoxy pay fob, 50.0 × 30.0 mm,", "contactless", "Proof   PS-2610-HES-01",
+                               "Date   21 Oct 2026", "Scale   1:1", "Material   PVC", "Thickness   3.7 mm",
+                               "Edge color   White", "Metallic edge foil   No"],
+    "key-fob-template": ["PVC key fob, 50.0 × 30.0 mm,", "with a key ring hole", "Proof   PS-TPL-FOB",
+                         "Date   21 Oct 2026", "Scale   1:1", "Material   PVC", "Thickness   1.3 mm", "Edge color   White",
+                         "Metallic edge foil   No"],
+    "meridian-payment-card": ["PVC payment card, 85.6 × 54.0 mm,", "chip and contactless", "Proof   PS-2610-MER-01",
+                              "Date   21 Oct 2026", "Scale   1:1", "Material   PVC", "Thickness   0.76 mm",
+                              "Edge color   White", "Metallic edge foil   No"],
+    "nivo-transit-card": ["PVC transit card, 85.6 × 54.0 mm, contactless", "Proof   PS-2610-NIVO-01",
+                          "Date   21 Oct 2026", "Scale   1:1", "Material   PVC", "Thickness   0.76 mm",
+                          "Edge color   White", "Metallic edge foil   No"],
+    "velmara-room-key-tag": ["PVC room key tag, 42.0 × 26.0 mm, band slots", "Proof   PS-2610-VEL-01",
+                             "Date   21 Oct 2026", "Scale   1:1", "Material   PVC", "Thickness   0.92 mm",
+                             "Edge color   White", "Metallic edge foil   No"],
+    "ventoro-key-card": ["PVC hotel key card, 85.6 × 54.0 mm, contactless", "Proof   PS-2610-VEN-01",
+                         "Date   21 Oct 2026", "Scale   1:1", "Material   PVC", "Thickness   0.81 mm",
+                         "Edge color   White", "Metallic edge foil   No"],
+}
 
 
 @pytest.mark.live
@@ -1260,7 +1313,8 @@ def test_glyphs_placed_one_by_one_in_a_font_with_no_widths_read_as_one_word(tmp_
     text = b"Job ID: PS-2610-ALD-01"
     body = b" ".join(b"BT /F1 10 Tf 1 0 0 1 %g 500 Tm <%02X> Tj ET" % (40 + 5 * i, ch) for i, ch in enumerate(text)
                      if ch != 0x20)
-    font = b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>"
+    font = (b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [6 0 R] "
+            b"/ToUnicode 7 0 R >>")
     r, lines = lines_of(tmp_path, body, font=font, extra_objs={6: b"<< /Type /Font /Subtype /CIDFontType2 >>",
                                                                7: stream(b"", cmap)})
     assert r["sheet"]["job_number"] == "PS-2610-ALD-01", lines
@@ -1301,3 +1355,156 @@ def test_an_effect_beside_its_line_stays_when_legend_items_share_its_row(tmp_pat
     assert b1 == ["B1   Gold foil"], lines
     assert [(e["line"], e["effect"]) for e in r["sheet"]["kit_effects"]] == [("F1", "Laser engraving"),
                                                                              ("B1", "Gold foil")]
+
+
+# ---------------------------------------------------------------- round 15
+
+def test_a_value_set_after_a_swatch_reads_with_its_own_label(tmp_path):
+    """Review 15 #1: on the printed kit sheets the edge colour's value starts after a colour swatch, 37 pt right of
+    its label, and the panel read "Edge color   Metallic edge foil" then "White   No". A value belongs to the label
+    whose column it falls in: at or right of that label's start and left of the next label's."""
+    left = [(40, 502 - 20 * i, 9, b"F%d   Effect %d" % (i + 1, i + 1)) for i in range(8)]
+    panel = [(400, 492, 6.5, b"Material"), (480, 492, 6.5, b"Thickness"), (400, 477, 8.5, b"PVC"),
+             (480, 477, 8.5, b"0.76 mm"), (400, 452, 6.5, b"Edge color"), (480, 452, 6.5, b"Metallic edge foil"),
+             (424, 437, 8.5, b"White"), (480, 437, 8.5, b"No")]
+    r, lines = lines_of(tmp_path, placed(left + panel))
+    assert lines[8:] == ["Material   PVC", "Thickness   0.76 mm", "Edge color   White",
+                         "Metallic edge foil   No"], lines
+
+
+def test_a_value_right_of_the_next_label_is_no_pair(tmp_path):
+    """A row of small words over a row of larger ones that do not fall in their columns stays as it is set."""
+    rows = [(40, 500, 6.5, b"Front"), (200, 500, 6.5, b"Back"), (210, 488, 8.5, b"CMYK"), (330, 488, 8.5, b"Blank")]
+    r, lines = lines_of(tmp_path, placed(rows))
+    assert lines == ["Front   Back", "CMYK   Blank"], lines
+
+
+@pytest.mark.parametrize("leading", [15.6, 17.1])
+def test_a_table_set_as_two_frames_whose_leading_differs_reads_label_by_value(tmp_path, leading):
+    """Review 15 #9: labels and values set as two text frames with different leading drift apart row by row. At 17.1
+    against 14 pt the page was read as two columns, all labels first; at 15.6 the rows paired up wrongly once the drift
+    passed a line ("Delivery:   value 6"). Two sides of a gutter with as many lines each, starting together and
+    drifting steadily apart, are a table's labels and values: the n-th value reads with the n-th label."""
+    labels = [b"Material:", b"Size:", b"Quantity:", b"Thickness:", b"Finish:", b"Colours:", b"Packing:", b"Delivery:",
+              b"Proof:", b"Date:"]
+    rows = [(40, 500 - 14 * i, 9, label) for i, label in enumerate(labels)]
+    rows += [(200, 500 - leading * i, 9, b"value %d" % i) for i in range(len(labels))]
+    r, lines = lines_of(tmp_path, placed(rows))
+    assert lines == ["%s   value %d" % (label.decode(), i) for i, label in enumerate(labels)], lines
+
+
+def outlined_sheet(extra_content=b"", extra_objs=None, font=True):
+    """An outlined sheet (some 600 glyphs drawn as paths) with extra live content added to its page."""
+    objs = text_page({}, [b"x"])
+    if not font:
+        objs[3] = objs[3].replace(b"/Font << /F1 5 0 R >> ", b"")
+    objs[4] = stream(b"", outlined_content(20) + b"\n" + extra_content)
+    objs.update(extra_objs or {})
+    return build(objs)
+
+
+def test_a_watermark_marked_as_an_artifact_is_set_apart_from_the_sheets_text(tmp_path):
+    """Review 15 #2: Acrobat's "Add Watermark" over an outlined sheet: PROOF, at 45 degrees, in /Artifact marked
+    content. Its one line was the sheet's text, so nothing said the words were outlines."""
+    wm = (b"/Artifact <</Subtype /Watermark /Type /Pagination >>BDC BT /F1 60 Tf 0.7071 0.7071 -0.7071 0.7071 300 "
+          b"120 Tm (PROOF) Tj ET EMC")
+    code, r, _ = run(write(tmp_path, "wm.pdf", outlined_sheet(wm)))
+    page = r["sheet_text"][0]
+    assert page["lines"] == [] and page["artifacts"] == ["PROOF"] and r["pages_without_text"] == [1], r
+    assert r["text_note"].startswith("No page has a text layer: its words are drawn as outlines or an image")
+
+
+@pytest.mark.parametrize("live", [b"BT /F1 6 Tf 40 20 Td (harbor-hotel-card_proof.pdf   30.11.2026  14:32   Page 1) "
+                                  b"Tj ET",
+                                  b"BT /F1 18 Tf 40 565 Td (PROOF) Tj ET"], ids=["slug", "heading"])
+def test_a_page_with_a_line_of_text_among_much_drawing_is_named(tmp_path, live):
+    """Review 15 #2: an outlined sheet with one live line (an export's slug line, a template's one live heading)."""
+    code, r, _ = run(write(tmp_path, "few.pdf", outlined_sheet(live)))
+    assert len(r["sheet_text"][0]["lines"]) == 1 and r["pages_with_little_text"] == [1], r
+    assert "pages_without_text" not in r
+    assert r["text_note"].startswith("Page 1 holds only a line or two of text among much drawing: its other words "
+                                     "may well be outlines or an image, so the checklist cannot be answered from "
+                                     "sheet_text there."), r["text_note"]
+
+
+def test_a_page_with_little_text_and_little_drawing_is_not_named(tmp_path):
+    objs = text_page({}, [b"Job ID: BRM-2611"])
+    code, r, _ = run(write(tmp_path, "sparse.pdf", build(objs)))
+    assert "pages_with_little_text" not in r and "text_note" not in r
+
+
+def test_glyphs_in_a_font_that_reads_as_no_text_are_said_so(tmp_path):
+    """Review 15 #10: text in a font with no map to its letters reads as nothing; the note says so."""
+    objs = text_page({}, [b"x"])
+    objs[4] = stream(b"", b"BT /F1 10 Tf 40 500 Td <0011002200330044> Tj ET")
+    objs[5] = (b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts "
+               b"[<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X >>] >>")
+    code, r, _ = run(write(tmp_path, "unmapped.pdf", build(objs)))
+    assert r["pages_without_text"] == [1], r
+    note = r["text_note"]
+    assert note.endswith("(Page 1 shows text in a font whose letters cannot be read as text.)"), note
+
+
+@pytest.mark.parametrize("top, low", [
+    ((40, b"Total"), (300, b"5,000 pcs")),                                   # the value far past its label
+    ((40, b"Please note that the final responsibility rests with you, our customer."), (60, b"Confirmed by")),
+    ((40, b"27.2x17.5mm"), (50, b"Front")),                                  # a dimension is no label
+    ((40, b"Edge"), (40, b"Back:")),                                         # a heading ending in ":" is no value
+], ids=["far", "small print", "dimension", "heading"])
+def test_a_small_line_over_a_larger_one_is_paired_only_as_a_label_and_its_value(tmp_path, top, low):
+    rows = [(top[0], 500, 6.5, top[1]), (low[0], 486, 8.5, low[1])]
+    r, lines = lines_of(tmp_path, placed(rows))
+    assert lines == [top[1].decode(), low[1].decode()], lines
+
+
+def test_fonts_past_the_files_cap_read_as_nothing(tmp_path):
+    """FONTS_MAX fonts are built for a file's text; text in more reads as nothing (each font is built at a cost)."""
+    mod = load_module()
+    n = mod.FONTS_MAX + 10
+    fonts = b" ".join(b"/G%d 5 0 R" % i if i % 2 else b"/G%d 6 0 R" % i for i in range(n))
+    objs = text_page({}, [b"x"])
+    objs[3] = objs[3].replace(b"/Font << /F1 5 0 R >>", b"/Font << " + fonts + b" >>")
+    objs[4] = stream(b"", b"BT 40 500 Td " + b"".join(b"/G%d 9 Tf (A) Tj " % i for i in range(n)) + b"ET")
+    objs[6] = (b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /Name /X%d >>")
+    for i in range(n):  # each font its own object
+        objs[100 + i] = HELVETICA
+    objs[3] = objs[3].replace(fonts, b" ".join(b"/G%d %d 0 R" % (i, 100 + i) for i in range(n)))
+    code, r, _ = run(write(tmp_path, "fonts.pdf", build(objs)))
+    shown = "".join(r["sheet_text"][0]["lines"]).replace(" ", "")
+    assert shown == "A" * mod.FONTS_MAX, (len(shown), shown[:40])
+
+
+def test_a_cid_fonts_width_range_is_kept_as_a_range():
+    """/W [0 69999 500] is one range, looked up per code, never 70,000 widths (review 15 #3)."""
+    mod = load_module()
+    font = mod.Font(_Doc(), {"Subtype": mod.Name("Type0"), "DescendantFonts": [{"W": [0, 999, 250, 1000, [400, 600]],
+                                                                               "DW": 1000}]})
+    assert font.width(b"\x00\x05") == 0.25 and font.width(b"\x03\xe8") == 0.4 and font.width(b"\x03\xe9") == 0.6
+    assert font.width(b"\x07\xd0") == 1.0 and len(font.widths) == 2 and font.width_ranges == [(0, 999, 0.25)]
+
+
+def test_fonts_that_share_a_tounicode_map_read_it_once(tmp_path):
+    """Review 15 #3: each font built its own copy of a shared map. A map is read once per object."""
+    mod = load_module()
+    cmap = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <0000> <FFFF> "
+            b"endcodespacerange 1 beginbfrange <0000> <FFFF> <0041> endbfrange endcmap end end")
+    objs = text_page({}, [b"x"])
+    objs[3] = objs[3].replace(b"/Font << /F1 5 0 R >>", b"/Font << /F1 5 0 R /F2 6 0 R >>")
+    font = (b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [8 0 R] "
+            b"/ToUnicode 7 0 R >>")
+    objs.update({5: font, 6: font, 7: stream(b"", cmap), 8: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X >>"})
+    doc = mod.Document(build(objs))
+    page = doc.pages()[0]
+    reader = mod.TextReader(doc)
+    one, two = reader.font(page.get("Resources"), "F1"), reader.font(page.get("Resources"), "F2")
+    assert one is not two and one.cmap is two.cmap and len(doc.cmaps) == 1
+
+
+def test_an_object_outside_the_content_streams_is_charged_to_the_meter():
+    """Review 15 #4: objects were parsed with no budget. Each item of an object read is charged to the file's meter."""
+    mod = load_module()
+    objs = text_page({}, [b"x"])
+    objs[9] = b"[" + b"0 " * 100000 + b"]"
+    doc = mod.Document(build(objs))
+    before = doc.work
+    assert len(doc.get(mod.Ref((9, 0)))) == 100000 and doc.work - before >= 100000 * mod.ITEM_COST

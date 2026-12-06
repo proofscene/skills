@@ -9,7 +9,8 @@ damaged table rebuilt from the objects) and reports:
   - every font and whether it is embedded
   - the job number (the link code to use) with the line it is on, and on a Proofscene Proof Kit sheet the effects
     written beside its numbered lines
-  - the pages whose words are drawn as outlines or an image (pages_without_text), which hold no text to read
+  - the pages whose words are drawn as outlines or an image (pages_without_text), or most of them
+    (pages_with_little_text), and the watermarks, headers and footers a PDF marks as artifacts, set apart
   - the checklist of what a proof sheet carries, from Proofscene's guide (each item a question to answer from the
     text, which the check itself does not answer), and last the sheet's text, line by line in reading order
     (sheet_text, with a Proof Kit sheet's legend set apart as kit_legend)
@@ -26,6 +27,7 @@ import math
 import os
 import re
 import sys
+import time
 import zlib
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -42,12 +44,20 @@ UPLOAD_MAX = 32 * 1024 * 1024  # what the Proofscene API takes
 READ_MAX = 128 * 1024 * 1024  # what this check reads
 STREAM_MAX = 64 * 1024 * 1024  # one decoded stream
 DECODE_BUDGET = 512 * 1024 * 1024  # everything decoded from one file
-# the work of reading a file's content streams: every step the scanner takes (a token, a run of spaces or comments,
-# a run of stray delimiters, an array or dictionary item, a step through a string) costs STEP_COST, and every byte it
-# moves over costs 1, so no stream, however it is built, is read for longer than a few seconds
+# one meter for everything the check reads in a file: every step a reader takes (a token, a run of spaces or
+# comments, a run of stray delimiters, a step through a string, a cross-reference entry) costs STEP_COST, an array or
+# dictionary item or a font map's entry ITEM_COST, every byte moved over 1 (bytes a regular expression skips in one
+# match, a quarter), and decoding a stream a byte in eight; so no file, however it is built, is read for long
 STEP_COST = 16
 ITEM_COST = 4 * STEP_COST  # an array or dictionary item: a value read by a call of its own, four times a step's time
-WORK_MAX = 32 * 1000 * 1000
+WORK_MAX = 32 * 1000 * 1000  # where reading the pages' text stops
+METER_MAX = 48 * 1000 * 1000  # where all reading stops (the rest keeps the pages' sizes and fonts readable)
+WALL_MAX = 15.0  # seconds: a backstop for any reading the meter prices too low; the reading stops there too
+DICT_MAX = 100 * 1000  # entries in one dictionary
+NAME_MAX = 127  # bytes kept of one name (the PDF's own limit)
+FONTS_MAX = 256  # fonts built for the text of one file
+CMAP_MAX = 100 * 1000  # entries (codes and ranges) read from one ToUnicode map
+XREF_MAX = 1000 * 1000  # cross-reference entries read from one section or stream
 TEXT_MAX = 20 * 1000  # characters of text read per page (the largest real proof sheet seen holds 3,326)
 FILE_TEXT_MAX = 100 * 1000  # characters of text read per file
 STRING_MAX = 1024 * 1024  # bytes kept of one string in a page's contents (the rest is skipped)
@@ -147,11 +157,24 @@ LITERAL_RUN = re.compile(rb"[^()\\]+")
 
 
 def charge(cost, amount):
-    """Spend content-stream work (cost is the Document, or None outside content streams)."""
+    """Spend work from the file's meter (cost is the Document; None reads unmetered, as tests of one part do). The
+    meter stops the reading at its limit, and at WALL_MAX seconds whatever the work says."""
     if cost is not None:
         cost.work += amount
-        if cost.work > WORK_MAX:
-            raise PDFError("the content streams take more work to read than one file may")
+        if cost.work > cost.limit:
+            if cost.limit >= METER_MAX and not cost.stopped:
+                cost.stopped = "work"
+            raise PDFError("the file takes more work to read than one check may")
+        cost.ticks += 1
+        if not cost.ticks & 255 and time.monotonic() > cost.deadline:
+            cost.stopped = "time"
+            cost.work = max(cost.work, METER_MAX) + 1  # spent: every reader stops
+            raise PDFError("the file takes longer to read than one check may")
+
+
+def spent(doc):
+    """The file's meter is spent: loops over many objects stop."""
+    return doc.work > doc.limit
 
 
 def parse_literal(data, pos, keep=STRING_MAX, cost=None):
@@ -208,11 +231,27 @@ def parse_literal(data, pos, keep=STRING_MAX, cost=None):
     return bytes(out), pos
 
 
-def parse_name(data, pos):
+def parse_name(data, pos, cost=None):
+    """A /Name: its token found in one step and charged a quarter a byte; only its first NAME_MAX bytes are kept,
+    their #xx escapes decoded with a split (a long run of escapes is never decoded one by one)."""
     m = TOKEN_RE.match(data, pos)
-    raw = m.group(0) if m else b""
-    raw = re.sub(rb"#([0-9A-Fa-f]{2})", lambda h: bytes([int(h.group(1), 16)]), raw)
-    return Name(raw.decode("latin-1")), pos + (len(m.group(0)) if m else 0)
+    end = m.end() if m else pos
+    charge(cost, STEP_COST + (end - pos) // 4)
+    raw = data[pos:min(end, pos + 3 * NAME_MAX)]
+    if b"#" in raw:
+        parts = raw.split(b"#")
+        out = [parts[0]]
+        for part in parts[1:]:
+            hexd = part[:2]
+            if len(hexd) == 2 and all(ch in HEX_DIGITS for ch in hexd):
+                out.append(bytes.fromhex(hexd.decode("ascii")) + part[2:])
+            else:
+                out.append(b"#" + part)
+        raw = b"".join(out)
+    return Name(raw[:NAME_MAX].decode("latin-1")), end
+
+
+HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
 
 
 def parse_value(data, pos, depth=0, cost=None):
@@ -225,17 +264,19 @@ def parse_value(data, pos, depth=0, cost=None):
         raise PDFError("unexpected end of data")
     c = data[pos:pos + 1]
     if c == b"/":
-        return parse_name(data, pos + 1)
+        return parse_name(data, pos + 1, cost)
     if c == b"(":
         return parse_literal(data, pos + 1, cost=cost)
     if c == b"<":
         if data[pos + 1:pos + 2] == b"<":
             pos += 2
-            d = {}
+            d, n = {}, 0
             while True:
                 charge(cost, ITEM_COST)
                 pos = skip_ws(data, pos, cost)
                 if pos >= len(data):
+                    if cost is not None and cost.capped:  # (a dictionary or array inside was cut: keep what was read)
+                        return d, pos
                     raise PDFError("unterminated dictionary")
                 if data[pos:pos + 2] == b">>":
                     return d, pos + 2
@@ -249,6 +290,11 @@ def parse_value(data, pos, depth=0, cost=None):
                     d[str(key)] = None
                     continue
                 val, pos = parse_value(data, pos, depth + 1, cost)
+                n += 1
+                if n > DICT_MAX:  # longer than any real dictionary: the entries read are kept, the rest is not read
+                    if cost is not None:
+                        cost.capped = True
+                    return d, len(data)
                 d[str(key)] = val
         end = data.find(b">", pos)
         if end < 0:
@@ -266,14 +312,18 @@ def parse_value(data, pos, depth=0, cost=None):
             charge(cost, ITEM_COST)
             pos = skip_ws(data, pos, cost)
             if pos >= len(data):
+                if cost is not None and cost.capped:
+                    return arr, pos
                 raise PDFError("unterminated array")
             if data[pos:pos + 1] == b"]":
                 return arr, pos + 1
             val, pos = parse_value(data, pos, depth + 1, cost)
             if isinstance(val, Keyword) and val in ("endobj", "stream", "obj"):
                 raise PDFError("unterminated array")
-            if len(arr) >= ARRAY_MAX:
-                raise PDFError("an array with more than %d items" % ARRAY_MAX)
+            if len(arr) >= ARRAY_MAX:  # longer than any real array: the items read are kept, the rest is not read
+                if cost is not None:
+                    cost.capped = True
+                return arr, len(data)
             arr.append(val)
     if c in (b"]", b">", b")", b"{", b"}"):
         return Keyword(c.decode("latin-1")), pos + 1
@@ -460,7 +510,9 @@ class Document(object):
         self.cache = {}
         self.objstm = {}
         self.decoded = 0
-        self.work = 0  # content-stream work spent, file-wide (WORK_MAX)
+        self.reset_meter()
+        self.cmaps = {}  # ToUnicode maps read, by their object: fonts that share one read it once
+        self.cid_widths = {}  # CID widths read, by their descendant font's object
         self.rebuilt = False
         self.version = None
         m = re.match(rb"\s*%PDF-(\d\.\d)", data[:1024]) or re.search(rb"%PDF-(\d\.\d)", data[:1024])
@@ -475,6 +527,12 @@ class Document(object):
         root = self.get(self.trailer.get("Root"))
         if isinstance(root, dict) and isinstance(root.get("Version"), Name):
             self.version = str(root["Version"])
+
+    def reset_meter(self):
+        """The file's meter: work spent reading it, all of it (charge), its limit (WORK_MAX while the pages' text is
+        read, METER_MAX otherwise), the time it stops at, and why it stopped ("work" or "time"), if it did."""
+        self.work, self.limit, self.ticks, self.stopped, self.capped = 0, METER_MAX, 0, None, False
+        self.deadline = time.monotonic() + WALL_MAX
 
     # -- cross-reference
     def _read_xref(self):
@@ -512,7 +570,7 @@ class Document(object):
             while True:
                 pos = skip_ws(data, pos)
                 if data.startswith(b"trailer", pos):
-                    trailer, _ = parse_value(data, pos + 7)
+                    trailer, _ = parse_value(data, pos + 7, cost=self)
                     if not isinstance(trailer, dict):
                         raise PDFError("bad trailer")
                     return trailer
@@ -522,7 +580,8 @@ class Document(object):
                 start, count = int(m.group(1)), int(m.group(2))
                 pos = m.end()
                 entry = re.compile(rb"\s*(\d{1,10})\s+(\d{1,5})\s+([nf])")
-                for k in range(count):
+                for k in range(min(count, XREF_MAX)):
+                    charge(self, STEP_COST // 4)
                     e = entry.match(data, pos)
                     if not e:
                         raise PDFError("bad xref entry")
@@ -547,13 +606,15 @@ class Document(object):
         step = sum(w)
         if step == 0:
             raise PDFError("bad /W")
-        pos = 0
+        pos = seen = 0
         for start, count in zip(index[0::2], index[1::2]):
             if not (isinstance(start, int) and isinstance(count, int)):
                 raise PDFError("bad /Index")
             for k in range(count):
-                if pos + step > len(raw):
+                if pos + step > len(raw) or seen >= XREF_MAX:  # (past any real file's objects: the rest is not read)
                     break
+                seen += 1
+                charge(self, STEP_COST // 4)
                 f = []
                 p = pos
                 for width in w:
@@ -579,17 +640,25 @@ class Document(object):
         self.xref, self.cache, self.objstm = {}, {}, {}
         data = self.data
         for m in re.finditer(rb"(?<![0-9])(\d{1,10})[\x00\t\n\x0c\r ]+(\d{1,5})[\x00\t\n\x0c\r ]+obj\b", data):
+            try:
+                charge(self, STEP_COST)
+            except PDFError:
+                break
             self.xref[int(m.group(1))] = ("n", m.start())
         trailer = {}
         for m in re.finditer(rb"trailer[\x00\t\n\x0c\r ]*<<", data):
             try:
-                t, _ = parse_value(data, m.start() + 7)
+                t, _ = parse_value(data, m.start() + 7, cost=self)
             except PDFError:
+                if spent(self):
+                    break
                 continue
             if isinstance(t, dict):
                 trailer.update({k: v for k, v in t.items() if k in ("Root", "Info", "Encrypt", "ID")})
         streams = []
         for num, entry in list(self.xref.items()):
+            if spent(self):
+                break
             try:
                 obj = self._parse_at(entry[1])
             except (PDFError, ValueError, IndexError, TypeError, RecursionError):
@@ -613,6 +682,8 @@ class Document(object):
         self.trailer = trailer
         if "Root" not in trailer:
             for num in sorted(self.xref):
+                if spent(self):
+                    break
                 obj = self.get(Ref((num, 0)))
                 if isinstance(obj, dict) and obj.get("Type") == "Catalog":
                     self.trailer["Root"] = Ref((num, 0))
@@ -624,7 +695,7 @@ class Document(object):
         m = OBJ_RE.match(data, offset)
         if not m:
             raise PDFError("no object at offset %d" % offset)
-        val, pos = parse_value(data, m.end())
+        val, pos = parse_value(data, m.end(), cost=self)
         if isinstance(val, dict):
             p = skip_ws(data, pos)
             if data.startswith(b"stream", p):
@@ -650,6 +721,7 @@ class Document(object):
                         end -= 2
                     elif data[end - 1:end] in (b"\n", b"\r"):
                         end -= 1
+                charge(self, STEP_COST + (end - p) // 8)
                 return Stream(val, data[p:end])
         return val
 
@@ -663,6 +735,7 @@ class Document(object):
         n, first = stm.dict.get("N"), stm.dict.get("First")
         if not (isinstance(n, int) and isinstance(first, int)) or n < 0 or first < 0:
             raise PDFError("bad object stream")
+        charge(self, STEP_COST + min(first, len(raw)) // 4 + STEP_COST * min(n, len(raw)))
         nums = [int(x) for x in re.findall(rb"(?<!\d)\d{1,10}(?!\d)", raw[:first])[:2 * n]]
         pairs = list(zip(nums[0::2], nums[1::2]))
         self.objstm[num] = (raw, [(obj, i) for i, (obj, _) in enumerate(pairs)], first, pairs)
@@ -691,7 +764,7 @@ class Document(object):
                     if entry[2] >= len(pairs):
                         obj = None
                     else:
-                        obj, _ = parse_value(raw, first + pairs[entry[2]][1])
+                        obj, _ = parse_value(raw, first + pairs[entry[2]][1], cost=self)
             except (PDFError, ValueError, IndexError, TypeError, RecursionError):
                 obj = None
             self.cache[num] = obj
@@ -732,6 +805,7 @@ class Document(object):
                 return b""  # image codecs: nothing here needs the pixels
             if len(data) > limit:
                 raise _too_big(limit)
+            charge(self, STEP_COST + len(data) // 8)
             self.decoded += len(data)
             if self.decoded > DECODE_BUDGET:
                 raise PDFError("the file unpacks to more than %d MB" % (DECODE_BUDGET // (1024 * 1024)))
@@ -924,10 +998,55 @@ def cmap_blocks(data, begin, end):
         pos = j + len(end)
 
 
-def parse_cmap(data):
-    """A ToUnicode CMap: code bytes -> text, and the code lengths its codespace ranges use."""
-    cmap, lengths = {}, set()
+class CodeMap(object):
+    """A ToUnicode map: single codes in a dict, ranges kept as ranges and looked up by bisection (a range of 65,536
+    codes is one entry, never 65,536)."""
+
+    def __init__(self):
+        self.single, self.ranges, self.starts = {}, {}, {}
+
+    def add_range(self, size, lo, hi, dst):
+        self.ranges.setdefault(size, []).append((lo, hi, dst))
+
+    def done(self):
+        for size in self.ranges:
+            self.ranges[size].sort(key=lambda r: r[0])
+            self.starts[size] = [r[0] for r in self.ranges[size]]
+
+    def get(self, code):
+        text = self.single.get(code)
+        spans = self.ranges.get(len(code)) if text is None else None
+        if not spans:
+            return text
+        n = int.from_bytes(code, "big")
+        k = bisect.bisect_right(self.starts[len(code)], n) - 1
+        for lo, hi, dst in spans[max(0, k - 7):k + 1][::-1]:  # (ranges that overlap: the nearest that holds n)
+            if lo <= n <= hi:
+                if isinstance(dst, list):
+                    return dst[n - lo] if n - lo < len(dst) else None
+                base, width = dst
+                try:
+                    return (base + n - lo).to_bytes(width, "big").decode("utf-16-be", "replace")
+                except OverflowError:
+                    return None
+        return None
+
+    def __contains__(self, code):
+        return self.get(code) is not None
+
+    def __len__(self):
+        return len(self.single) + sum(hi - lo + 1 for spans in self.ranges.values() for lo, hi, _ in spans)
+
+    def sizes(self):
+        return {len(k) for k in self.single} | set(self.ranges)
+
+
+def parse_cmap(data, cost=None):
+    """A ToUnicode CMap: code bytes -> text (a CodeMap), and the code lengths its codespace ranges use. Each code,
+    range and destination read is charged to the file's meter, and a map holds at most CMAP_MAX of them."""
+    cmap, lengths, left = CodeMap(), set(), CMAP_MAX
     for block in cmap_blocks(data, b"begincodespacerange", b"endcodespacerange"):
+        charge(cost, STEP_COST + len(block) // 4)
         for lo in re.findall(rb"<([0-9A-Fa-f]+)>\s*<[0-9A-Fa-f]+>", block):
             if len(lo) <= CODE_HEX_MAX:
                 lengths.add((len(lo) + 1) // 2)
@@ -940,37 +1059,40 @@ def parse_cmap(data):
             return ""
 
     for block in cmap_blocks(data, b"beginbfchar", b"endbfchar"):
+        charge(cost, STEP_COST + len(block) // 4)
         for src, dst in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]*)>", block):
+            if left <= 0:
+                break
             if len(src) > CODE_HEX_MAX:
                 continue
-            cmap[bytes.fromhex((src + b"0" * (len(src) % 2)).decode())] = text(dst)
-    budget = 200000
+            charge(cost, ITEM_COST)
+            left -= 1
+            cmap.single[bytes.fromhex((src + b"0" * (len(src) % 2)).decode())] = text(dst)
     for block in cmap_blocks(data, b"beginbfrange", b"endbfrange"):
+        charge(cost, STEP_COST + len(block) // 4)
         for lo, hi, rest in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*"
                                        rb"(<[0-9A-Fa-f]*>|\[(?:\s*<[0-9A-Fa-f]*>)*\s*\])", block):
+            if left <= 0:
+                break
             if len(lo) > CODE_HEX_MAX or len(hi) > CODE_HEX_MAX:
                 continue
             size = (len(lo) + 1) // 2
             a, b = int(lo, 16), int(hi, 16)
-            if b < a or b - a > 65535 or budget <= 0:
+            if b < a or b - a > 65535:
                 continue
-            budget -= b - a + 1
             if rest.startswith(b"["):
-                dsts = re.findall(rb"<([0-9A-Fa-f]*)>", rest)
-                for i, code in enumerate(range(a, b + 1)):
-                    if i < len(dsts):
-                        cmap[code.to_bytes(size, "big")] = text(dsts[i])
+                dsts = [text(d) for d in re.findall(rb"<([0-9A-Fa-f]*)>", rest)[:min(b - a + 1, left)]]
+                charge(cost, ITEM_COST * (1 + len(dsts)))
+                left -= 1 + len(dsts)
+                cmap.add_range(size, a, b, dsts)
             else:
+                charge(cost, ITEM_COST)
+                left -= 1
                 start = bytes.fromhex((rest[1:-1] + b"0" * (len(rest[1:-1]) % 2)).decode()) or b"\x00"
-                base = int.from_bytes(start, "big")
-                for i, code in enumerate(range(a, b + 1)):
-                    try:
-                        val = (base + i).to_bytes(len(start), "big").decode("utf-16-be", "replace")
-                    except OverflowError:
-                        break
-                    cmap[code.to_bytes(size, "big")] = val
+                cmap.add_range(size, a, b, (int.from_bytes(start, "big"), len(start)))
+    cmap.done()
     if not lengths:
-        lengths = {len(k) for k in cmap} or {1}
+        lengths = cmap.sizes() or {1}
     return cmap, sorted(lengths, reverse=True)
 
 
@@ -1045,16 +1167,24 @@ class Font(object):
 
     def __init__(self, doc, font):
         self.cmap, self.lengths, self.table = None, [1], None
+        meter = doc if hasattr(doc, "work") else None  # (a test's stand-in document has no meter)
+        charge(meter, ITEM_COST)
         font = doc.get(font)
         font = font if isinstance(font, dict) else {}
         self.two_byte = font.get("Subtype") == "Type0"
         self.private = private_use_table(str(doc.get(font.get("BaseFont")) or ""))
-        tu = doc.get(font.get("ToUnicode"))
-        if isinstance(tu, Stream):
+        ref = font.get("ToUnicode")
+        tu = doc.get(ref)
+        cmaps = getattr(doc, "cmaps", {})
+        if isinstance(ref, Ref) and ref in cmaps:
+            self.cmap, self.lengths = cmaps[ref]
+        elif isinstance(tu, Stream):
             try:
-                self.cmap, self.lengths = parse_cmap(doc.decode(tu))
+                self.cmap, self.lengths = parse_cmap(doc.decode(tu), meter)
             except (PDFError, ValueError):
                 self.cmap = None
+            if isinstance(ref, Ref) and self.cmap is not None:
+                cmaps[ref] = (self.cmap, self.lengths)
         self.utf16 = False
         if self.cmap is None and self.two_byte:
             self.lengths = [2]
@@ -1095,35 +1225,42 @@ class Font(object):
                         code += 1
             self.table = table
         self.widths, self.default = {}, 0.5
+        self.width_ranges, self.width_starts = [], []  # (first, last, width): a range of widths, never expanded
         try:
-            self._read_widths(doc, font)
+            self._read_widths(doc, font, meter)
         except (PDFError, ValueError, TypeError, IndexError):
             pass
         # a one-byte code's width, looked up by the byte itself
         self.byte_width = tuple(self.widths.get(i, self.default) for i in range(256)).__getitem__
 
-    def _read_widths(self, doc, font):
+    def _read_widths(self, doc, font, meter=None):
         def num(v):
             v = doc.get(v)
             return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
         if self.two_byte:
             kids = doc.get(font.get("DescendantFonts"))
-            desc = doc.get(kids[0]) if isinstance(kids, list) and kids else {}
+            ref = kids[0] if isinstance(kids, list) and kids else None
+            read = getattr(doc, "cid_widths", {})
+            if isinstance(ref, Ref) and ref in read:  # fonts that share one descendant read its widths once
+                self.widths, self.width_ranges, self.width_starts, self.default = read[ref]
+                return
+            desc = doc.get(ref) if ref is not None else {}
             desc = desc if isinstance(desc, dict) else {}
             dw = num(desc.get("DW"))
             self.default = (dw if dw is not None else 1000.0) / 1000.0
             w = doc.get(desc.get("W"))
             w = w if isinstance(w, list) else []
-            # every width set counts against one budget, whatever the ranges say: a range that runs backwards, starts
-            # below 0 or reaches past the budget ends the reading
-            i, budget = 0, WIDTHS_MAX
+            # every width and range set counts against one budget: a range that runs backwards or starts below 0
+            # ends the reading, and a range is kept as a range (0 69999 500 is one entry, not 70,000)
+            i, budget, ranges = 0, WIDTHS_MAX, []
             while i + 1 < len(w) and budget > 0:
                 first, nxt = num(w[i]), doc.get(w[i + 1])
                 if first is None or not 0 <= first < 1e9:
                     break
                 first = int(first)
                 if isinstance(nxt, list):
+                    charge(meter, ITEM_COST * min(len(nxt), budget))
                     for k, v in enumerate(nxt[:budget]):
                         v = num(v)
                         if v is not None:
@@ -1134,11 +1271,14 @@ class Font(object):
                     last, v = num(nxt), num(w[i + 2]) if i + 2 < len(w) else None
                     if last is None or v is None or not first <= last < 1e9:
                         break
-                    count = min(int(last) - first + 1, budget)
-                    for cid in range(first, first + count):
-                        self.widths[cid] = v / 1000.0
-                    budget -= count
+                    charge(meter, ITEM_COST)
+                    ranges.append((first, int(last), v / 1000.0))
+                    budget -= 1
                     i += 3
+            ranges.sort()
+            self.width_ranges, self.width_starts = ranges, [r[0] for r in ranges]
+            if isinstance(ref, Ref):
+                read[ref] = (self.widths, self.width_ranges, self.width_starts, self.default)
             return
         scale = 0.001
         if font.get("Subtype") == "Type3":
@@ -1164,8 +1304,9 @@ class Font(object):
             while i < len(raw):
                 for n in self.lengths:
                     code = raw[i:i + n]
-                    if code in self.cmap:
-                        yield code, self.cmap[code].translate(self.private) if self.private else self.cmap[code]
+                    text = self.cmap.get(code)
+                    if text is not None:
+                        yield code, text.translate(self.private) if self.private else text
                         i += n
                         break
                 else:
@@ -1183,7 +1324,13 @@ class Font(object):
             yield code, chr(point) if point and not 0xD800 <= point < 0xE000 else ""
 
     def width(self, code):
-        return self.widths.get(int.from_bytes(code, "big"), self.default)
+        n = int.from_bytes(code, "big")
+        w = self.widths.get(n)
+        if w is None and self.width_ranges:
+            k = bisect.bisect_right(self.width_starts, n) - 1
+            if k >= 0 and n <= self.width_ranges[k][1]:
+                w = self.width_ranges[k][2]
+        return self.default if w is None else w
 
     def decode(self, raw):
         return "".join(t for _, t in self.codes(raw))
@@ -1216,10 +1363,15 @@ STRAY_RE = re.compile(rb"[)>]+")  # bytes no token starts with: read as one run
 # segments of a path: each up to six numbers and the operator that builds it (m, l, c, v, y, re, h), at most 32 to a
 # match, every number and operator bounded, so one match reads a bounded stretch and a run of numbers is linear
 PATH_SEGMENT_RE = re.compile(rb"(?:(?:[-+]?(?:\d{1,24}(?:\.\d{0,24})?|\.\d{1,24})[\x00\t\n\x0c\r ]+){0,6}"
-                             rb"(?:[mlcvyh]|re)(?=[\x00\t\n\x0c\r /\[(<%]|$)[\x00\t\n\x0c\r ]*){1,32}")
-PATH_START = frozenset(b"%c" % ch for ch in b"0123456789+-.mlcvyhr")
+                             rb"(?:re|rg|RG|[mlcvyhfFSsBbnWgGkKwJjMi]\*?)(?=[\x00\t\n\x0c\r /\[(<%]|$)"
+                             rb"[\x00\t\n\x0c\r ]*){1,32}")
+# (the segments a run of artwork holds: building a path, painting or clipping it, its colour and its line; none of
+# them shows text, so the run is read in one match; a paint among them marks the page as drawn)
+PATH_START = frozenset(b"%c" % ch for ch in b"0123456789+-.mlcvyhrRfFSsBbnWgGkKwJjMi")
+PAINT_IN_RUN = re.compile(rb"(?<![A-Za-z])(?:[fFSsBb]\*?|sh)(?=[\x00\t\n\x0c\r /\[(<%]|$)")
 # the operators that paint: a page that uses them and shows no text draws its words as outlines or an image
 PAINTS = frozenset((b"f", b"F", b"f*", b"S", b"s", b"B", b"B*", b"b", b"b*", b"sh", b"Do", b"BI"))
+PATH_OPS = frozenset((b"m", b"l", b"c", b"v", b"y", b"re", b"h"))
 
 
 class TextReader(object):
@@ -1236,6 +1388,8 @@ class TextReader(object):
         self.file_left = FILE_TEXT_MAX
         self.full = False
         self.drew = False  # the page paints something: a path, an image or a form
+        self.drawn = self.unread = 0
+        self.artifacts, self.marked = [], []
         self.runs = []
 
     def font(self, resources, name):
@@ -1244,6 +1398,11 @@ class TextReader(object):
         ref = fonts.get(str(name)) if isinstance(fonts, dict) else None
         key = ref[0] if isinstance(ref, Ref) else id(ref)
         if key not in self.fonts:
+            if len(self.fonts) >= FONTS_MAX:  # past the file's fonts: text in more reads as nothing
+                key = "past FONTS_MAX"
+                if key not in self.fonts:
+                    self.fonts[key] = Font(self.doc, {"Subtype": Name("Type0")})
+                return self.fonts[key]
             self.fonts[key] = Font(self.doc, ref)
         return self.fonts[key]
 
@@ -1252,11 +1411,17 @@ class TextReader(object):
         (x0, y0, x1, y1, size, ux, uy, text); self.full says the page's or the file's text limit was reached."""
         self.chars = 0
         self.runs = []
+        self.artifacts = []  # (runs of text marked as an artifact)
+        self.marked = []  # the marked-content tags open (BMC, BDC ... EMC)
         self.drew = False
+        self.drawn = 0  # bytes of path data read: the drawing on the page
+        self.unread = 0
         self.limit = max(0, min(TEXT_MAX, self.file_left))
+        self.doc.limit = WORK_MAX  # the pages' text stops at WORK_MAX; the rest of the meter is kept for the facts
         try:
             self.read(contents, resources)
         finally:
+            self.doc.limit = METER_MAX
             self.full = self.chars >= self.limit or self.doc.work > WORK_MAX
             self.file_left -= self.chars
 
@@ -1295,7 +1460,11 @@ class TextReader(object):
         end = mul(tm, gs["ctm"])
         norm = math.hypot(end[0], end[1]) or 1.0
         if text.strip():
-            self.runs.append((x, y, end[4], end[5], size, end[0] / norm, end[1] / norm, text))
+            # text marked as an artifact (a watermark, a header or footer Acrobat adds) is set apart from the sheet's
+            (self.artifacts if self.marked.count("Artifact") else self.runs).append(
+                (x, y, end[4], end[5], size, end[0] / norm, end[1] / norm, text))
+        elif raw:
+            self.unread += 1  # glyphs shown that read as no text: a font with no map to its characters
 
     def read(self, contents, resources, depth=0, seen=None, gs=None):
         doc = self.doc
@@ -1325,6 +1494,10 @@ class TextReader(object):
         while pos < n:
             if doc.work > WORK_MAX or self.chars >= self.limit:
                 return
+            doc.ticks += 1
+            if not doc.ticks & 1023 and time.monotonic() > doc.deadline:  # (the meter's clock, for steps not charged)
+                doc.stopped, doc.work = "time", max(doc.work, METER_MAX) + 1
+                return
             start = pos
             c = data[pos:pos + 1]
             if c in (b"(", b"<", b"/", b"["):
@@ -1332,8 +1505,8 @@ class TextReader(object):
                     val, pos = parse_value(data, pos, cost=doc)
                     w = BLANKS_RE.match(data, pos)  # the spaces after it are part of the step
                     end = w.end() if w else pos
-                    # (a string's, array's or dictionary's bytes were charged as they were read)
-                    charge(doc, STEP_COST + (pos - start if isinstance(val, Name) else 0) + end - pos)
+                    # (a name's, string's, array's or dictionary's bytes were charged as they were read)
+                    charge(doc, STEP_COST + end - pos)
                     pos = end
                 except PDFError:
                     return
@@ -1346,9 +1519,13 @@ class TextReader(object):
             m = SPACE_RE.match(data, pos) or STRAY_RE.match(data, pos)
             if not m and not operands and c in PATH_START:  # (a segment starts where an operator ended)
                 m = PATH_SEGMENT_RE.match(data, pos)
+                if m:
+                    self.drawn += m.end() - pos
+                    if not self.drew and PAINT_IN_RUN.search(data, pos, m.end()):
+                        self.drew = True
             if m:
                 pos = m.end()
-                doc.work += STEP_COST + pos - start
+                doc.work += STEP_COST + (pos - start) // 4  # (bytes one match moves over cost a quarter each)
                 continue
             m = CONTENT_TOKEN.match(data, pos)
             if not m:
@@ -1373,6 +1550,14 @@ class TextReader(object):
             op = tok
             if op in PAINTS:
                 self.drew = True
+            elif op in PATH_OPS:
+                self.drawn += pos - start
+            elif op in (b"BMC", b"BDC"):
+                tag = next((v for v in operands if isinstance(v, Name)), "")
+                if len(self.marked) < 64:
+                    self.marked.append(str(tag))
+            elif op == b"EMC" and self.marked:
+                self.marked.pop()
             if op == b"BI":
                 end = re.compile(rb"[\x00\t\n\x0c\r ]EI(?=[\x00\t\n\x0c\r ]|$)").search(data, pos)
                 skipped = (end.end() if end else n) - pos
@@ -1581,11 +1766,32 @@ def layout_rows(runs):
     return rows
 
 
+# a page with little text: fewer than 3 lines or 40 letters, among 20 kB of path data (some 500 segments)
+LITTLE_LINES, LITTLE_LETTERS, LITTLE_DRAWN = 3, 40, 20000
+
+
+def pages_have(numbers, verb="have"):
+    """"Page 2 has", "Pages 2, 3 have" (verb: have, hold, show)."""
+    one = {"have": "has", "hold": "holds", "show": "shows"}[verb]
+    return "Page%s %s %s" % ("s" if len(numbers) > 1 else "", ", ".join(str(n) for n in numbers),
+                             verb if len(numbers) > 1 else one)
+
+
+LABEL_MAX = 32  # characters: a label is a word or three ("Metallic edge foil"), not a line of text
+
+
+def is_label(text):
+    """A short run of words, mostly letters: "Edge color" is a label, a line of small print or "27.2x17.5mm" is not."""
+    return len(text) <= LABEL_MAX and 2 * sum(ch.isalpha() for ch in text) >= len(text)
+
+
 def labels_with_values(lined):
     """A block's rows, each label set small over its value read with it: a row of small labels directly over a row of
-    larger values that start where they do ("Material   Thickness" over "Cherry wood   1.8 mm") gives a row per label
-    ("Material   Cherry wood", "Thickness   1.8 mm"). A table's header over rows that go on alike stays a header. The
-    words are the sheet's; only the reading order changes."""
+    larger values, each value in its label's column (from the label's start to the next label's, or for the last
+    label to just past its end, a colour swatch before it or not: "Edge color   Metallic edge foil" over "White   No")
+    gives a row per label ("Edge color   White", "Metallic edge foil   No"). A label is a short run of words, and a
+    value is no label itself: a line of small print, a dimension or a heading ending in ":" is not paired. A table's
+    header over rows that go on alike stays a header. The words are the sheet's; only the reading order changes."""
     out, i = [], 0
     while i < len(lined):
         if i + 1 < len(lined):
@@ -1593,7 +1799,8 @@ def labels_with_values(lined):
             body = i + 2 < len(lined) and len(lined[i + 2][1]) == len(low) and all(  # the next row goes on like it
                 abs(a[0] - b[0]) <= 0.5 * b[2] and abs(a[2] - b[2]) <= 0.1 * b[2] for a, b in zip(lined[i + 2][1], low))
             if not body and len(top) == len(low) and abs(y0 - y1) <= 3 * max(c[2] for c in top) and all(
-                    abs(a[0] - b[0]) <= 0.5 * a[2] and a[2] < 0.9 * b[2] for a, b in zip(top, low)):
+                    is_label(a[3]) and not b[3].endswith(":") and a[2] < 0.9 * b[2] and a[0] - 0.5 * a[2] <= b[0] <
+                    (top[k + 1][0] if k + 1 < len(top) else a[1] + 3 * a[2]) for k, (a, b) in enumerate(zip(top, low))):
                 out.extend([a, b] for a, b in zip(top, low))
                 i += 2
                 continue
@@ -1614,7 +1821,9 @@ def column_blocks(items, depth=0):
     """A page's strings (in one direction) split into the columns it is set in, left to right: at a gutter no string
     crosses from top to bottom, when both sides hold several lines and few of their baselines line up. Lines that do
     line up across a gutter are a table's rows ("Material:   350gsm") and stay rows; a side panel beside the artwork
-    (a kit's "Material" over "Cherry wood") reads as its own block, each label over its value."""
+    (a kit's "Material" over "Cherry wood") reads as its own block, each label over its value. Two sides with as many
+    lines each, starting together and drifting steadily apart (labels and values set as two frames whose leading
+    differs), are a table too: each value is read on its own label's line."""
     live = [it for it in items if tidy(it[4])]
     if len(live) < 2 * COLUMN_ROWS_MIN or depth > 8:
         return [items]
@@ -1630,6 +1839,15 @@ def column_blocks(items, depth=0):
     for _, cut in sorted(gutters, reverse=True)[:GUTTERS_TRIED]:  # the widest first
         a = sorted({round(it[0], 1) for it in live if it[1] < cut})
         b = sorted({round(it[0], 1) for it in live if it[1] >= cut})
+        drift = [y - z for y, z in zip(b, a)]
+        if (len(a) == len(b) >= 3 and abs(drift[-1]) <= tol and max(abs(d) for d in drift) > tol and
+                (all(x <= y + exact_tol for x, y in zip(drift, drift[1:])) or
+                 all(x + exact_tol >= y for x, y in zip(drift, drift[1:])))):
+            # labels and values set as two frames whose leading differs: as many lines each, starting together and
+            # drifting steadily apart; each value is set on its own label's baseline, the n-th with the n-th
+            onto = dict(zip(b, a))
+            return column_blocks([(onto.get(round(it[0], 1), it[0]),) + tuple(it[1:]) if it[1] >= cut else it
+                                  for it in items], depth + 1)
         if min(len(a), len(b)) < COLUMN_ROWS_MIN:
             continue
         small, big = (a, b) if len(a) <= len(b) else (b, a)
@@ -1776,7 +1994,7 @@ def check(path):
     if doc.rebuilt:
         report["repaired"] = True
     infos, fonts, seen_fonts = [], [], set()
-    sheet_text, effects, lines, kit_pages, no_text = [], [], [], [], []
+    sheet_text, effects, lines, kit_pages, no_text, few, unreadable = [], [], [], [], [], [], []
     reader = TextReader(doc)
     read_once = {}  # pages that show the same contents with the same resources read the same: read once
     keys = {}
@@ -1811,6 +2029,7 @@ def check(path):
         if key not in read_once:
             if reader.file_left <= 0 or doc.work > WORK_MAX:  # the file's text or work limit is reached: the rest of
                 truncated = True                               # the pages are not read
+                sheet_text.append({"page": i, "lines": [], "not_read": True})
                 continue
             try:
                 reader.page(page.get("Contents"), page.get("Resources"))
@@ -1818,6 +2037,8 @@ def check(path):
                 pass
             rows = layout_rows(reader.runs)
             reader.runs = []  # laid out: the page's strings are dropped before the next page is read
+            arts = ["   ".join(c[3] for c in row)[:LINE_MAX] for row in layout_rows(reader.artifacts)][:PAGE_LINES_MAX]
+            reader.artifacts = []
             kit = is_kit_page(rows)
             page_effects, legend = [], []
             if kit:  # the kit's legend is set aside: a key to every effect the kit offers, not the sheet's own
@@ -1832,15 +2053,27 @@ def check(path):
                     break
                 text.append(line)
                 chars += len(line)
-            read_once[key] = (text, cut, kit, page_effects, reader.drew, legend)
-        text, cut, kit, page_effects, drew, legend = read_once[key]
+            letters = sum(ch.isalpha() for line in text for ch in line)
+            # a page that paints (or shows glyphs that read as nothing) and holds no text: its words are outlines, an
+            # image or a font with no map to its letters; one with a line or two among much drawing, most of them
+            blank = not text and bool(reader.drew or reader.unread or arts)
+            little = (bool(text) and (len(text) < LITTLE_LINES or letters < LITTLE_LETTERS)
+                      and reader.drawn >= LITTLE_DRAWN)
+            read_once[key] = (text, cut, kit, page_effects, blank, little, reader.unread > 0, legend, arts)
+        text, cut, kit, page_effects, blank, little, unread, legend, arts = read_once[key]
         entry = {"page": i, "lines": text}
         if legend:
             entry["kit_legend"] = legend
+        if arts:
+            entry["artifacts"] = arts  # a watermark, header or footer the PDF marks as no part of the page's content
         if cut:
             entry["truncated"] = truncated = True
-        elif drew and not text:  # a page that paints but holds no text: its words are outlines or an image
+        elif blank:
             no_text.append(i)
+            if unread:
+                unreadable.append(i)
+        elif little:
+            few.append(i)
         sheet_text.append(entry)
         lines.extend((i, line) for line in text)
         if kit:
@@ -1879,14 +2112,21 @@ def check(path):
         report["fonts_not_embedded"] = not_embedded
 
     report["text_found"] = any(re.search(r"\w", line) for _, line in lines)
+    said = []
     if no_text:
         report["pages_without_text"] = no_text
-        which = "No page has a text layer" if len(no_text) == len(pages) else "Page%s %s ha%s no text layer" % (
-            "s" if len(no_text) > 1 else "", ", ".join(str(n) for n in no_text), "ve" if len(no_text) > 1 else "s")
-        report["text_note"] = (which + ": its words are drawn as outlines or an image, so the checklist cannot be "
-                               "answered from sheet_text there. Look at the pages themselves (open the PDF, or a "
-                               "picture of it), or ask the person to confirm each checklist item: nothing is missing "
-                               "just because sheet_text is empty.")
+        said.append(("No page has a text layer" if len(no_text) == len(pages) else "%s no text layer" % pages_have(
+            no_text)) + ": its words are drawn as outlines or an image")
+    if few:
+        report["pages_with_little_text"] = few
+        said.append("%s only a line or two of text among much drawing: %s other words may well be outlines or an image"
+                    % (pages_have(few, "hold"), "their" if len(few) > 1 else "its"))
+    if said:
+        report["text_note"] = ("; ".join(said) + ", so the checklist cannot be answered from sheet_text there. Look at "
+                               "the pages themselves (open the PDF, or a picture of it), or ask the person to confirm "
+                               "each checklist item: nothing is missing just because sheet_text is empty or lacks it."
+                               + (" (%s text in a font whose letters cannot be read as text.)" % pages_have(
+                                   unreadable, "show") if unreadable else ""))
     sheet = {}
     jobs, where = job_numbers(lines)
     if jobs:
@@ -1902,8 +2142,14 @@ def check(path):
         sheet["kit_effects"] = effects
     report["sheet"] = sheet
     report["sheet_text"] = sheet_text
-    if truncated:
+    if truncated or doc.stopped or doc.capped:
         report["sheet_text_truncated"] = True
+        report["sheet_text_note"] = (
+            ("The check stopped reading after %d seconds" % WALL_MAX if doc.stopped == "time" else
+             "Parts of this file are larger than one check reads" if doc.capped and not truncated else
+             "The check read as much of this file as one check may")
+            + ": text past the cut on a page marked truncated, and every page marked not_read, was not read. Look at "
+              "those pages before calling a block missing.")
     report["checklist_source"] = CHECKLIST_SOURCE
     report["checklist"] = CHECKLIST
 
@@ -1936,7 +2182,7 @@ def check(path):
         "demo": "https://proofscene.com/demo/?ref=" + REF,
     }
     # the facts first, then the questions and the sheet's text (the longest part), so a reader cut short keeps the facts
-    for key in ("checklist_source", "checklist", "sheet_text", "sheet_text_truncated"):
+    for key in ("checklist_source", "checklist", "sheet_text_truncated", "sheet_text_note", "sheet_text"):
         if key in report:
             report[key] = report.pop(key)
     return report, 8 if not report["fits_upload"] else 0

@@ -460,8 +460,10 @@ def test_every_content_stream_byte_counts_against_one_work_budget(tmp_path, name
     assert path.stat().st_size < 100 * 1024
     spent = isolated("report, code = pre.check(%r)\nassert code == 0, report\n"
                      "assert report['sheet']['job_number'] == 'PS-2610-ALD-01', report['sheet']\n"
-                     "assert len(report['sheet_text']) == %d and report['sheet_text_truncated'] is True, report"
-                     % (str(path), pages))
+                     "assert len(report['sheet_text']) == %d, report\n"
+                     # (a run of stray brackets is one match, a quarter a byte: read whole; the rest spend the budget)
+                     "assert report.get('sheet_text_truncated') is (True if %r != 'paren' else None), report"
+                     % (str(path), pages, name))
     assert spent < 5, "%s, %d pages: %.1f s" % (name, pages, spent)
 
 
@@ -559,3 +561,195 @@ def test_the_api_script_reads_hostile_text_in_linear_time(tmp_path, name):
 
 if __name__ == "__main__":
     print(json.dumps(slowest(sys.argv[1], int(sys.argv[2]))))
+
+
+# ---------------------------------------------------------------- round 15: one meter for everything the check reads
+
+JOB_LINE = b"BT /F1 9 Tf 40 500 Td (Job ID: PS-2610-ALD-01) Tj ET\n"
+HELVETICA_OBJ = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+
+
+def fonts_pdf(count, shared=True):
+    """Review 15 #3: `count` Type0 fonts, each selected with Tf (nothing shown in them), their ToUnicode maps three
+    ranges of 65,536 three-byte codes and their descendant's /W one range of 70,000 widths: shared by every font, or
+    each font its own. Building them cost 0.15 s and 37 MB a font (40 fonts: 6 s and 1.5 GB)."""
+    from test_proof_preflight import build, stream
+    cmap = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <000000> <FFFFFF> "
+            b"endcodespacerange 3 beginbfrange <000000> <00FFFF> <0041> <010000> <01FFFF> <0041> <020000> <02FFFF> "
+            b"<0041> endbfrange endcmap end end")
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            5: HELVETICA_OBJ}
+    fonts, body, n = [b"/F1 5 0 R"], [JOB_LINE], 10
+    for i in range(count):
+        if shared:
+            tu, desc = 6, 7
+        else:
+            tu, desc, n = n, n + 1, n + 2
+        if not shared or i == 0:
+            objs[tu] = stream(b"", cmap)
+            objs[desc] = b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /X /W [0 69999 500] >>"
+        objs[n] = (b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [%d 0 R] "
+                   b"/ToUnicode %d 0 R >>" % (desc, tu))
+        fonts.append(b"/G%d %d 0 R" % (i, n))
+        body.append(b"BT /G%d 9 Tf ET\n" % i)
+        n += 1
+    objs[3] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << " + b" ".join(fonts) +
+               b" >> >> /Contents 4 0 R >>")
+    objs[4] = stream(b"", b"".join(body))
+    return build(objs)
+
+
+def resources_pdf(megabytes, distinct=False):
+    """Review 15 #4: the page's Resources dictionary carries megabytes of junk entries after its /Font, in an object
+    stream (a 97 KB file held 63 MB of them and took 61 s, every entry parsed with no budget)."""
+    from test_proof_preflight import build, stream
+    count = int(megabytes * 1024 * 1024 / 8)
+    junk = b"".join(b"/k%d 0 " % i for i in range(count)) if distinct else b"/a 0 " * count
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources 4 0 R /Contents 5 0 R >>",
+            4: b"<< /Font << /F1 6 0 R >> " + junk + b">>", 5: stream(b"", JOB_LINE), 6: HELVETICA_OBJ}
+    return build(objs, xref="stream")
+
+
+def names_pdf(in_array):
+    """Review 15 #6: one name of 20 million #xx escapes (60 MB in a 62 KB file), alone or as items of an array; each
+    escape was decoded by a Python callback (9 s, 1.9 GB)."""
+    from test_proof_preflight import build, stream, text_page
+    name = b"/" + b"#41" * (20 * 1000 * 1000)
+    body = JOB_LINE + ((b"[" + (name[:3 * 100000] + b" ") * 200 + b"]") if in_array else name)
+    objs = text_page({}, [b"x"])
+    objs[4] = stream(b"", body)
+    return build(objs)
+
+
+def xref_stream_pdf():
+    """A cross-reference stream of one-byte entries (/W [1 0 0]) claiming 64 million objects: every entry is a step."""
+    from test_proof_preflight import build, text_page
+    import zlib
+    data = bytearray(build(text_page({}, [b"Job ID: PS-2610-ALD-01"])))
+    raw = zlib.compress(b"\x00" * (60 * 1024 * 1024), 9)
+    start = len(data)
+    data += (b"99 0 obj\n<< /Type /XRef /Size 64000000 /W [1 0 0] /Root 1 0 R /Filter /FlateDecode /Length %d >>\n"
+             b"stream\n" % len(raw)) + raw + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % start
+    return bytes(data)
+
+
+def heavy_pages_pdf(pages, megabytes):
+    """Review 15 #5: `pages` pages each drawing `megabytes` of vector paths, the job line on page 1 and the sign-off
+    block on the last page (12 pages of 3 MB were read to page 8, and pages 9 to 12 left out without a word)."""
+    import random
+    from test_proof_preflight import build, stream
+    rnd = random.Random(1)
+    parts, size = [], 0
+    while size < megabytes * 1024 * 1024:
+        part = "%.2f %.2f m %.2f %.2f l %.2f %.2f l h f\n" % tuple(rnd.uniform(0, 800) for _ in range(6))
+        parts.append(part)
+        size += len(part)
+    art = "".join(parts).encode()
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 5: HELVETICA_OBJ}
+    kids = []
+    for i in range(pages):
+        text = JOB_LINE if i == 0 else (b"BT /F1 9 Tf 40 60 Td (Approved by: ________   Approved / Changes / New "
+                                        b"proof) Tj ET\n" if i == pages - 1 else b"")
+        objs[10 + 2 * i] = stream(b"", art + text)
+        objs[11 + 2 * i] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 5 0 R >> "
+                            b">> /Contents %d 0 R >>" % (10 + 2 * i))
+        kids.append(b"%d 0 R" % (11 + 2 * i))
+    objs[2] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count %d >>" % pages
+    return build(objs)
+
+
+def arrays_pdf(objects=40, items=500 * 1000):
+    """Review 15 #4: objects outside the content streams, read with no budget: `objects` fonts the page selects with Tf,
+    each with a /Widths array of half a million numbers in an object stream (each parsed in a second or so)."""
+    from test_proof_preflight import build, stream
+    fonts = b" ".join(b"/G%d %d 0 R" % (i, 100 + i) for i in range(objects))
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources 4 0 R /Contents 5 0 R >>",
+            4: b"<< /Font << /F1 6 0 R " + fonts + b" >> >>",
+            5: stream(b"", JOB_LINE + b"".join(b"BT /G%d 9 Tf (a) Tj ET\n" % i for i in range(objects))),
+            6: HELVETICA_OBJ}
+    for i in range(objects):
+        objs[100 + i] = (b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 0 /LastChar 255 "
+                         b"/Widths %d 0 R >>" % (200 + i))
+        objs[200 + i] = b"[" + b"0 " * items + b"]"
+    return build(objs, xref="stream")
+
+
+METERED = {
+    "40 arrays of half a million items": arrays_pdf,
+    "40 fonts sharing their maps": lambda: fonts_pdf(40),
+    "400 fonts sharing their maps": lambda: fonts_pdf(400),
+    "400 fonts with maps of their own": lambda: fonts_pdf(400, shared=False),
+    "4 MB of Resources entries": lambda: resources_pdf(4),
+    "63 MB of Resources entries": lambda: resources_pdf(63),
+    "4 MB of distinct Resources entries": lambda: resources_pdf(4, distinct=True),
+    "a 60 MB name": lambda: names_pdf(False),
+    "an array of long names": lambda: names_pdf(True),
+    "a cross-reference stream of 60 million entries": xref_stream_pdf,
+}
+
+
+@pytest.mark.parametrize("name", sorted(METERED))
+def test_every_reading_of_a_file_is_metered(tmp_path, name):
+    """Review 15 #3, #4 and #6: building fonts, parsing objects outside the content streams and decoding names cost
+    no budget. Every reading primitive now charges the file's one meter: each file is checked in seconds, its job line
+    read, and when a cap or the meter stops the reading the report says so."""
+    path = tmp_path / "metered.pdf"
+    path.write_bytes(METERED[name]())
+    assert path.stat().st_size < 2 * 1024 * 1024, path.stat().st_size
+    spent = isolated("report, code = pre.check(%r)\nassert code == 0, report\n"
+                     "assert report['sheet']['job_number'] == 'PS-2610-ALD-01', report.get('sheet')\n"
+                     "if report.get('sheet_text_truncated'):\n"
+                     "    assert report['sheet_text_note'].endswith('Look at those pages before calling a block "
+                     "missing.'), report" % str(path))
+    assert spent < 5, "%s: %.1f s" % (name, spent)
+
+
+@pytest.mark.parametrize("name", ["400 fonts with maps of their own", "63 MB of Resources entries", "a 60 MB name"])
+def test_a_metered_file_is_read_in_bounded_memory(tmp_path, name):
+    """Fonts keep their maps' and widths' ranges as ranges (a range of 65,536 codes is one entry); a dictionary or a
+    name past its cap is not kept; a decoded stream is held once, with at most a copy while it is unpacked."""
+    path = tmp_path / "metered.pdf"
+    path.write_bytes(METERED[name]())
+    bound = "32 * 1024 * 1024" if "fonts" in name else "2.5 * pre.STREAM_MAX"
+    isolated("import tracemalloc\ntracemalloc.start()\nreport, code = pre.check(%r)\n"
+             "peak = tracemalloc.get_traced_memory()[1]\nassert peak < %s, peak" % (str(path), bound), timeout=300)
+
+
+@pytest.mark.parametrize("name", ["comment", "nest"])
+def test_the_meter_stops_the_reading_at_its_wall_clock_backstop(tmp_path, name):
+    """Whatever the work says, the reading stops at WALL_MAX seconds, in the content reader's own steps (comments) and
+    in every charged step (a string's): what was read is kept and the report says so."""
+    path = tmp_path / "slow.pdf"
+    path.write_bytes(content_work_pdf(name, 8))  # (its job line comes first)
+    spent = isolated("pre.WALL_MAX = 0.05\nreport, code = pre.check(%r)\nassert code == 0, report\n"
+                     "assert report['sheet_text_truncated'] is True, report\n"
+                     "assert report['sheet_text_note'].startswith('The check stopped reading after'), report\n"
+                     "assert report['sheet']['job_number'] == 'PS-2610-ALD-01', report['sheet']" % str(path))
+    assert spent < 2, spent
+
+
+def test_pages_past_the_cut_are_listed_and_the_flag_comes_before_the_text(tmp_path):
+    """Review 15 #5: pages after the file's cut vanished from sheet_text, and sheet_text_truncated printed last. Each
+    page past the cut has an entry marked not_read, and the flag and its note come before sheet_text."""
+    path = tmp_path / "heavy.pdf"
+    path.write_bytes(heavy_pages_pdf(6, 12))
+    isolated("pre.WORK_MAX = 12 * 1000 * 1000\nreport, code = pre.check(%r)\nassert code == 0, report\n"
+             "pages = report['sheet_text']\nassert [p['page'] for p in pages] == [1, 2, 3, 4, 5, 6], pages\n"
+             "assert any(p.get('not_read') for p in pages) and pages[-1].get('not_read') is True, pages\n"
+             "keys = list(report)\n"
+             "assert keys.index('sheet_text_truncated') < keys.index('sheet_text_note') < keys.index('sheet_text')"
+             % str(path), timeout=300)
+
+
+def test_a_proof_of_twelve_heavy_pages_is_read_to_its_last_page(tmp_path):
+    """Review 15 #5: bytes a regular expression moves over in one match (a run of path segments) cost a quarter each,
+    so 12 pages of 3 MB of vector art are read to the sign-off block on page 12."""
+    path = tmp_path / "heavy.pdf"
+    path.write_bytes(heavy_pages_pdf(12, 3))
+    spent = isolated("report, code = pre.check(%r)\nassert code == 0, report\n"
+                     "assert 'sheet_text_truncated' not in report, report.get('sheet_text_note')\n"
+                     "assert any('Approved by:' in l for l in report['sheet_text'][-1]['lines']), report['sheet_text']"
+                     % str(path))
+    assert spent < 5, spent

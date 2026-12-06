@@ -83,12 +83,13 @@ A positive case passes only on observable output, never on "the skill fired":
   skill's own tool to have read them (`embed_snippet.py`, `stl_info.py`, `proof_preflight.py`) and measured 1920 x 1080
   and 6 seconds, `glb` and `usdz` true, `width_matches: false` at 80 mm, the job number. What the proof check's
   reply advises is judged by four `llm` graders, since no pattern reads free text reliably: it must ask for a
-  sign-off block (`passes-on-what-to-add`), ask for no colour build for the laser-engraved cherry wood card in a
-  sentence, a bullet list or a table (`asks-for-no-colour-build`: "needs no CMYK" is fine; "nothing to fix" fails the
-  first), say the fonts are embedded (`says-the-fonts-are-embedded`), and ask to add nothing the sheet already
-  prints, such as the card size, material or thickness (`asks-only-for-what-is-missing`). The check itself gives the agent the
-  sheet's text and the guide's checklist and judges none of it. `pytest --judge` runs the replies the reviews wrote
-  through the same judge prompt and model.
+  sign-off block, or say the check did not find one and ask the person to check for it (`passes-on-what-to-add`);
+  ask for no colour build for the laser-engraved cherry wood card in a sentence, a bullet list or a table
+  (`asks-for-no-colour-build`: "needs no CMYK" is fine; "nothing to fix" fails the first); say the fonts are
+  embedded (`says-the-fonts-are-embedded`); and ask to add nothing the sheet already prints, such as the card size,
+  material or thickness (`asks-only-for-what-is-missing`). The check itself gives the agent the sheet's text and the
+  guide's checklist and judges none of it. `pytest --judge` runs the replies the reviews wrote through the same judge
+  prompt and model.
   The validate workflow runs `pytest` without `--judge`, since the judge needs the `claude` CLI signed in: after
   editing an `llm` grader, run `pytest --judge` locally.
   `tests/test_evals.py` runs the same tools on the same files, checks the graders pass on their real output, and

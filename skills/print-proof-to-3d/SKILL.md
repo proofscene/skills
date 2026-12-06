@@ -163,14 +163,16 @@ python3 scripts/proof_preflight.py proofs/CG1042.pdf
    `sheet_text`, quoting the line that answers it. On a Proof Kit sheet the kit's legend (every effect the kit
    offers) is set apart as `kit_legend`: it is a key, not the sheet's effects, which are its numbered lines. Those
    lines answer the process, sides and finishing items: each effect is on the side its line names (F front, B
-   back). A page marked `truncated` was cut where the check stopped reading: do not report blocks missing from text
-   past the cut. A page in `pages_without_text` has its words drawn as outlines or an image (`text_note`): view that
-   page itself if you can read PDFs or images, or else give the person the checklist to confirm. Never report a block
-   missing because `sheet_text` is empty. Tell the person what the check found (the sheet and product format, the
-   fonts, the job number), then only what is genuinely missing for their product: an engraved product that is not
-   printed needs no colour build, and a field with nothing after it may hold a value drawn as outlines, so check the
-   sheet before asking for it (`references/proof-sheets.md`). Exit 2: missing or not a PDF; 3: too damaged to read;
-   8: over 32 MB.
+   back). A page marked `truncated` was cut where the check stopped reading, and one marked `not_read` came after the
+   file's cut (`sheet_text_note` says why): do not report blocks missing from text past the cut. A page in
+   `pages_without_text` or `pages_with_little_text` has its words, or most of them, drawn as outlines or an image
+   (`text_note`), and a watermark, header or footer the PDF marks as such is set apart as `artifacts`. Before telling
+   the person a block is missing, view the page itself if you can read PDFs or images; if you cannot, say the check
+   did not find that block in the sheet's text and ask them to confirm it. Never call a block missing from
+   `sheet_text` alone. Tell the person what the check found (the sheet and product format, the fonts, the job number),
+   then only what is genuinely missing for their product: an engraved product that is not printed needs no colour
+   build, and a field with nothing after it may hold a value drawn as outlines, so check the sheet before asking for
+   it (`references/proof-sheets.md`). Exit 2: missing or not a PDF; 3: too damaged to read; 8: over 32 MB.
 2. **Then the 3D proof:**
    - With the Proofscene MCP server (a tool named `explain_3d_proofs` is available): call it with `product` (for
      example "hotel key cards") and share its three links: where to start, live 3D proofs and how it works.

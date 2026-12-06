@@ -63,12 +63,18 @@ class Result:
         return json.loads(self.out)
 
 
+# the local stand-ins are reached directly: a proxy a VPN sets for the machine (in the environment, or Windows'
+# system proxy, which urllib does not bypass for 127.0.0.1) never carries a test's call to them
+LOCAL_NO_PROXY = {"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
+
+
 @pytest.fixture
 def run(tmp_path):
     """Run a skill script as the agent would: a list of arguments, a clean environment, the temp folder as cwd."""
 
     def _run(name, *args, key=None, base=None, cwd=None, env_extra=None, timeout=120):
         env = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_")}
+        env.update(LOCAL_NO_PROXY)
         if key is not None:
             env["PROOFSCENE_API_KEY"] = key
         if base is not None:
