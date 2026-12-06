@@ -78,6 +78,7 @@ def test_a_folder_beside_a_twice_shown_one_is_turned_back(script, value, expect)
 
 def test_every_folder_the_mount_table_shows_twice_is_refused(monkeypatch):
     for mod in (em, lw):
+        monkeypatch.setattr(mod, "GIT_BASH_REWRITES", True)  # as on Windows, where Git Bash rewrites arguments
         monkeypatch.setattr(mod, "_msys_roots", lambda: [GIT])
         monkeypatch.setattr(mod, "_msys_mounts", lambda: [(GIT, "/"), (GIT + "usr/bin", "/bin"), (GIT + "usr/lib", "/lib"),
                                                           (GIT + "usr/share", "/usr/share"),  # at its own place: once

@@ -25,9 +25,9 @@ PRINT_WIDTHS = (50, 80, 100, 150, 200)
 
 # Limits sized for logo prints (a detailed logo is well under 500,000 triangles); a larger file is refused, not guessed.
 # Memory: the file is read as a stream and no triangle is kept. The edge check keeps one dictionary entry per distinct
-# corner and one 8-byte code per edge, so a mesh at these limits stays under 200 MB (measured on Windows, Python 3.13:
-# a 1,000,000-triangle binary STL peaks at 126 MB resident, a 1,000,000-triangle 3MF at 151 MB; tests/test_stl_memory.py
-# checks the budget).
+# corner and one 8-byte code per edge, so a mesh at these limits stays under 200 MB (on Windows, Python 3.13, a
+# 1,000,000-triangle binary STL peaks at 126 MB resident and a 1,000,000-triangle 3MF at 151 MB; tests/test_stl_memory.py
+# checks the budget on Windows, Linux and macOS).
 MAX_FILE_BYTES = 128 * 1024 * 1024      # the input file
 MAX_MEMBER_BYTES = 96 * 1024 * 1024     # the 3MF model part once unzipped
 MAX_ZIP_RATIO = 100                     # unzipped / zipped size, applied to model parts over 1 MiB
