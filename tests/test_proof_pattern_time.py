@@ -864,7 +864,9 @@ def test_a_reading_past_the_time_limit_is_stopped_and_what_arrived_is_kept(tmp_p
     # (a 16 KB block of art repeated: zlib packs it small, so the file stays a proof of a few hundred KB)
     art = corpus().art(__import__("random").Random(5), 60 * 1024 * 1024, unique=16 * 1024).encode("latin-1")
     path.write_bytes(first_page_then([art] * 3))
-    limit = round(allowed(1.5), 1)  # (on a slower computer page 1 needs longer to arrive)
+    # (not scaled to the computer: the meter ends the reading of these pages after some 4 s here, and as much later on
+    # a slower computer as a scaled limit would be, so only a limit well under it is sure to stop the worker first)
+    limit = 1.5
     code, r, spent = cli(path, "--time-limit", str(limit))
     assert code == 0 and r["sheet"]["job_number"] == "PS-2612-LIM-01", r.get("sheet")
     assert r["sheet_text"][0]["lines"][1].startswith("Approved by:"), r["sheet_text"][0]
