@@ -1742,11 +1742,11 @@ def test_files_in_hand_are_checked_when_the_time_for_downloads_is_gone(monkeypat
     got, skipped = fl.collect(cands, args, budget)
     assert [c["id"] for c, *_ in got] == ["s2"], skipped
     assert time.monotonic() - start < 3
-    assert budget.fetch_deadline == pytest.approx(budget.deadline - 0.3)
-    assert fl.Budget(90).deadline - fl.Budget(90).fetch_deadline == pytest.approx(2.0, abs=0.01)
+    assert budget.download_deadline == pytest.approx(budget.deadline - 0.3)
+    assert fl.Budget(90).deadline - fl.Budget(90).download_deadline == pytest.approx(2.0, abs=0.01)
     # and with the time for downloads already gone, a download is not started at all
     budget = fl.Budget(3)
-    budget.fetch_deadline = time.monotonic() - 0.01
+    budget.download_deadline = time.monotonic() - 0.01
     start = time.monotonic()
     got, skipped = fl.collect(cands, args, budget)
     assert [c["id"] for c, *_ in got] == ["s2"] and time.monotonic() - start < 0.5
@@ -1768,7 +1768,7 @@ def test_weighing_the_pictures_has_its_own_time_after_a_slow_read(monkeypatch):
     menu = "<nav>%s</nav>" % "".join('<img src="/i/menu-%d.png" alt="">' % i for i in range(60))
     page = ("<!doctype html><html><head><title>Acme Rockets</title></head><body>" + menu + HEADER_LOGO +
             "<main>" + "<p>%s</p>" % ("x" * 2000) * 600 + "</main></body></html>").encode()
-    monkeypatch.setattr(fl, "fetch", lambda url, *a, **k: ("https://acme-rockets.com/", "text/html", "utf-8", page))
+    monkeypatch.setattr(fl, "get_url", lambda url, *a, **k: ("https://acme-rockets.com/", "text/html", "utf-8", page))
     real = fl._PageParser.feed
     monkeypatch.setattr(fl._PageParser, "feed", lambda self, text: time.sleep(0.25) or real(self, text))
     budget = fl.Budget(4.0)

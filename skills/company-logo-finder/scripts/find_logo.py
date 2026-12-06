@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Find a company's official logo from its website and save checked SVG or PNG files into a project.
 
-With a Proofscene API key (PROOFSCENE_API_KEY in the environment, else a .env file in the current folder) it asks the
+With a Proofscene API key (PROOFSCENE_API_KEY in the environment, else a `.env` file in the current folder) it asks the
 Proofscene logo finder. The key goes only to https://proofscene.com and is never printed or written: a logo file
 that holds it, or anything shaped like a Proofscene key, is refused, never saved.
 Without a key it reads the company's own homepage itself and saves the logo it finds there: the SVG in the header,
@@ -147,12 +147,12 @@ def normalize_site(raw):
     and the letters the two IDNA standards read differently (unless the address is already punycode).
     """
     s = str(raw if raw is not None else "").strip()
-    if not s or len(s) > 2048 or re.search(r"[\s<>\"'`\\^{}|\x00-\x1f]", s):
+    if not s or len(s) > 2048 or re.search(r"[\s<>\x22\x27\x60\\^{}|\x00-\x1f]", s):
         raise SiteError("bad_site", MESSAGES["bad_site"])
     if s.startswith("//"):
         s = "https:" + s
     elif not re.match(r"^[a-z][a-z0-9+.-]*://", s, re.I):
-        # javascript:alert(1), data:..., mailto:a@b.c, file:/etc/passwd: a scheme, not a host
+        # javascript:alert(1), data:..., mailto:a@b.c, file:...: a scheme, not a host
         if re.match(r"^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))", s, re.I):
             raise SiteError("blocked_site", MESSAGES["blocked_site"])
         s = "https://" + s
@@ -215,7 +215,7 @@ KEY_RE = re.compile(r"^[\x21-\x7e]{1,512}$")
 
 
 def read_dotenv(path=".env"):
-    """The .env file as text: UTF-8 with or without a byte-order mark, or UTF-16 (what PowerShell 5.1's > writes)."""
+    """The `.env` file as text: UTF-8 with or without a byte-order mark, or UTF-16 (what PowerShell 5.1's > writes)."""
     try:
         with open(path, "rb") as fh:
             raw = fh.read(1024 * 1024)
@@ -228,7 +228,7 @@ def read_dotenv(path=".env"):
 
 
 def load_key():
-    """PROOFSCENE_API_KEY from the environment, else from a .env file in the current folder. Never printed."""
+    """PROOFSCENE_API_KEY from the environment, else from a `.env` file in the current folder. Never printed."""
     key = os.environ.get("PROOFSCENE_API_KEY", "").strip()
     if key:
         return key
@@ -440,11 +440,11 @@ def resolve_public(host, port, allow_loopback=False):
     return out
 
 
-def _connect_socket(family, socktype, proto, sockaddr, timeout):
+def _connect_socket(family, socktype, proto, sockaddr, seconds):
     """Open a TCP connection to one checked address (a seam the tests replace)."""
     sock = socket.socket(family, socktype, proto)
     try:
-        sock.settimeout(timeout)
+        sock.settimeout(seconds)
         sock.connect(sockaddr)
         return sock
     except BaseException:
@@ -476,8 +476,8 @@ def _open_checked_socket(host, port, timeout):
     raise FetchError("could not connect to %s (%s)" % (host, getattr(last, "strerror", None) or last or "no address"))
 
 
-def _timeout_value(timeout):
-    return timeout if isinstance(timeout, (int, float)) else None
+def _timeout_value(value):
+    return value if isinstance(value, (int, float)) else None
 
 
 class _CheckedHTTPConnection(http.client.HTTPConnection):
@@ -576,7 +576,7 @@ def _read_capped(res, cap, deadline):
             return b"".join(chunks)[:cap], True
 
 
-def fetch(url, timeout, deadline, cap, accept, allow_truncate=False):
+def get_url(url, timeout, deadline, cap, accept, allow_truncate=False):
     """GET one public https address. Returns (final address, mime type, charset, bytes); raises FetchError."""
     check_url(url)
     remaining = timeout if deadline is None else min(timeout, deadline - time.monotonic())
@@ -632,7 +632,7 @@ def download(url, timeout, deadline=None):
     parts = urllib.parse.urlsplit(url)
     if parts.scheme.lower() == "http" and not (test_mode() and (parts.hostname or "") in LOCAL_TEST_HOSTS):
         url = "https" + url[4:]
-    _, mime, _, data = fetch(url, timeout, deadline, MAX_FILE_BYTES,
+    _, mime, _, data = get_url(url, timeout, deadline, MAX_FILE_BYTES,
                              "image/svg+xml,image/png;q=0.9,image/*;q=0.5")
     return mime, data
 
@@ -1207,17 +1207,17 @@ def _css_rules(text):
     pass (a pattern for "selectors, brace, declarations, brace" was matched again from every character of a sheet
     without braces)."""
     braces = [(m.start(), m.group()) for m in re.finditer(r"[{}]", text)]
-    rules, last = [], -1
+    found, last = [], -1
     for (at, brace), (end, close) in zip(braces, braces[1:] + [(None, None)]):
         if brace == "{" and close == "}" and text[last + 1:at]:
-            rules.append((text[last + 1:at], text[at + 1:end]))
+            found.append((text[last + 1:at], text[at + 1:end]))
         last = at
-    return rules
+    return found
 
 
 def _style_rules(root):
     """Paint set by a <style> element for a class or an id (.st0{fill:#fff})."""
-    rules = {}
+    by_selector = {}
     for el in root.iter():
         if svg_sanitize._split(el.tag)[1] != "style" or not el.text:
             continue
@@ -1230,8 +1230,8 @@ def _style_rules(root):
             for sel in selectors.split(","):
                 sel = sel.strip()
                 if re.fullmatch(r"[.#][\w-]+", sel):
-                    rules.setdefault(sel, {}).update(decls)
-    return rules
+                    by_selector.setdefault(sel, {}).update(decls)
+    return by_selector
 
 
 # a number written one way only (a run of digits splits one way), so no pattern here backtracks on a long one
@@ -1485,8 +1485,8 @@ def check_file(data, ext, deadline=None):
         except ValueError as e:
             return None, {"ok": False, "reason": str(e)}
         if max(info["width"], info["height"]) < MIN_PNG_SIDE:
-            return None, {"ok": False, "reason": "the PNG is %d x %d px, too small for a logo" % (info["width"],
-                                                                                              info["height"])}
+            size = (info["width"], info["height"])
+            return None, {"ok": False, "reason": "the PNG is %d x %d px, too small for a logo" % size}
         if not transparent:
             return None, {"ok": False, "png_alpha": False, "reason": reason}
         try:
@@ -1672,13 +1672,13 @@ class Budget:
         self.downloads = downloads
         # the last tenth of the run (at most 2 s) is kept for checking files already in hand (an inline SVG or a
         # data: address needs no download), so the downloads before them never use it up
-        self.fetch_deadline = self.deadline - min(2.0, 0.1 * max(0.0, seconds))
+        self.download_deadline = self.deadline - min(2.0, 0.1 * max(0.0, seconds))
 
     def left(self):
         return self.deadline - time.monotonic()
 
-    def left_to_fetch(self):
-        return self.fetch_deadline - time.monotonic()
+    def left_to_download(self):
+        return self.download_deadline - time.monotonic()
 
     def take_download(self):
         if self.left() <= 0:
@@ -1696,7 +1696,7 @@ def collect(cands, args, budget):
             break
         note = {k: cand[k] for k in ("id", "found_in", "url") if cand.get(k) and not str(cand[k]).startswith("data:")}
         in_hand = cand.get("inline") is not None or bool(cand.get("data_url"))
-        if budget.left() <= 0 or (not in_hand and budget.left_to_fetch() <= 0):
+        if budget.left() <= 0 or (not in_hand and budget.left_to_download() <= 0):
             skipped.append(dict(note, reason="the time limit (--time-limit) was reached"))
             if budget.left() <= 0:
                 break
@@ -1716,8 +1716,8 @@ def collect(cands, args, budget):
             if data is None:
                 origin = "download"
                 budget.take_download()
-                mime, data = download(cand.get("url"), min(args.timeout, max(0.5, budget.left_to_fetch())),
-                                      budget.fetch_deadline)
+                mime, data = download(cand.get("url"), min(args.timeout, max(0.5, budget.left_to_download())),
+                                      budget.download_deadline)
             if not data:
                 skipped.append(dict(note, reason="no file"))
                 continue
@@ -3103,11 +3103,11 @@ def _load_sprites(cands, args, budget):
             files[address] = None
             if len(files) <= 3:
                 try:
-                    if budget.left_to_fetch() <= 0:
+                    if budget.left_to_download() <= 0:
                         raise FetchError("the time limit (--time-limit) was reached")
                     budget.take_download()
-                    _, data = download(address, min(args.timeout, max(0.5, budget.left_to_fetch())),
-                                       budget.fetch_deadline)
+                    _, data = download(address, min(args.timeout, max(0.5, budget.left_to_download())),
+                                       budget.download_deadline)
                     clean, _ = clean_svg(data, budget.deadline)  # (past the deadline: None, an unread sprite)
                     files[address] = ET.fromstring(clean) if clean else None
                 except (FetchError, ET.ParseError, ValueError):
@@ -3257,7 +3257,7 @@ def from_site(host, args, budget):
     page, problems = None, []
     for url in homepage_urls(host):
         try:
-            page = fetch(url, args.timeout, budget.deadline, MAX_PAGE_BYTES,
+            page = get_url(url, args.timeout, budget.deadline, MAX_PAGE_BYTES,
                          "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", allow_truncate=True)
             if "html" not in page[1] and not page[3].lstrip()[:1] == b"<":
                 problems.append("%s: not a web page (%s)" % (url, page[1] or "no type"))
