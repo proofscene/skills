@@ -16,6 +16,8 @@ The key the request carries picks the scenario, so one server covers every error
   k_poll502   every check of the reading after the first answers 502
   k_hang      every check of the reading after the first takes 5 s to answer
   k_weird     the reading reports a status the scripts do not know
+  k_late      as k_ok, but the reading is ready no sooner than 0.5 s after the PDF arrives (whatever the clock's
+              resolution, a wait shorter than that ends before it); k_latewarn the same, with warnings
   k_away      GET /api/v1/me redirects to another origin (localhost instead of 127.0.0.1)
   k_moved     GET /api/v1/me redirects within the same origin
 
@@ -386,7 +388,7 @@ def make_server():
                     return self.send_json(409, {"error": "link_attached"})
             jid = state.next_id("stj")
             state.jobs[jid] = {"id": jid, "status": "queued", "file_name": name, "file_size": len(body), "proof_id": proof_id,
-                               "reads": 0, "answered": 0, "key": key, "published": False}
+                               "reads": 0, "answered": 0, "key": key, "published": False, "made": time.time()}
             job = {k: state.jobs[jid][k] for k in ("id", "status", "file_name", "file_size", "proof_id")}
             return self.send_json(201, {"ok": True, "job": job})
 
@@ -399,7 +401,7 @@ def make_server():
                 out.update({"name": "AH-2611-KC-01", "faces": ["front", "back"],
                             "product": {"type": "card", "label": "Hotel key card", "material": "PVC", "thickness": 0.76,
                                         "size": [85.6, 54.0], "effects": ["gold foil", "magnetic stripe"]}})
-                if j["key"] == "k_warn":
+                if j["key"] in ("k_warn", "k_latewarn"):
                     out["warnings"] = ["The back artwork is close to the cut line."]
             if j["status"] == "error":
                 out.update({"error": "no_cut_line", "problem": {"message": "No cut line was found on the sheet.",
@@ -423,7 +425,9 @@ def make_server():
                 j["status"] = "archived"
                 return self.send_json(200, {"job": self.job_public(j)})
             j["answered"] += 1
-            if j["key"] != "k_slow":
+            if j["key"] in ("k_late", "k_latewarn") and time.time() - j["made"] < 0.5:
+                j["status"] = "running"
+            elif j["key"] != "k_slow":
                 if j["key"] == "k_fail" and j["answered"] >= 2:
                     j["status"] = "error"
                 elif j["answered"] == 1:

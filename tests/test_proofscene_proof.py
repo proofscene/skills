@@ -763,15 +763,16 @@ def published_as_sent(proof, route_flag, route_value):
 
 @pytest.mark.parametrize("route", ["reserved link", "link code"])
 def test_a_timed_out_send_goes_live_as_sent_through_its_printed_commands(run, api, PDF, tmp_path, route):
-    # the reading outlasts --wait-timeout: the printed wait, then what it prints, must publish exactly as sent
-    extra, flag, value = route_args(run, api, route, "k_ok")
+    # the reading outlasts --wait-timeout (k_late is ready no sooner than 0.5 s, so a 0.05 s wait always ends before
+    # it, even where the clock ticks every 15 ms): the printed wait, then what it prints, publish exactly as sent
+    extra, flag, value = route_args(run, api, route, "k_late")
     first = run("proofscene_proof", "send", "--file", PDF, "--publish", *extra, *LINK, "--wait-timeout", "0.05",
-                "--interval", "1", key="k_ok", base=api.url)
+                "--interval", "1", key="k_late", base=api.url)
     assert first.code == 9 and first.json["error"] == "wait_timeout", first.out
     assert is_command(first.json["next_args"][:4], "wait", first.json["job"]["id"]) and "--publish" in first.json["next_args"]
     assert keeps_every_option(first.json["next_args"], flag, value), first.json["next_args"]
     assert first.json["then_args"][2] == "publish" and keeps_every_option(first.json["then_args"], flag, value)
-    done = run_command(first.json["next_args"], "k_ok", api.url, tmp_path)
+    done = run_command(first.json["next_args"], "k_late", api.url, tmp_path)
     assert done.code == 0 and done.json["published"] is True, done.out + done.err
     assert published_as_sent(done.json["proof"], flag, value), done.json["proof"]
     assert done.json["check"]["asks_password"] is True
@@ -779,14 +780,14 @@ def test_a_timed_out_send_goes_live_as_sent_through_its_printed_commands(run, ap
 
 @pytest.mark.parametrize("route", ["reserved link", "link code"])
 def test_a_timed_out_send_with_warnings_goes_live_as_sent_once_confirmed(run, api, PDF, tmp_path, route):
-    extra, flag, value = route_args(run, api, route, "k_warn")
+    extra, flag, value = route_args(run, api, route, "k_latewarn")
     first = run("proofscene_proof", "send", "--file", PDF, "--publish", *extra, *LINK, "--wait-timeout", "0.05",
-                "--interval", "1", key="k_warn", base=api.url)
+                "--interval", "1", key="k_latewarn", base=api.url)
     assert first.code == 9, first.out
-    waited = run_command(first.json["next_args"], "k_warn", api.url, tmp_path)
+    waited = run_command(first.json["next_args"], "k_latewarn", api.url, tmp_path)
     assert waited.code == 10 and waited.json["needs_confirmation"] is True, waited.out
     assert waited.json["next_args"][-1] == "--yes" and keeps_every_option(waited.json["next_args"], flag, value)
-    done = run_command(waited.json["next_args"], "k_warn", api.url, tmp_path)
+    done = run_command(waited.json["next_args"], "k_latewarn", api.url, tmp_path)
     assert done.code == 0 and published_as_sent(done.json["proof"], flag, value), done.out
 
 
