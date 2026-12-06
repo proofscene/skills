@@ -126,13 +126,13 @@ def test_warnings_next_command_keeps_every_link_option(run, api, PDF, tmp_path):
     # client name and password (a bare "publish <job>" would make a public link on a random code)
     title, client, password = "Alder House key card", "Alder House & Co's", "harbor $1"
     r = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "AH-1", "--title", title, "--client",
-            client, "--password", password, "--no-check", *FAST, key="k_warn", base=api.url)
+            client, "--password", password, "--no-link-check", *FAST, key="k_warn", base=api.url)
     assert r.code == 10, r.out
     argv = r.json["next_args"]
     assert is_command(argv[:4], "publish", r.json["job"]["id"])
     for flag, value in (("--slug", "AH-1"), ("--title", title), ("--client", client), ("--password", password)):
         assert argv[argv.index(flag) + 1] == value
-    assert "--no-check" in argv and argv[-1] == "--yes"
+    assert "--no-link-check" in argv and argv[-1] == "--yes"
     p = run_command(argv, "k_warn", api.url, tmp_path)
     assert p.code == 0, p.out + p.err
     proof = p.json["proof"]
@@ -199,7 +199,7 @@ def test_the_one_line_command_runs_in_its_shell(run, api, PDF, tmp_path, line_mo
     env = {"MSYSTEM": "MINGW64" if line_mode == "posix" else ""}
     title, client, password = "Alder House & Co's \"best\" card", "O'Neil \u2018North\u2019 $HOME `x`", "harbor $1 ;&|"
     r = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "AH-9", "--title", title, "--client",
-            client, "--password", password, "--no-check", *FAST, key="k_warn", base=api.url, env_extra=env)
+            client, "--password", password, "--no-link-check", *FAST, key="k_warn", base=api.url, env_extra=env)
     assert r.code == 10, r.out
     line = r.json["next"]
     if line_mode == "powershell":
@@ -1079,3 +1079,11 @@ def test_a_protected_live_link_is_reused_only_for_the_title_and_client_given(run
 def test_the_printed_wait_keeps_the_callers_wait_timeout(run, api, PDF, given, carried):
     s = run("proofscene_proof", "send", "--file", PDF, *given, key="k_ok", base=api.url)
     assert s.code == 0 and option(s.json["next_args"], "--wait-timeout") == carried, s.json["next_args"]
+
+
+def test_the_link_check_option_says_what_it_skips(run):
+    """send, wait and publish open the published link to check it; --no-link-check skips that (it was --no-check, a
+    name that read as skipping any check)."""
+    for command in ("send", "wait", "publish"):
+        r = run("proofscene_proof", command, "--help")
+        assert r.code == 0 and "--no-link-check" in r.out and "--no-check " not in r.out, (command, r.out)

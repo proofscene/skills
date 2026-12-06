@@ -102,12 +102,12 @@ def normalize_site(raw):
     and the letters the two IDNA standards read differently (unless the address is already punycode).
     """
     s = str(raw if raw is not None else "").strip()
-    if not s or len(s) > 2048 or re.search(r"[\s<>\"'`\\^{}|\x00-\x1f]", s):
+    if not s or len(s) > 2048 or re.search(r"[\s<>\x22\x27\x60\\^{}|\x00-\x1f]", s):
         raise SiteError("bad_site", MESSAGES["bad_site"])
     if s.startswith("//"):
         s = "https:" + s
     elif not re.match(r"^[a-z][a-z0-9+.-]*://", s, re.I):
-        # javascript:alert(1), data:..., mailto:a@b.c, file:/etc/passwd: a scheme, not a host
+        # javascript:alert(1), data:..., mailto:a@b.c, file:...: a scheme, not a host
         if re.match(r"^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))", s, re.I):
             raise SiteError("blocked_site", MESSAGES["blocked_site"])
         s = "https://" + s
