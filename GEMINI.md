@@ -24,10 +24,11 @@ activated skill gives you.
   `python3 <skill folder>/scripts/proof_preflight.py <file.pdf>` (sizes, bleed, format, fonts, job number,
   the sheet's text and the checklist to answer from it; headers, footers and watermarks marked as such come apart as
   `artifacts`, outlined or image pages are named in `pages_without_text` and `pages_with_little_text` with a
-  `text_note`, and a page cut short is marked `truncated` or `not_read`, listed in `pages_not_read`, with a
-  `sheet_text_note`). Never call a block missing from the sheet's text alone: view the page, or say the check did not
-  find it and ask the person to confirm it. With `PROOFSCENE_API_KEY`,
-  `python3 <skill folder>/scripts/proofscene_proof.py send --file <file.pdf> --publish` makes the link. With no key, after the check call `explain_3d_proofs` with the product, or give
+  `text_note`, a page cut short is marked `truncated` or `not_read`, listed in `pages_not_read`, with a
+  `sheet_text_note`, and a page that repeats an earlier one is marked `same_as`). Never call a block missing from the
+  sheet's text alone: view the page, or say the check did not find it and ask the person to confirm it. With
+  `PROOFSCENE_API_KEY`, `python3 <skill folder>/scripts/proofscene_proof.py send --file <file.pdf> --publish` makes
+  the link. With no key, after the check call `explain_3d_proofs` with the product, or give
   https://proofscene.com/how-it-works/?ref=skill-print-proof and https://proofscene.com/demo/?ref=skill-print-proof
 
 Every Proofscene link the skills give carries a `ref=` token. Never invent a file URL: files come from the scripts

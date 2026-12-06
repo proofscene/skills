@@ -20,6 +20,8 @@ import time
 
 import pytest
 
+from test_proof_preflight import allowed  # (time bounds scaled to this computer's speed)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = [
     "skills/print-proof-to-3d/scripts/proof_preflight.py",
@@ -178,7 +180,7 @@ def test_pattern_ends_in_linear_time_on_hostile_input(rel, index, label):
         pytest.fail("%s: one hostile input ran past 120 s" % label)
     assert proc.returncode == 0, proc.stderr[-2000:]
     result = json.loads(proc.stdout)
-    assert result["seconds"] < LIMIT, result
+    assert result["seconds"] < allowed(LIMIT), result
 
 
 # ---------------------------------------------------------------- entry points: whole hostile inputs
@@ -250,7 +252,7 @@ def test_a_hostile_pdf_is_checked_in_seconds(tmp_path, name):
     except subprocess.TimeoutExpired:
         pytest.fail("%s: still running after 120 s" % name)
     spent = time.time() - t
-    assert spent < 10, "%s: %.1f s" % (name, spent)
+    assert spent < allowed(10), "%s: %.1f s" % (name, spent)
     assert "Traceback" not in proc.stderr, proc.stderr[-2000:]
     assert proc.stdout.lstrip().startswith("{"), (proc.returncode, proc.stdout[:300], proc.stderr[-300:])
 
@@ -306,7 +308,7 @@ SHEET_TEXTS = {
 def test_a_hostile_page_text_is_read_in_linear_time(name):
     text = SHEET_TEXTS[name]
     spent = isolated("pre.job_numbers([(1, line) for line in (%s).split('\\n')])\npre.tidy(%s)" % (text, text))
-    assert spent < 2, "%s: %.1f s" % (name, spent)
+    assert spent < allowed(2), "%s: %.1f s" % (name, spent)
 
 
 def kit_headings_pdf(pages, repeats=5000):
@@ -347,7 +349,7 @@ def test_a_pdf_of_repeated_kit_headings_is_checked_in_well_under_a_second(tmp_pa
                      "assert pre.TEXT_MAX <= 50 * 1000, pre.TEXT_MAX" % (str(path), pages, pages))
     # read once for every page that shows the same stream, and no more of a page than a proof sheet holds (the
     # largest real one seen holds 3,326 characters): well under a second
-    assert spent < 0.6, "%d pages: %.2f s" % (pages, spent)
+    assert spent < allowed(0.6), "%d pages: %.2f s" % (pages, spent)
 
 
 def strings_pdf(pages, strings=50000, tj=True):
@@ -396,7 +398,7 @@ def test_a_page_of_many_staggered_columns_is_laid_out_in_seconds(tmp_path):
         "r.page(page.get('Contents'), page.get('Resources'))\n"
         "items = [(y0, x0, x1, size, t) for x0, y0, x1, y1, size, ux, uy, t in r.runs]\n"
         "assert len(items) == 16000 and len(pre.column_blocks(items)) > 8" % (str(path), str(path)))
-    assert spent < 5, "%.1f s" % spent
+    assert spent < allowed(5), "%.1f s" % spent
 
 
 @pytest.mark.parametrize("pages,tj", [(24, True), (120, True), (8, False)], ids=["tj-24", "tj-120", "runs-8"])
@@ -408,7 +410,7 @@ def test_a_pdf_of_many_strings_on_many_pages_is_checked_in_seconds_and_bounded_m
     assert path.stat().st_size < 60 * 1024
     run = "report, code = pre.check(%r)\nassert code == 0 and report['pages'] == %d, report\n" % (str(path), pages)
     spent = isolated(run + "assert report['sheet_text_truncated'] is True")
-    assert spent < 5, "%d pages: %.1f s" % (pages, spent)
+    assert spent < allowed(5), "%d pages: %.1f s" % (pages, spent)
     isolated("import tracemalloc\ntracemalloc.start()\n" + run +
              "peak = tracemalloc.get_traced_memory()[1]\nassert peak < 16 * 1024 * 1024, peak", timeout=300)
     # (about 10 MB traced: the strings of the page being read; keeping every page's strings until the end took 31 MB
@@ -464,7 +466,7 @@ def test_every_content_stream_byte_counts_against_one_work_budget(tmp_path, name
                      # (a run of stray brackets is one match, a quarter a byte: read whole; the rest spend the budget)
                      "assert report.get('sheet_text_truncated') is (True if %r != 'paren' else None), report"
                      % (str(path), pages, name))
-    assert spent < 5, "%s, %d pages: %.1f s" % (name, pages, spent)
+    assert spent < allowed(5), "%s, %d pages: %.1f s" % (name, pages, spent)
 
 
 def artwork_pdf(megabytes):
@@ -497,7 +499,7 @@ def test_a_sheet_with_heavy_artwork_before_its_text_is_read_whole(tmp_path, mega
                      "assert report['sheet']['job_number'] == 'PS-2610-ALD-01', report['sheet']\n"
                      "assert 'sheet_text_truncated' not in report and 'pages_without_text' not in report, report"
                      % str(path))
-    assert spent < 5, "%d MB: %.1f s" % (megabytes, spent)
+    assert spent < allowed(5), "%d MB: %.1f s" % (megabytes, spent)
 
 
 def test_many_pages_sharing_a_large_font_dictionary_are_checked_in_seconds(tmp_path):
@@ -518,7 +520,7 @@ def test_many_pages_sharing_a_large_font_dictionary_are_checked_in_seconds(tmp_p
     path.write_bytes(build(objs))
     spent = isolated("report, code = pre.check(%r)\nassert report['sheet']['job_number'] == 'PS-2610-ALD-01'\n"
                      "assert len(report['sheet_text']) == 500, report" % str(path))
-    assert spent < 5, "%.1f s" % spent
+    assert spent < allowed(5), "%.1f s" % spent
 
 
 def test_a_long_content_stream_is_read_in_bounded_memory(tmp_path):
@@ -536,7 +538,7 @@ def test_a_hostile_tounicode_map_is_read_in_bounded_memory():
                      "pre.parse_cmap(b'1 beginbfrange <' + b'0' * 20000 + b'> <' + b'0' * 19996 + b'FFFF> <0041> "
                      "endbfrange')\npeak = tracemalloc.get_traced_memory()[1]\n"
                      "assert peak < 32 * 1024 * 1024, peak")
-    assert spent < 5
+    assert spent < allowed(5)
 
 
 ENV_AND_PAGES = {
@@ -703,7 +705,7 @@ def test_every_reading_of_a_file_is_metered(tmp_path, name):
                      "if report.get('sheet_text_truncated'):\n"
                      "    assert report['sheet_text_note'].endswith('Look at those pages before calling a block "
                      "missing.'), report" % str(path))
-    assert spent < 5, "%s: %.1f s" % (name, spent)
+    assert spent < allowed(5), "%s: %.1f s" % (name, spent)
 
 
 @pytest.mark.parametrize("name", ["400 fonts with maps of their own", "63 MB of Resources entries", "a 60 MB name"])
@@ -731,7 +733,7 @@ def test_the_meter_stops_the_reading_at_its_wall_clock_backstop(tmp_path, name):
                      "sizes = [p.get('size_mm') for p in report['page_sizes']]\n"
                      "assert len(sizes) == 8 and all(s == sizes[0] and s for s in sizes), report['page_sizes']\n"
                      "assert report['fonts'] and report['fonts_embedded'] is False, report" % str(path))
-    assert spent < 2, spent
+    assert spent < allowed(2), spent
 
 
 def test_pages_past_the_cut_are_listed_and_the_flag_comes_before_the_text(tmp_path):
@@ -756,7 +758,7 @@ def test_a_proof_of_twelve_heavy_pages_is_read_to_its_last_page(tmp_path):
                      "assert 'sheet_text_truncated' not in report, report.get('sheet_text_note')\n"
                      "assert any('Approved by:' in l for l in report['sheet_text'][-1]['lines']), report['sheet_text']"
                      % str(path))
-    assert spent < 5, spent
+    assert spent < allowed(5), spent
 
 
 # ---------------------------------------------------------------- round 16: decoders, matches, the worker's limits
@@ -785,7 +787,7 @@ def test_an_ordinary_lzw_sheet_is_read_whole_in_about_a_second(tmp_path):
     code, r, spent = cli(path)
     assert code == 0 and r["sheet"]["job_number"] == "PS-2611-LZW-01", r.get("sheet")
     assert "sheet_text_truncated" not in r and any("Approved by:" in line for line in r["sheet_text"][0]["lines"])
-    assert spent < 2, spent
+    assert spent < allowed(2), spent
 
 
 @pytest.mark.parametrize("name", ["content", "xref", "differences"])
@@ -801,7 +803,7 @@ def test_pure_python_decoding_is_metered_as_it_goes(tmp_path, name):
     assert path.stat().st_size < 1200 * 1024
     code, r, spent = cli(path)
     assert code == 0 and r["sheet"]["job_number"] == "PS-2611-HOST-01", r
-    assert spent < (8 if name == "content" else 4), spent
+    assert spent < allowed(8 if name == "content" else 4), spent
     if name != "content":  # (four 64 MiB predicted streams are past what one check reads; the rest is read whole)
         assert "sheet_text_truncated" not in r, r.get("sheet_text_note")
 
@@ -832,7 +834,7 @@ def test_a_sheet_of_forty_megabytes_of_vector_art_is_read_whole(tmp_path):
     assert code == 0 and r["sheet"]["job_number"] == "PK-2611-ART", r.get("sheet")
     assert "sheet_text_truncated" not in r, r.get("sheet_text_note")
     assert any("Approved by:" in line for line in r["sheet_text"][0]["lines"]), r["sheet_text"]
-    assert spent < 5, spent
+    assert spent < allowed(5), spent
 
 
 def first_page_then(heavy_pages):
@@ -862,15 +864,16 @@ def test_a_reading_past_the_time_limit_is_stopped_and_what_arrived_is_kept(tmp_p
     # (a 16 KB block of art repeated: zlib packs it small, so the file stays a proof of a few hundred KB)
     art = corpus().art(__import__("random").Random(5), 60 * 1024 * 1024, unique=16 * 1024).encode("latin-1")
     path.write_bytes(first_page_then([art] * 3))
-    code, r, spent = cli(path, "--time-limit", "1.5")
+    limit = round(allowed(1.5), 1)  # (on a slower computer page 1 needs longer to arrive)
+    code, r, spent = cli(path, "--time-limit", str(limit))
     assert code == 0 and r["sheet"]["job_number"] == "PS-2612-LIM-01", r.get("sheet")
     assert r["sheet_text"][0]["lines"][1].startswith("Approved by:"), r["sheet_text"][0]
     assert r["sheet_text_truncated"] is True and r["pages_not_read"] and r["pages_not_read"][-1] == 4, r
-    assert r["sheet_text_note"].startswith("The check stopped reading at its time limit (1.5 seconds): "), r
+    assert r["sheet_text_note"].startswith("The check stopped reading at its time limit (%g seconds): " % limit), r
     assert all(p["not_read"] for p in r["sheet_text"] if p["page"] in r["pages_not_read"])
     assert [p["page"] for p in r["page_sizes"]] == [p for p in range(1, 5) if p not in r["pages_not_read"]]
     assert r["fonts_embedded"] is False and r["fonts_not_embedded"] == ["Helvetica"]  # (page 1's font)
-    assert spent < 6, spent
+    assert spent < allowed(6), spent
 
 
 def test_a_reading_past_the_memory_limit_is_stopped_and_what_arrived_is_kept(tmp_path):

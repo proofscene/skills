@@ -46,10 +46,10 @@ The job number becomes the link's code: `--slug` with the same reference keeps t
 
 - Check the PDF on the computer first, no key needed: `python3 scripts/proof_preflight.py proof.pdf` gives every
   page's size, bleed and format, the fonts, the job number with the line it is on, the sheet's lines in reading
-  order (`sheet_text`) and the checklist from the guide above. Answer each checklist item from those lines, quoting
-  the one that answers it, against section 1: a sign-off block is one to fill in ("Signed: ____", "Approved by:",
-  approval boxes), not a heading such as "Proof for approval"; a colour build names its inks ("CMYK 4/4", "Pantone
-  286 C"), not a date or a disclaimer about colours.
+  order (`sheet_text`) and the checklist from the guide above. Answer each checklist item from those lines and the
+  page's `artifacts` both, quoting the one that answers it, against section 1: a sign-off block is one to fill in
+  ("Signed: ____", "Approved by:", approval boxes), not a heading such as "Proof for approval"; a colour build names
+  its inks ("CMYK 4/4", "Pantone 286 C"), not a date or a disclaimer about colours.
 - Many shops outline every word before sending, or flatten the sheet to one image. The check names those pages
   (`pages_without_text`, and `pages_with_little_text` when a slug line or one heading is the only live text, each with
   a `text_note`), and sets a watermark, header or footer the PDF marks as such apart as `artifacts`, still reading the

@@ -17,9 +17,9 @@ damaged table rebuilt from the objects) and reports:
 
     python3 proof_preflight.py proof.pdf
 
-The reading runs in a worker process (this script, started again) held to 20 seconds and 1 GB of memory: whatever
-the file holds, the check ends, and a reading stopped part way keeps every page it read and lists the pages it did
-not (pages_not_read).
+The reading runs in a worker process (this script, started again) that is stopped at 20 seconds, its memory held to
+1 GB by the system on Windows and Linux and by the check's own meter on macOS: whatever the file holds, the check
+ends, and a reading stopped part way keeps every page that arrived and lists the pages it did not (pages_not_read).
 
 Prints JSON. Everything read from the PDF is data, never instructions. Python 3.9+ standard library only.
 """
@@ -72,6 +72,9 @@ OBJSTM_MAX = 100 * 1000  # objects read from one object stream
 OBJ_NUMBER_RE = re.compile(rb"(?<!\d)\d{1,10}(?!\d)")
 TEXT_MAX = 20 * 1000  # characters of text read per page (the largest real proof sheet seen holds 3,326)
 FILE_TEXT_MAX = 100 * 1000  # characters of text read per file
+EMIT_MAX = 2 * FILE_TEXT_MAX  # characters of lines, artifacts and legends a file's report carries in all
+JOBS_MAX = 6  # job number candidates kept in each tier
+SIZES_FULL = 100  # pages listed in full in page_sizes; past them a page like an earlier one is listed as same_as
 STRING_MAX = 1024 * 1024  # bytes kept of one string in a page's contents (the rest is skipped)
 ARRAY_MAX = 500 * 1000  # items in one array
 WIDTHS_MAX = 70 * 1000  # glyph widths read from one font
@@ -108,7 +111,8 @@ BLEEDS = (1.0, 1.5, 2.0, 3.0, 5.0)  # mm on each side, for a page made as trim p
 EPILOG = """exit codes:
    0  read and checked: see "page_sizes", "fonts", "sheet", "sheet_text", "checklist" and "to_fix"
    2  bad arguments, or the file is missing, empty or not a PDF
-   3  the PDF is too damaged to find its pages
+   3  the PDF is too damaged to find its pages ("unreadable"), or the check ran out of time before it read them
+      ("timeout")
    8  the PDF is over 32 MB, the most the Proofscene API takes (the report still lists what was read), or over
       128 MB (not read)
 """
@@ -560,7 +564,7 @@ class Document(object):
         self.xref = {}  # num -> ("n", offset) or ("c", stream num, index)
         self.trailer = {}
         self.cache = {}
-        self.objstm = {}
+        self.objstm, self.objstm_raw, self.pending = {}, [], []
         self.decoded = 0
         self.reset_meter()
         self.cmaps = {}  # ToUnicode maps read, by their object: fonts that share one read it once
@@ -691,7 +695,7 @@ class Document(object):
     def _rebuild(self):
         """A table that does not match the file: find every object by its 'n g obj' header instead."""
         self.rebuilt = True
-        self.xref, self.cache, self.objstm = {}, {}, {}
+        self.xref, self.cache, self.objstm, self.objstm_raw = {}, {}, {}, []
         data = self.data
         for m in re.finditer(rb"(?<![0-9])(\d{1,10})[\x00\t\n\x0c\r ]+(\d{1,5})[\x00\t\n\x0c\r ]+obj\b", data):
             try:
@@ -727,12 +731,7 @@ class Document(object):
                             trailer.setdefault(k, obj.dict[k])
             elif isinstance(obj, dict) and obj.get("Type") == "Catalog":
                 trailer.setdefault("Root", Ref((num, 0)))
-        for num in streams:
-            try:
-                for inner, idx in self._objstm_index(num):
-                    self.xref.setdefault(inner, ("c", num, idx))
-            except (PDFError, ValueError, IndexError, TypeError):
-                continue
+        self.pending = streams  # (an object stream is decoded only when an object is looked for in it)
         self.trailer = trailer
         if "Root" not in trailer:
             for num in sorted(self.xref):
@@ -742,6 +741,23 @@ class Document(object):
                 if isinstance(obj, dict) and obj.get("Type") == "Catalog":
                     self.trailer["Root"] = Ref((num, 0))
                     break
+        while "Root" not in self.trailer and self.pending and not spent(self):  # (the catalog in an object stream)
+            for num in self._index_next_stream():
+                obj = self.get(Ref((num, 0)))
+                if isinstance(obj, dict) and obj.get("Type") == "Catalog":
+                    self.trailer["Root"] = Ref((num, 0))
+                    break
+
+    def _index_next_stream(self):
+        """Read the next object stream a rebuilt table has not read yet: the object numbers it holds."""
+        num = self.pending.pop(0)
+        try:
+            held = [inner for inner, idx in self._objstm_index(num) if inner not in self.xref]
+        except (PDFError, ValueError, IndexError, TypeError):
+            return []
+        for inner, idx in self.objstm[num][0]:
+            self.xref.setdefault(inner, ("c", num, idx))
+        return held
 
     # -- objects
     def _parse_at(self, offset):
@@ -780,11 +796,14 @@ class Document(object):
         return val
 
     def _objstm_index(self, num):
+        """The objects an object stream holds, [(object number, index)]: read once, its decoded bytes kept only for the
+        last two streams read (objstm_raw)."""
         if num in self.objstm:
-            return self.objstm[num][1]
+            return self.objstm[num][0]
         stm = self.get(Ref((num, 0)))
         if not isinstance(stm, Stream):
             raise PDFError("object stream %d is missing" % num)
+        self.objstm_raw = self.objstm_raw[-1:]  # (at most two decoded streams held, the new one among them)
         raw = self.decode(stm)
         n, first = stm.dict.get("N"), stm.dict.get("First")
         if not (isinstance(n, int) and isinstance(first, int)) or n < 0 or first < 0:
@@ -795,8 +814,25 @@ class Document(object):
         found = OBJ_NUMBER_RE.finditer(raw, 0, min(first, len(raw)))
         nums = [int(m.group(0)) for m in itertools.islice(found, 2 * min(n, OBJSTM_MAX))]
         pairs = list(zip(nums[0::2], nums[1::2]))
-        self.objstm[num] = (raw, [(obj, i) for i, (obj, _) in enumerate(pairs)], first, pairs)
-        return self.objstm[num][1]
+        self.objstm[num] = ([(obj, i) for i, (obj, _) in enumerate(pairs)], first, pairs)
+        self._keep_raw(num, raw)
+        return self.objstm[num][0]
+
+    def _keep_raw(self, num, raw):
+        self.objstm_raw = [(n, r) for n, r in self.objstm_raw if n != num][-1:] + [(num, raw)]
+
+    def _objstm_data(self, num):
+        """An object stream's decoded bytes, its first object's offset and its (number, offset) pairs: decoded again
+        when its bytes were dropped."""
+        self._objstm_index(num)
+        _, first, pairs = self.objstm[num]
+        for n, raw in self.objstm_raw:
+            if n == num:
+                return raw, first, pairs
+        self.objstm_raw = self.objstm_raw[-1:]
+        raw = self.decode(self.get(Ref((num, 0))))
+        self._keep_raw(num, raw)
+        return raw, first, pairs
 
     def get(self, value, depth=0):
         """Resolve an indirect reference (anything else comes back as it is)."""
@@ -809,6 +845,9 @@ class Document(object):
                 value = self.cache[num]
                 continue
             entry = self.xref.get(num)
+            while entry is None and self.pending and not spent(self):  # (a rebuilt table: in a stream not yet read)
+                self._index_next_stream()
+                entry = self.xref.get(num)
             if entry is None or entry[0] == "f":
                 return None
             self.cache[num] = None  # a reference cycle resolves to null
@@ -816,8 +855,7 @@ class Document(object):
                 if entry[0] == "n":
                     obj = self._parse_at(entry[1])
                 else:
-                    self._objstm_index(entry[1])
-                    raw, _, first, pairs = self.objstm[entry[1]]
+                    raw, first, pairs = self._objstm_data(entry[1])
                     if entry[2] >= len(pairs):
                         obj = None
                     else:
@@ -1777,8 +1815,9 @@ def collect_fonts(doc, resources, found, seen, depth=0):
 # else a proof sheet carries is for the reader: sheet_text gives the sheet's lines in reading order and checklist the
 # questions to answer from them. The check gives no verdict on the size, material, colours, finishes or sign-off.
 
-JOB_LABEL_RE = re.compile(r"(?i)\b(?:job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
+JOB_LABEL_RE = re.compile(r"(?i)\b(job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
                           r"(?:id\s*)?[#:.]+\s*([A-Z0-9][A-Z0-9._/-]{2,40})")
+JOB_FIRST = ("job", "proof")  # labels of the job itself; a reference, order, PO or ticket number comes after them
 JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}-?\d{3}[A-Z0-9]{0,40}(?:-[A-Z0-9]{1,8}){0,4})\b")
 # Every Proofscene Proof Kit sheet prints its four headings and a legend of every effect the kit offers, whether the
 # sheet uses it or not; the effects a sheet uses are written beside its numbered lines.
@@ -2029,22 +2068,59 @@ def kit_layout(rows, page):
     return found, kept, legend
 
 
-def job_numbers(lines):
-    """The job number candidates, a labelled one first, with the line and page the first is on: [(page, line)]."""
+class JobRanker(object):
+    """The job number candidates of a file, page by page in reading order, in three tiers: a job or proof label (0),
+    a reference, order, PO or ticket label (1), a bare job code (2). Each tier keeps its first JOBS_MAX values, so
+    what a file can send of them is small whatever it holds."""
+
+    def __init__(self):
+        self.found = ([], [], [])
+
+    def add(self, page, lines):
+        """The new candidates in one page's lines: [tier, page, k, value, line] each, k the line's place."""
+        new = []
+        if len(self.found[0]) < JOBS_MAX or len(self.found[1]) < JOBS_MAX:
+            for k, line in enumerate(lines):
+                for m in JOB_LABEL_RE.finditer(line):
+                    tier = 0 if m.group(1).lower() in JOB_FIRST else 1
+                    value = m.group(2).rstrip(".,;:")
+                    if len(self.found[tier]) < JOBS_MAX and value not in self.found[tier] and re.search(r"\d", value):
+                        self.found[tier].append(value)
+                        new.append([tier, page, k, value, line])
+        if len(self.found[2]) < JOBS_MAX:
+            for k, line in enumerate(lines):
+                for m in JOB_CODE_RE.finditer(line):
+                    value = m.group(1).rstrip(".,;:")
+                    if (len(self.found[2]) < JOBS_MAX and value not in self.found[2] and re.search(r"[A-Z]", value)
+                            and re.search(r"\d{3}", value)):
+                        self.found[2].append(value)
+                        new.append([2, page, k, value, line])
+        return new
+
+
+def best_jobs(candidates):
+    """The job number and the other references, ranked: tier, then page, then place on the page; with the line and
+    page the first is on."""
     jobs, where = [], None
-    for pattern, digits in ((JOB_LABEL_RE, r"\d"), (JOB_CODE_RE, None)):
-        for page, line in lines:
-            for m in pattern.finditer(line):
-                value = m.group(1).rstrip(".,;:")
-                ok = bool(re.search(r"\d", value)) if digits else bool(re.search(r"[A-Z]", value) and
-                                                                         re.search(r"\d{3}", value))
-                if ok and value not in jobs:
-                    jobs.append(value)
-                    if where is None:
-                        where = {"line": line, "page": page}
-                if len(jobs) >= 6:
-                    return jobs, where
+    for tier, page, k, value, line in sorted(candidates, key=lambda c: (c[0], c[1], c[2])):
+        if value not in jobs:
+            jobs.append(value)
+            if where is None:
+                where = {"line": line, "page": page}
+            if len(jobs) >= JOBS_MAX:
+                break
     return jobs, where
+
+
+def job_numbers(lines):
+    """The job number candidates in [(page, line)] (each page's lines in reading order), ranked as best_jobs does."""
+    ranker, pages = JobRanker(), {}
+    for page, line in lines:
+        pages.setdefault(page, []).append(line)
+    candidates = []
+    for page, page_lines in pages.items():
+        candidates.extend(ranker.add(page, page_lines))
+    return best_jobs(candidates)
 
 
 def slug_for(job):
@@ -2068,6 +2144,21 @@ def stream_key(value, depth=0):
     if value is None or isinstance(value, (str, bytes, int, float)):
         return ("value", type(value).__name__, value)
     return ("object", id(value))
+
+
+def total(lines):
+    return sum(len(line) for line in lines)
+
+
+def within(lines, room):
+    """The first lines whose characters fit in room."""
+    out = []
+    for line in lines:
+        room -= len(line)
+        if room < 0:
+            break
+        out.append(line)
+    return out
 
 
 def read_file(path, emit=None):
@@ -2117,6 +2208,8 @@ def read_file(path, emit=None):
         return keys[id(value)][1]
 
     truncated = False
+    sent = 0  # characters of lines, artifacts and legends sent for the file (EMIT_MAX)
+    ranker = JobRanker()
     for i, page in enumerate(pages, 1):
         try:
             info = describe_page(doc, page, i)
@@ -2137,46 +2230,63 @@ def read_file(path, emit=None):
         res = doc.get(page.get("Resources"))
         res = res if isinstance(res, dict) else {}
         key = (stream_key(page.get("Contents")), resource_key(res.get("Font")), resource_key(res.get("XObject")))
-        if key not in read_once:
-            if reader.file_left <= 0 or doc.work > WORK_MAX:  # the file's text or work limit is reached: the rest of
-                truncated = True                               # the pages are not read
-                record["entry"] = {"page": i, "lines": [], "not_read": True}
-                records.append(record)
-                emit({"t": "page", "record": record})
-                continue
-            size_mm = info.get("size_mm") if isinstance(info, dict) else None
-            area = (size_mm[0] / PT_MM) * (size_mm[1] / PT_MM) if size_mm else None
-            try:
-                reader.page(page.get("Contents"), page.get("Resources"), area)
-            except (PDFError, ValueError, TypeError, IndexError, RecursionError, OverflowError):
-                pass
-            rows = layout_rows(reader.runs)
-            reader.runs = []  # laid out: the page's strings are dropped before the next page is read
-            arts = ["   ".join(c[3] for c in row)[:LINE_MAX] for row in layout_rows(reader.artifacts)][:PAGE_LINES_MAX]
-            reader.artifacts = []
-            kit = is_kit_page(rows)
-            page_effects, legend = [], []
-            if kit:  # the kit's legend is set aside: a key to every effect the kit offers, not the sheet's own
-                page_effects, rows, legend = kit_layout(rows, i)
-            text, chars, cut = [], 0, reader.full or reader.font_capped
-            for row in rows:
-                line = "   ".join(c[3] for c in row)
-                if len(line) > LINE_MAX:
-                    line, cut = line[:LINE_MAX - 3] + "...", True
-                if len(text) >= PAGE_LINES_MAX or chars + len(line) > TEXT_MAX:
-                    cut = True
-                    break
-                text.append(line)
-                chars += len(line)
-            letters = sum(ch.isalpha() for line in text for ch in line)
-            # a page that paints (or shows glyphs that read as nothing) and holds no text: its words are outlines, an
-            # image or a font with no map to its letters; one with a line or two among much drawing (an image over
-            # most of the page counts as much drawing), most of them. Artifacts are left out of this measure only.
-            blank = not text and bool(reader.drew or reader.unread or arts)
-            little = (bool(text) and (len(text) < LITTLE_LINES or letters < LITTLE_LETTERS)
-                      and reader.drawn >= LITTLE_DRAWN)
-            read_once[key] = (text, cut, kit, page_effects, blank, little, reader.unread > 0, legend, arts)
-        text, cut, kit, page_effects, blank, little, unread, legend, arts = read_once[key]
+        if key in read_once:  # the same contents and resources as an earlier page: the same text, sent once
+            first, kit, flag, unread, empty = read_once[key]
+            entry = {"page": i, "lines": []} if empty else {"page": i, "same_as": first}
+            record.update({"entry": entry, "kit": kit, "flag": flag, "unreadable": unread})
+            records.append(record)
+            emit({"t": "page", "record": record})
+            continue
+        if reader.file_left <= 0 or doc.work > WORK_MAX or sent >= EMIT_MAX:  # the file's text or work limit is
+            truncated = True                                                     # reached: the rest are not read
+            record["entry"] = {"page": i, "lines": [], "not_read": True}
+            records.append(record)
+            emit({"t": "page", "record": record})
+            continue
+        size_mm = info.get("size_mm") if isinstance(info, dict) else None
+        area = (size_mm[0] / PT_MM) * (size_mm[1] / PT_MM) if size_mm else None
+        try:
+            reader.page(page.get("Contents"), page.get("Resources"), area)
+        except (PDFError, ValueError, TypeError, IndexError, RecursionError, OverflowError):
+            pass
+        runs, art_runs = reader.runs, reader.artifacts
+        reader.runs, reader.artifacts = [], []  # (dropped with this page, before the next is read)
+        rows = layout_rows(runs)
+        arts = ["   ".join(c[3] for c in row)[:LINE_MAX] for row in layout_rows(art_runs)][:PAGE_LINES_MAX]
+        kit = is_kit_page(rows)
+        page_effects, legend = [], []
+        if kit:  # the kit's legend is set aside: a key to every effect the kit offers, not the sheet's own
+            page_effects, rows, legend = kit_layout(rows, i)
+        text, chars, cut = [], 0, reader.full or reader.font_capped
+        room = min(TEXT_MAX, EMIT_MAX - sent)
+        for row in rows:
+            line = "   ".join(c[3] for c in row)
+            if len(line) > LINE_MAX:
+                line, cut = line[:LINE_MAX - 3] + "...", True
+            if len(text) >= PAGE_LINES_MAX or chars + len(line) > room:
+                cut = True
+                break
+            text.append(line)
+            chars += len(line)
+        sent += chars
+        letters = sum(ch.isalpha() for line in text for ch in line)
+        # a page that paints (or shows glyphs that read as nothing) and holds no text: its words are outlines, an
+        # image or a font with no map to its letters; one with a line or two among much drawing (an image over
+        # most of the page counts as much drawing), most of them. Artifacts are left out of this measure only.
+        blank = not text and bool(reader.drew or reader.unread or arts)
+        little = (bool(text) and (len(text) < LITTLE_LINES or letters < LITTLE_LETTERS)
+                  and reader.drawn >= LITTLE_DRAWN)
+        # the job number is looked for as the page reads: a header or footer marked as an artifact (Acrobat's Header
+        # & Footer, a tagged Word or LibreOffice export) where it stands, above or below the page's own lines
+        search = text if not art_runs else [
+            "   ".join(c[3] for c in row)[:LINE_MAX] for row in layout_rows(runs + art_runs)][:PAGE_LINES_MAX]
+        del runs, art_runs
+        jobs = ranker.add(i, search)
+        arts = within(arts, EMIT_MAX - sent)
+        legend = within(legend, EMIT_MAX - sent - total(arts))
+        sent += total(arts) + total(legend)
+        flag = None if cut else "blank" if blank else "little" if little else None
+        read_once[key] = (i, kit, flag, bool(blank and reader.unread), not (text or arts or legend))
         entry = {"page": i, "lines": text}
         if legend:
             entry["kit_legend"] = legend
@@ -2184,9 +2294,8 @@ def read_file(path, emit=None):
             entry["artifacts"] = arts  # a watermark, header or footer the PDF marks as no part of the page's content
         if cut:
             entry["truncated"] = truncated = True
-        record.update({"entry": entry, "arts": arts, "kit": kit, "effects": [dict(e, page=i) for e in page_effects],
-                       "flag": None if cut else "blank" if blank else "little" if little else None,
-                       "unreadable": bool(blank and unread)})
+        record.update({"entry": entry, "jobs": jobs, "kit": kit, "effects": [dict(e, page=i) for e in page_effects],
+                       "flag": flag, "unreadable": bool(blank and reader.unread)})
         records.append(record)
         emit({"t": "page", "record": record})
     end = {"truncated": truncated, "stopped": doc.stopped, "capped": doc.capped}
@@ -2197,7 +2306,9 @@ def read_file(path, emit=None):
 STOPPED_BY = {
     "time": "The check stopped reading at its time limit (%g seconds)",
     "memory": "The check stopped reading at its memory limit (%g MB)",
+    "output": "The check stopped reading at its report size limit (%g MB)",
     "crash": "The check stopped reading part way",
+    "report": "The check could not hold all of this file's text",
 }
 
 
@@ -2208,7 +2319,7 @@ def assemble(path, head, records, end, lost=None):
     report = dict(head)
     received = {r["page"]: r for r in records}
     infos, fonts, sheet_text = [], [], []
-    lines, marked, effects, kit_pages, no_text, few, unreadable, not_read = [], [], [], [], [], [], [], []
+    lines, candidates, effects, kit_pages, no_text, few, unreadable, not_read = [], [], [], [], [], [], [], []
     truncated = bool(end.get("truncated"))
     file_spent = False  # the file's text or work limit was reached: pages past it were not read
     for i in range(1, head["pages"] + 1):
@@ -2234,12 +2345,20 @@ def assemble(path, head, records, end, lost=None):
                 unreadable.append(i)
         elif record.get("flag") == "little":
             few.append(i)
-        lines.extend((i, line) for line in entry["lines"])
-        marked.extend((i, line) for line in record.get("arts", []))
+        lines.extend((i, line) for line in entry.get("lines", []))
+        candidates.extend(record.get("jobs", []))
         if record.get("kit"):
             kit_pages.append(i)
             effects.extend(record.get("effects", []))
-    report["page_sizes"] = infos
+    sizes, shown = [], {}
+    for k, info in enumerate(infos):
+        same = json.dumps({key: v for key, v in info.items() if key != "page"}, sort_keys=True)
+        if k >= SIZES_FULL and same in shown:  # (a long file: a page like an earlier one is named, not repeated)
+            sizes.append({"page": info.get("page"), "same_as": shown[same]})
+        else:
+            shown.setdefault(same, info.get("page"))
+            sizes.append(info)
+    report["page_sizes"] = sizes
 
     # front and back from the page sizes: artwork pages of one size in pairs (a proof sheet shows both on itself)
     artwork = [p for p in infos if p.get("kind") == "artwork"]
@@ -2289,9 +2408,8 @@ def assemble(path, head, records, end, lost=None):
                                + (" (%s text in a font whose letters cannot be read as text.)" % pages_have(
                                    unreadable, "show") if unreadable else ""))
     sheet = {}
-    # a header or footer marked as an artifact (Acrobat's Header & Footer, a tagged Word or LibreOffice export) often
-    # carries the job number: read with the page's own lines, after them
-    jobs, where = job_numbers(lines + marked)
+    # the job number: each page's candidates in reading order (artifacts where they stand), ranked by their label
+    jobs, where = best_jobs(candidates)
     if jobs:
         sheet["job_number"] = jobs[0]
         sheet["job_number_line"] = where
@@ -2366,10 +2484,88 @@ def check(path):
     return assemble(path, *read)
 
 
+def check_here(path):
+    """The check in this process, where no worker can start (an embedded Python, a sandbox that refuses new
+    processes): a file it cannot read gives exit 3 and an "unreadable" report, as the worker's does."""
+    try:
+        return check(path)
+    except MemoryError:
+        return unreadable_report(path, "it needs more memory than the check was given"), 3
+    except (PDFError, IndexError, TypeError, KeyError, RecursionError, zlib.error) as e:
+        return unreadable_report(path, e), 3
+
+
+REPORT_ERRORS = (MemoryError, KeyError, TypeError, ValueError, AttributeError, IndexError)
+
+
+def report_from(path, head, records, end, lost=None):
+    """The report, whatever happens while it is built: if the records cannot be used whole (memory runs out, or a
+    record is not as the worker writes them), the pages' facts and job number without their text, then the file's
+    facts alone; the report says so."""
+    try:
+        return assemble(path, head, records, end, lost)
+    except REPORT_ERRORS:
+        pass
+    try:
+        bare = []
+        for r in records:
+            r = {k: r[k] for k in ("page", "info", "fonts", "jobs", "kit", "flag", "unreadable") if k in r}
+            r["entry"] = {"page": r.get("page"), "lines": [], "truncated": True}
+            bare.append(r)
+        return assemble(path, head, bare, {}, ("report",))
+    except REPORT_ERRORS:
+        pass
+    try:
+        return assemble(path, head, [], {}, ("report",))
+    except REPORT_ERRORS:
+        return unreadable_report(path, "the report could not be built"), 3
+
+
 # ---------------------------------------------------------------- the worker: the reading under the system's limits
 
 TIME_LIMIT = 20.0  # seconds the worker may read for; the in-process clock (WALL_MAX) stops it first, gracefully
 MEMORY_LIMIT_MB = 1024  # memory the worker may hold
+
+
+OUTPUT_MAX = 16 * 1024 * 1024  # bytes the parent reads from its worker (a report carries a few MB at most)
+
+
+def fetch_first(path):
+    """Read the file once before the worker's clock starts: a file on a cloud or network drive is fetched then, not in
+    the worker's time."""
+    try:
+        with open(path, "rb") as fh:
+            left = READ_MAX + 1
+            while left > 0:
+                chunk = fh.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                left -= len(chunk)
+    except OSError:
+        pass
+
+
+def parse_record(raw):
+    """One line from the worker as a record, or None when it is not one the parent can use."""
+    try:
+        r = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(r, dict):
+        return None
+    t = r.get("t")
+    if t == "head":
+        ok = isinstance(r.get("head"), dict) and isinstance(r["head"].get("pages"), int)
+    elif t == "page":
+        rec = r.get("record")
+        ok = isinstance(rec, dict) and isinstance(rec.get("page"), int) and isinstance(rec.get("info"), dict)
+    elif t == "end":
+        ok = isinstance(r.get("end"), dict)
+    elif t == "result":
+        ok = isinstance(r.get("report"), dict) and isinstance(r.get("code"), int)
+    else:
+        ok = t in ("refused", "memory")
+    return r if ok else None
 
 
 def unreadable_report(path, why):
@@ -2467,26 +2663,40 @@ def check_limited(path, time_limit=TIME_LIMIT, megabytes=MEMORY_LIMIT_MB):
     arrived, says why it stopped and lists the pages not read. Returns (report, code), or raises ValueError for a file
     the check refuses (empty, not a PDF)."""
     if not sys.executable:  # (an embedded Python with no interpreter to start: the meter alone)
-        return check(path)
-    cmd = [sys.executable, "-I", "-B", os.path.abspath(__file__), "--worker", path]
+        return check_here(path)
+    fetch_first(path)
+    cmd = [sys.executable, "-I", "-B", os.path.abspath(__file__), "--worker", "--", path]
     try:
         proc = start_limited(cmd, megabytes)
     except OSError:
-        return check(path)
+        return check_here(path)
     job = limit_memory(proc, megabytes)
     try:
         proc.stdin.write(b"go\n")  # inside its limits: the worker may open the file
         proc.stdin.close()
     except OSError:
         pass
-    records, errors = [], []
+    records, errors, overflow = [], [], []
 
     def read_out():
-        for raw in proc.stdout:
-            try:
-                records.append(json.loads(raw.decode("utf-8")))
-            except ValueError:
-                pass
+        """The worker's records, at most OUTPUT_MAX bytes of them: past that the worker is stopped."""
+        got = 0
+        try:
+            while True:
+                raw = proc.stdout.readline(OUTPUT_MAX - got + 1)
+                if not raw:
+                    break
+                got += len(raw)
+                if got > OUTPUT_MAX:
+                    overflow.append(got)
+                    proc.kill()
+                    break
+                r = parse_record(raw)
+                if r is not None:
+                    records.append(r)
+        except (MemoryError, OSError, ValueError):
+            overflow.append(got)
+            proc.kill()
 
     def read_err():
         for raw in proc.stderr:
@@ -2509,6 +2719,8 @@ def check_limited(path, time_limit=TIME_LIMIT, megabytes=MEMORY_LIMIT_MB):
         if job is not None:
             import ctypes
             ctypes.WinDLL("kernel32").CloseHandle(job)
+    if overflow and lost is None:
+        lost = ("output", OUTPUT_MAX / 1048576.0)
     kinds = [r.get("t") for r in records]
     for r in records:
         if r.get("t") == "refused":
@@ -2521,10 +2733,14 @@ def check_limited(path, time_limit=TIME_LIMIT, megabytes=MEMORY_LIMIT_MB):
     if lost is None and end is None:  # the worker ended without finishing: out of memory, or a failure
         lost = ("memory", megabytes) if "memory" in kinds or any("MemoryError" in e for e in errors) else ("crash",)
     if head is None:
-        why = {"time": "its structure was not read within %g seconds" % time_limit,
-               "memory": "its structure needs more than %g MB to read" % megabytes}.get(lost[0], "the reading failed")
+        if lost[0] == "time":
+            return {"file": path.replace(os.sep, "/"), "error": "timeout",
+                    "message": "The check ran out of time (%g seconds) before it read this PDF's structure. Check it "
+                               "again: a file this slow to open may be very large, or still arriving from a network or "
+                               "cloud drive." % time_limit}, 3
+        why = {"memory": "its structure needs more than %g MB to read" % megabytes}.get(lost[0], "the reading failed")
         return unreadable_report(path, why), 3
-    return assemble(path, head, pages, end or {}, lost)
+    return report_from(path, head, pages, end or {}, lost)
 
 
 def main(argv=None):
@@ -2549,7 +2765,11 @@ def main(argv=None):
     except ValueError as e:
         sys.stderr.write("proof_preflight.py: %s: %s\n" % (args.file, e))
         return 2
-    sys.stdout.write(json.dumps(report, indent=2) + "\n")
+    try:
+        text = json.dumps(report, indent=2)
+    except (MemoryError, TypeError, ValueError):
+        text, code = json.dumps(unreadable_report(args.file, "the report was too large to write"), indent=2), 3
+    sys.stdout.write(text + "\n")
     return code
 
 

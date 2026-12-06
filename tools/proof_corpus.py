@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""The proof check's regression gate for ordinary files: proof_preflight.py on the live proof sheets and on generated
-ordinary but large proofs, each report's facts compared with a baseline version's (a git revision), with the times.
+"""The proof check's regression gate for ordinary files: proof_preflight.py on generated ordinary but large proofs,
+each report's facts compared with the facts stored for it in tools/proof_corpus_expected.json, and on the live proof
+sheets, compared with a baseline version of the check (a git revision), with the times.
 
+    python tools/proof_corpus.py                      the generated proofs against their stored facts (as CI runs it)
     python tools/proof_corpus.py --fetch DIR          download the live sheets: the 11 hosted Proof Kit sheets into
                                                       DIR/kit and every /demo/ proof into DIR/demo (GET only)
     python tools/proof_corpus.py --sheets DIR --base REV [--work DIR] [--hostile] [--json FILE]
+    python tools/proof_corpus.py --update-expected    store the generated proofs' facts as they now are
 
-An ordinary file (a live sheet or a generated ordinary case) passes when the check reads it whole (no truncation, no
-page left unread), loses no fact the baseline read (page sizes, fonts, job number, link code, kit effects, to_fix,
-every line of the sheet's text and artifacts) and takes at most 5 seconds. Facts the baseline missed and the check now
-reads are listed as gained. --hostile adds the review's hostile constructions, each held to ending within the time
-limit with its job number kept. Exit codes: 0 every case passes, 1 one fails, 2 bad arguments.
-Python 3.9+ standard library only.
+A generated case passes when the check reads it whole (no truncation, no page left unread), its facts (page sizes,
+fonts, job number, link code, kit effects, to_fix, every line of the sheet's text and artifacts) and its flags
+(pages_without_text, pages_with_little_text, text_note, truncation) are exactly the stored ones, and it takes at most 5
+seconds (scaled by how much slower this computer runs a fixed calibration loop than the one the bound was set on). A
+live sheet passes when it is read whole, loses no fact the baseline read and gains no flag it did not have. --hostile
+adds the reviews' hostile constructions, each held to ending within the time limit with its job number kept.
+Exit codes: 0 every case passes, 1 one fails, 2 bad arguments. Python 3.9+ standard library only.
 """
 import argparse
 import json
@@ -29,11 +33,36 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = "skills/print-proof-to-3d/scripts"
 CHECK = os.path.join(ROOT, *SCRIPTS.split("/"), "proof_preflight.py")
+EXPECTED = os.path.join(ROOT, "tools", "proof_corpus_expected.json")
 ORDINARY_SECONDS = 5.0
+CALIBRATION_HERE = 0.15  # seconds the calibration loop takes where the time bounds were set (Windows 11, Python 3.13)
+SLOWDOWN_MAX = 8.0
 HOSTILE_SECONDS = 22.0  # the worker's 20 s time limit, and the start and the report around it
 KIT = ["alder-house-cherry-card", "aurevane-bamboo-casino-chip", "avium-cherry-sim-fob", "bluewake-pearl-pick-tag",
        "card-template", "hesper-crystal-pay-fob", "key-fob-template", "meridian-payment-card", "nivo-transit-card",
        "velmara-room-key-tag", "ventoro-key-card"]
+
+
+# ---------------------------------------------------------------- how fast this computer is
+
+def calibration_run():
+    """A fixed piece of the check's kind of work: unpacking, a regular-expression scan, dictionary updates."""
+    data = zlib.compress(b"q 1 0 0 1 10 10 cm 0 0 m 12.5 7.25 l S Q BT /F1 9 Tf (Job) Tj ET\n" * 40000)
+    start = time.perf_counter()
+    raw = zlib.decompress(data)
+    n = 0
+    for m in re.finditer(rb"[^\s]+", raw):
+        n += len(m.group(0))
+    seen = {}
+    for i in range(300000):
+        seen[i % 1009] = i * 2
+    return time.perf_counter() - start
+
+
+def slowdown():
+    """How many times slower this computer runs the calibration loop than the one the time bounds were set on (from 1
+    to SLOWDOWN_MAX): CI runners are slower, and a bound times this still catches a reading that hangs or grows."""
+    return min(SLOWDOWN_MAX, max(1.0, min(calibration_run() for _ in range(3)) / CALIBRATION_HERE))
 
 
 # ---------------------------------------------------------------- the live sheets
@@ -220,11 +249,13 @@ BODY = ["Harbor Hotel room key card", "Size: 85.6 x 54 mm (CR80), 0.76 mm PVC", 
 HEADER = "Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026"
 
 
-def case_header(style):
+def case_header(style, reference=None):
     """The job line in a header or footer marked as an artifact: Acrobat's Header & Footer, a tagged Word export (body
-    in /P marked content, a page-number footer), a LibreOffice export (an /Artifact BMC footer)."""
+    in /P marked content, a page-number footer), a LibreOffice export (an /Artifact BMC footer). reference: another
+    labelled reference (a customer PO, an order or ticket number) set in the body, under its first two lines."""
     ops = ["0.9 g 40 380 240 150 re f 0.9 g 315 380 240 150 re f"]
-    for k, line in enumerate(BODY):
+    body = BODY[:2] + [reference] + BODY[2:] if reference else BODY
+    for k, line in enumerate(body):
         t = "BT /F1 11 Tf 40 %d Td (%s) Tj ET" % (340 - 22 * k, esc(line))
         ops.append("/P <</MCID %d>> BDC %s EMC" % (k, t) if style == "word" else t)
     if style == "libreoffice":
@@ -237,6 +268,16 @@ def case_header(style):
                    "BT /F1 9 Tf 290 20 Td (1) Tj ET EMC")
     tagged = b" /MarkInfo << /Marked true >>" if style != "acrobat" else b""
     return one_page(stream(b"", "\n".join(ops).encode("latin-1")), catalog=tagged)
+
+
+REFERENCES = {"po": "Customer PO: 4500123987", "order": "Order No.: 2026-1187", "ticket": "Ticket #: 88213"}
+
+
+def case_body_references():
+    """A sheet whose body names the customer's PO and order number above its own job line: the job line is the job."""
+    return one_page(stream(b"", lines_ops(["Harbor Hotel room key card", "Customer PO: 4500123987",
+                                           "Order No.: 2026-1187", "Job ID: HH-24187   Proof 2",
+                                           "Size: 85.6 x 54 mm (CR80)"] + SIGN_OFF).encode("latin-1")))
 
 
 def case_many_fonts(pages=3, per_page=100):
@@ -304,6 +345,13 @@ ORDINARY = [
     ("header-word", "a tagged Word export, the job line in its page header", lambda: case_header("word")),
     ("footer-libreoffice", "a LibreOffice export, the job line in an /Artifact footer",
      lambda: case_header("libreoffice")),
+    ("header-acrobat-po", "an Acrobat header job line and a customer PO in the body",
+     lambda: case_header("acrobat", REFERENCES["po"])),
+    ("header-word-order", "a tagged Word header job line and an order number in the body",
+     lambda: case_header("word", REFERENCES["order"])),
+    ("footer-libreoffice-ticket", "a LibreOffice footer job line and a ticket number in the body",
+     lambda: case_header("libreoffice", REFERENCES["ticket"])),
+    ("body-references", "a customer PO and an order number above the job line", case_body_references),
     ("fonts-3x100", "a type specimen: 300 font objects over 3 pages", case_many_fonts),
     ("art-42mb", "one page of 42 MB of vector artwork, then the job lines", case_art),
     ("big-10x5", "10 pages of 5 MB of vector artwork each", case_big),
@@ -379,12 +427,47 @@ def hostile_differences(fonts=256, pairs=150000):
     return build(objs)
 
 
+def hostile_shared_pages(pages=5000):
+    """Pages that all show one content stream of 200 lines (20,000 characters, a page's cap), the job line first: the
+    stream is read once, and its text is sent once."""
+    lines = ["Job ID: PS-2611-HOST-01   Customer: Harbor Hotel"] + ["Line %03d " % i + "x" * 91 for i in range(199)]
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 4: HELVETICA,
+            5: stream(b"", "\n".join("BT /F1 3 Tf 20 %d Td (%s) Tj ET" % (830 - 4 * i, line)
+                                     for i, line in enumerate(lines)).encode("latin-1"))}
+    kids = []
+    for k in range(pages):
+        objs[100 + k] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> "
+                         b"/Contents 5 0 R >>")
+        kids.append(b"%d 0 R" % (100 + k))
+    objs[2] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count %d >>" % pages
+    return build(objs)
+
+
+def hostile_object_streams(streams=8):
+    """No cross-reference table (the reader rebuilds it) and object streams that unpack to 64 MB each, besides an
+    ordinary page whose objects stand on their own: the streams are decoded only if an object is looked for there."""
+    parts = [b"%PDF-1.7\n", b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+             b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+             b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> "
+             b"/Contents 5 0 R >>\nendobj\n", b"4 0 obj\n" + HELVETICA + b"\nendobj\n",
+             b"5 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n" % (len(JOB), JOB)]
+    head = b"900 0\n"
+    packed = zlib.compress(head + b"<< /P (x) >>" + b" " * (64 * 1024 * 1024 - 1024 - len(head)), 9)
+    for k in range(streams):
+        parts.append(b"%d 0 obj\n<< /Type /ObjStm /N 1 /First %d /Length %d /Filter /FlateDecode >>\nstream\n"
+                     % (10 + k, len(head), len(packed)) + packed + b"\nendstream\nendobj\n")
+    parts.append(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n")
+    return b"".join(parts)
+
+
 HOSTILE = [
     ("content-4", "4 predicted 64 MiB content streams", hostile_content),
     ("xref-4", "4 predicted 64 MiB cross-reference streams", hostile_xref),
     ("objstm-63", "an object stream header of 63 MB of numbers", hostile_objstm),
     ("cmap-63", "a ToUnicode map of 63 MB of entries", hostile_cmap),
     ("diff-256", "256 fonts sharing a 150,000-pair Differences array", hostile_differences),
+    ("shared-5000", "5,000 pages showing one stream of 20,000 characters", hostile_shared_pages),
+    ("objstm-8x64", "no table and 8 object streams of 64 MB", hostile_object_streams),
 ]
 
 
@@ -439,6 +522,8 @@ def facts(report):
         for kind in ("lines", "kit_legend", "artifacts"):
             for line in p.get(kind, []):
                 out.add("page %d %s: %s" % (p["page"], kind, line))
+        if "same_as" in p:
+            out.add("page %d same_as %s" % (p["page"], p["same_as"]))
     return out
 
 
@@ -465,13 +550,24 @@ def baseline(rev, folder):
     return os.path.join(folder, "proof_preflight.py")
 
 
+def load_expected(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--fetch", metavar="DIR", help="download the live sheets into DIR and stop")
     p.add_argument("--sheets", metavar="DIR", help="the live sheets (DIR/kit and DIR/demo, from --fetch)")
-    p.add_argument("--base", metavar="REV", help="the git revision to compare with (default: none, times only)")
+    p.add_argument("--base", metavar="REV", help="the git revision the live sheets are compared with")
     p.add_argument("--check", default=CHECK, help="the proof_preflight.py to test (default: this repository's)")
+    p.add_argument("--expected", default=EXPECTED, help="the generated proofs' stored facts (default: %(default)s)")
+    p.add_argument("--update-expected", action="store_true", help="store the generated proofs' facts as they are now")
+    p.add_argument("--cases", metavar="NAMES", help="only these generated cases (comma-separated)")
     p.add_argument("--work", metavar="DIR", help="where the generated proofs are kept (default: a temp folder)")
     p.add_argument("--hostile", action="store_true", help="also the hostile constructions")
     p.add_argument("--json", metavar="FILE", help="write every result to FILE")
@@ -479,11 +575,19 @@ def main(argv=None):
     if args.fetch:
         fetch(args.fetch)
         return 0
+    if args.sheets and not args.base:
+        p.error("--sheets needs --base: the live sheets are compared with a baseline version of the check")
+    names = set(args.cases.split(",")) if args.cases else None
+    ordinary = [c for c in ORDINARY if names is None or c[0] in names]
+    hostile = [c for c in HOSTILE if args.hostile and (names is None or c[0] in names)]
+    expected = load_expected(args.expected)
     temp = tempfile.mkdtemp(prefix="proof-corpus-")
     try:
         work = args.work or temp
         os.makedirs(work, exist_ok=True)
         base = baseline(args.base, temp) if args.base else None
+        slow = slowdown()
+        bound = ORDINARY_SECONDS * slow
         groups = []
         if args.sheets:
             for sub in ("kit", "demo"):
@@ -491,51 +595,76 @@ def main(argv=None):
                 if os.path.isdir(folder):
                     groups += [("live", os.path.join(folder, f)) for f in sorted(os.listdir(folder))
                                if f.lower().endswith(".pdf")]
-        print("generating the ordinary cases%s in %s" % (" and the hostile ones" if args.hostile else "", work))
-        groups += [("ordinary", path) for path in generate(ORDINARY, work)]
-        if args.hostile:
-            groups += [("hostile", path) for path in generate(HOSTILE, work)]
-        results, failed = [], 0
+        print("generating %d cases in %s; an ordinary case may take %.1f s here" % (len(ordinary) + len(hostile), work,
+                                                                                 bound))
+        groups += [("ordinary", path) for path in generate(ordinary, work)]
+        groups += [("hostile", path) for path in generate(hostile, work)]
+        results, failed, stored = [], 0, {}
         print("%-52s %8s %8s  %s" % ("file", "base s", "now s", "result"))
         for group, path in groups:
             code, report, seconds = run_check(args.check, path)
+            name = os.path.basename(path)[:-4]
             row = {"group": group, "file": os.path.basename(path), "seconds": round(seconds, 2), "exit": code}
             problems = []
             if group == "hostile":
                 job = report.get("sheet", {}).get("job_number")
                 row.update(job_number=job, note=report.get("sheet_text_note") or report.get("message"))
-                if seconds > HOSTILE_SECONDS:
+                if seconds > HOSTILE_SECONDS * slow:
                     problems.append("took %.1f s" % seconds)
                 if code not in (0, 3) or not job:
                     problems.append("exit %d, job number %s" % (code, job))
             else:
-                if base:
+                now_facts, now_flags = facts(report), flags(report)
+                if group == "live":
                     base_code, base_report, base_seconds = run_check(base, path)
+                    before_facts, before_flags = facts(base_report), flags(base_report)
                     row["base_seconds"] = round(base_seconds, 2)
-                    lost = sorted(facts(base_report) - facts(report))
-                    gained = sorted(facts(report) - facts(base_report))
-                    row.update(lost=lost, gained=gained, flags_before=sorted(flags(base_report)),
-                               flags_now=sorted(flags(report)))
+                else:
+                    stored[name] = {"facts": sorted(now_facts), "flags": sorted(now_flags)}
+                    known = expected.get(name)
+                    if known is None and not args.update_expected:
+                        problems.append("no stored facts (run --update-expected)")
+                    before_facts = set((known or {}).get("facts", now_facts))
+                    before_flags = set((known or {}).get("flags", now_flags))
+                lost, gained = sorted(before_facts - now_facts), sorted(now_facts - before_facts)
+                new_flags, gone_flags = sorted(now_flags - before_flags), sorted(before_flags - now_flags)
+                row.update(lost=lost, gained=gained, flags_before=sorted(before_flags), flags_now=sorted(now_flags))
+                if not args.update_expected:
                     if lost:
                         problems.append("lost %d facts" % len(lost))
+                    if new_flags:
+                        problems.append("new flags: " + "; ".join(f[:60] for f in new_flags))
+                    if group == "ordinary" and gained:
+                        problems.append("gained %d facts (check them, then --update-expected)" % len(gained))
+                    if group == "ordinary" and gone_flags:
+                        problems.append("flags gone: " + "; ".join(f[:60] for f in gone_flags))
                 if code != 0:
                     problems.append("exit %d" % code)
-                if seconds > ORDINARY_SECONDS:
+                if seconds > bound:
                     problems.append("took %.1f s" % seconds)
-                cut = [f for f in flags(report) if "truncated" in f or "not_read" in f]
+                cut = [f for f in now_flags if "truncated" in f or "not_read" in f]
                 if cut:
                     problems.append("not read whole: " + ", ".join(sorted(cut)))
             row["problems"] = problems
             failed += bool(problems)
             results.append(row)
             change = ""
-            if row.get("gained") or row.get("flags_before") != row.get("flags_now"):
+            if group == "live" and (row.get("gained") or row.get("flags_before") != row.get("flags_now")):
                 change = " (gained %d facts; flags %s -> %s)" % (len(row.get("gained", [])), row.get("flags_before"),
                                                                row.get("flags_now"))
             print("%-52s %8s %8.2f  %s%s" % (row["file"][:52], row.get("base_seconds", "-"), seconds,
                                              "; ".join(problems) or "ok", change))
             for line in row.get("lost", [])[:10]:
                 print("      lost: " + line[:150])
+            for line in (row.get("gained", []) if group == "ordinary" else [])[:10]:
+                print("      gained: " + line[:150])
+        if args.update_expected:
+            merged = dict(expected)
+            merged.update(stored)
+            with open(args.expected, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(merged, fh, indent=1, sort_keys=True, ensure_ascii=False)
+                fh.write("\n")
+            print("stored the facts of %d generated cases in %s" % (len(stored), args.expected))
         if args.json:
             with open(args.json, "w", encoding="utf-8") as fh:
                 json.dump(results, fh, indent=2)

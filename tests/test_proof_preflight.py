@@ -26,6 +26,17 @@ def corpus():
         sys.path.insert(0, tools)
     import proof_corpus
     return proof_corpus
+
+
+_SLOWDOWN = []
+
+
+def allowed(seconds):
+    """A time bound for this computer: seconds times how much slower it runs a fixed calibration loop than the
+    computer the bounds were set on (CI runners are slower; a reading that hangs or grows still fails)."""
+    if not _SLOWDOWN:
+        _SLOWDOWN.append(corpus().slowdown())
+    return seconds * _SLOWDOWN[0]
 MM = 72 / 25.4
 
 
@@ -416,7 +427,7 @@ def test_reference_cycles_and_deep_nesting_end_quickly(tmp_path):
     }
     t = time.time()
     code, r, _ = run(write(tmp_path, "cyc.pdf", build(objs)), timeout=60)
-    assert time.time() - t < 30
+    assert time.time() - t < allowed(30)
     assert code == 0 and r["pages"] == 1 and r["page_sizes"][0]["media_mm"] == [215.9, 279.4]  # US Letter default
 
 
@@ -426,7 +437,7 @@ def test_an_inflate_bomb_is_bounded(tmp_path):
     objs[4] = b"<< /Filter /FlateDecode /Length %d >>\nstream\n" % len(bomb) + bomb + b"\nendstream"
     t = time.time()
     code, r, _ = run(write(tmp_path, "bomb.pdf", build(objs)), timeout=120)
-    assert time.time() - t < 60
+    assert time.time() - t < allowed(60)
     assert code == 0 and r["pages"] == 1 and r["text_found"] is False
 
 
@@ -488,7 +499,8 @@ def test_the_skill_says_what_uploadable_means_and_to_answer_the_checklist_from_t
     body = open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read()
     flat = " ".join(body.split())
     assert "`uploadable: true` means Proofscene takes the file as it is (32 MB or less, no password)." in flat
-    assert "Answer each item from `sheet_text`, quoting the line that answers it" in flat
+    assert "Answer each item from `sheet_text`, its `lines` and its `artifacts` both" in flat
+    assert "quoting the line that answers it" in flat
     assert "Tell the person what the check found" in flat and "then only what is genuinely missing" in flat
     for gone in ("`to_add`", "`sheet.found`", "`carries`", "`empty_fields`", "`unprinted", "`finishes_named`"):
         assert gone not in flat, gone
@@ -563,7 +575,7 @@ def test_cid_width_ranges_never_fill_more_than_the_budget(w):
     mod = load_module()
     t = time.time()
     font = mod.Font(_Doc(), {"Subtype": mod.Name("Type0"), "DescendantFonts": [{"W": w, "DW": 1000}]})
-    assert time.time() - t < 5
+    assert time.time() - t < allowed(5)
     assert len(font.widths) <= 70000
     assert all(cid >= 0 for cid in font.widths)
 
@@ -599,7 +611,7 @@ def test_one_huge_shown_string_is_read_in_bounded_memory(tmp_path, size):
     # any of it is shown (review 14 #1): either way the page says it was cut
     assert report["text_found"] is (size < mod.WORK_MAX) and report["sheet_text_truncated"] is True
     assert peak < size * 2.2 + 24 * 1024 * 1024, "peak %.0f MB for a %.0f MB string" % (peak / 1048576.0, size / 1048576.0)
-    assert time.time() - t < 60
+    assert time.time() - t < allowed(60)
 
 
 def test_a_huge_string_keeps_its_first_megabyte_and_ends_in_the_right_place():
@@ -1615,7 +1627,8 @@ def test_a_report_built_from_a_stopped_worker_keeps_what_arrived_and_claims_noth
     head = {"file": "x.pdf", "bytes": 1000, "pdf_version": "1.7", "fits_upload": True, "encrypted": False, "pages": 3}
     page1 = {"page": 1, "info": {"page": 1, "kind": "proof sheet", "size_mm": [210.0, 297.0]},
              "fonts": [{"name": "Arial", "type": "TrueType", "embedded": True, "subset": True}],
-             "entry": {"page": 1, "lines": ["Job ID: PS-2612-LIM-01", "Approved by: ____"]}, "arts": [], "kit": False,
+             "entry": {"page": 1, "lines": ["Job ID: PS-2612-LIM-01", "Approved by: ____"]}, "kit": False,
+             "jobs": [[0, 1, 0, "PS-2612-LIM-01", "Job ID: PS-2612-LIM-01"]],
              "effects": [], "flag": None, "unreadable": False}
     r, code = mod.assemble("x.pdf", head, [page1], {}, ("time", 20))
     assert code == 0 and r["sheet"]["job_number"] == "PS-2612-LIM-01" and r["pages_not_read"] == [2, 3]
@@ -1677,4 +1690,267 @@ def test_lzw_takes_time_in_line_with_its_length():
     packed = corpus().lzw_encode(data)
     start = time.perf_counter()
     assert mod._lzw(packed) == data
-    assert time.perf_counter() - start < 1.5
+    assert time.perf_counter() - start < allowed(1.5)
+
+
+# ---------------------------------------------------------------- round 17
+
+@pytest.mark.parametrize("style,reference", [("acrobat", "po"), ("acrobat", "order"), ("acrobat", "ticket"),
+                                             ("word", "po"), ("word", "order"), ("word", "ticket"),
+                                             ("libreoffice", "po"), ("libreoffice", "ticket")])
+def test_a_header_job_number_outranks_a_po_order_or_ticket_in_the_body(tmp_path, style, reference):
+    """Review 17 #2: with "Job No.: HH-24187" in a header or footer artifact and a customer PO, an order number or a
+    ticket in the body, the body's reference became the job number, the link code and the --slug. Artifacts are read
+    in the page's reading order by position, and a job, proof or reference label ranks above a PO, order or ticket."""
+    c = corpus()
+    code, r, _ = run(write(tmp_path, "header.pdf", c.case_header(style, c.REFERENCES[reference])))
+    assert code == 0 and r["sheet"]["job_number"] == "HH-24187", r["sheet"]
+    assert r["sheet"]["job_number_line"] == {"line": c.HEADER, "page": 1}
+    assert r["next"]["with_key"][-2:] == ["--slug", "HH-24187"]
+    value = c.REFERENCES[reference].split(": ")[1]
+    assert value in r["sheet"]["other_references"], r["sheet"]
+    assert c.REFERENCES[reference] in r["sheet_text"][0]["lines"] and c.HEADER in r["sheet_text"][0]["artifacts"]
+
+
+def test_a_job_label_outranks_a_po_and_an_order_number_set_above_it(tmp_path):
+    c = corpus()
+    code, r, _ = run(write(tmp_path, "refs.pdf", c.case_body_references()))
+    assert r["sheet"]["job_number"] == "HH-24187", r["sheet"]
+    assert r["sheet"]["job_number_line"] == {"line": "Job ID: HH-24187   Proof 2", "page": 1}
+    assert r["sheet"]["other_references"][:2] == ["4500123987", "2026-1187"], r["sheet"]
+
+
+@pytest.mark.parametrize("style,first", [("acrobat", "HH-24187"), ("libreoffice", "PS-2611-BODY")],
+                         ids=["header above the body", "footer below the body"])
+def test_an_artifact_line_is_read_where_it_stands_on_the_page(tmp_path, style, first):
+    """Two job labels, one in the body and one in an artifact: the one higher on the page comes first, as the page
+    reads (a header above the body, a footer below it)."""
+    c = corpus()
+    code, r, _ = run(write(tmp_path, "two.pdf", c.case_header(style, "Job ID: PS-2611-BODY")))
+    assert r["sheet"]["job_number"] == first, r["sheet"]
+
+
+def shared_pages_pdf(pages):
+    return corpus().hostile_shared_pages(pages)
+
+
+def test_pages_sharing_one_stream_send_their_text_once(tmp_path):
+    """Review 17 #1: pages that show one shared content stream were read once, but each page's record repeated its
+    20,000 characters to the parent, which held them all: 5,000 such pages took the parent past 1 GB and lost the
+    report. A repeated page is sent as {"page": n, "same_as": k}; its flags and facts are its own, its text the first
+    page's. The report of 5,000 pages stays under 1 MB."""
+    path = write(tmp_path, "shared.pdf", shared_pages_pdf(5000))
+    start = time.time()
+    code, r, _ = run(path, timeout=300)
+    assert code == 0 and r["pages"] == 5000 and r["sheet"]["job_number"] == "PS-2611-HOST-01", r.get("sheet")
+    first = r["sheet_text"][0]
+    assert len(first["lines"]) == 200 and first["lines"][0].startswith("Job ID: PS-2611-HOST-01")
+    assert r["sheet_text"][1:] == [{"page": p, "same_as": 1} for p in range(2, 5001)]
+    assert len(r["page_sizes"]) == 5000 and "sheet_text_truncated" not in r
+    assert r["page_sizes"][99]["size_mm"] and r["page_sizes"][100] == {"page": 101, "same_as": 1}, r["page_sizes"][100]
+    assert len(json.dumps(r, indent=2)) < 1024 * 1024  # (as the check prints it)
+    assert time.time() - start < allowed(60)
+
+
+def test_the_parent_holds_only_what_the_worker_may_send(tmp_path):
+    """Review 17 #1: the parent read every line the worker wrote. It reads at most OUTPUT_MAX bytes: past that the
+    worker is stopped, what arrived is kept, and the report says the report's size limit stopped it."""
+    path = write(tmp_path, "merged.pdf", corpus().case_merged(12))
+    code = ("pre.OUTPUT_MAX = 6000\nreport, code = pre.check_limited(%r)\n"
+            "assert code == 0, report\nassert report['sheet']['job_number'] == 'CG-2611-000', report['sheet']\n"
+            "assert report['sheet_text_truncated'] is True and report['pages_not_read'][-1] == 12, report\n"
+            "assert report['sheet_text_note'].startswith('The check stopped reading at its report size limit'), report"
+            % str(path))
+    run_snippet(code)
+
+
+def run_snippet(code, timeout=180):
+    """Run code with `pre` loaded (this test file's copy of the script) in its own Python."""
+    prelude = ("import importlib.util, json, sys\nspec = importlib.util.spec_from_file_location('proof_preflight', %r)\n"
+               "pre = importlib.util.module_from_spec(spec); spec.loader.exec_module(pre)\n" % SCRIPT)
+    proc = subprocess.run([sys.executable, "-B", "-c", prelude + code], capture_output=True, text=True,
+                          timeout=timeout)
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    return proc.stdout
+
+
+def test_the_parent_never_loses_the_report(tmp_path):
+    """Review 17 #1: a MemoryError (or a record it cannot use) while the parent built the report ended in a traceback
+    and no JSON. The report is then built from less: the pages' facts and job number without their text, or the
+    file's facts alone, and it says so."""
+    path = write(tmp_path, "merged.pdf", corpus().case_merged(6))
+    run_snippet(
+        "real, calls = pre.assemble, []\n"
+        "def failing(*args, **kwargs):\n"
+        "    calls.append(1)\n"
+        "    if len(calls) == 1:\n"
+        "        raise MemoryError\n"
+        "    return real(*args, **kwargs)\n"
+        "pre.assemble = failing\n"
+        "report, code = pre.check_limited(%r)\n"
+        "assert code == 0 and len(calls) == 2, (code, calls)\n"
+        "assert report['sheet']['job_number'] == 'CG-2611-000' and len(report['page_sizes']) == 6, report\n"
+        "assert report['sheet_text_note'].startswith('The check could not hold all of this file'), report\n"
+        "head = {'file': 'x.pdf', 'bytes': 9, 'pdf_version': '1.7', 'fits_upload': True, 'encrypted': False, "
+        "'pages': 2}\n"
+        "report, code = pre.report_from('x.pdf', head, [{'page': 1}, {'page': 'x', 'info': 3}], {}, None)\n"
+        "assert code == 0 and report['pages_not_read'] == [1, 2], report\n"
+        % str(path))
+
+
+@pytest.mark.parametrize("how", ["no interpreter", "no process"])
+def test_a_damaged_pdf_read_without_a_worker_gives_exit_3(tmp_path, how):
+    """Review 17 #3: where no worker process can start (an embedded Python, a sandbox that refuses new processes)
+    the check reads in its own process, and a damaged PDF ended in a traceback. It gives the documented exit 3 and
+    an "unreadable" report, as the worker does."""
+    path = write(tmp_path, "nocatalog.pdf", b"%PDF-1.7\n1 0 obj\n<< /Type /Page >>\nendobj\ntrailer\n<< >>\n%%EOF\n")
+    setup = ("pre.sys.executable = ''\n" if how == "no interpreter" else
+             "def refuse(*args, **kwargs):\n    raise OSError('no new processes here')\npre.start_limited = refuse\n")
+    out = run_snippet(setup + "import io, contextlib\nbuf = io.StringIO()\n"
+                              "with contextlib.redirect_stdout(buf):\n    code = pre.main([%r])\n"
+                              "print(json.dumps({'code': code, 'report': json.loads(buf.getvalue())}))" % str(path))
+    got = json.loads(out.strip().splitlines()[-1])
+    assert got["code"] == 3 and got["report"]["error"] == "unreadable", got
+
+
+def test_a_file_name_starting_with_a_dash_is_read(tmp_path):
+    """Review 17 #4: "-dash.pdf" reached the worker as an option, and the check said the PDF could not be read."""
+    (tmp_path / "-dash.pdf").write_bytes(corpus().case_header("acrobat"))
+    proc = subprocess.run([sys.executable, SCRIPT, "--", "-dash.pdf"], capture_output=True, text=True, timeout=120,
+                          cwd=str(tmp_path))
+    r = json.loads(proc.stdout)
+    assert proc.returncode == 0 and r["sheet"]["job_number"] == "HH-24187", proc.stdout[-500:]
+
+
+def test_a_check_that_runs_out_of_time_says_so(tmp_path):
+    """Review 17 #5: a worker stopped before it read the file's structure was reported as a damaged PDF to save again.
+    The file is read once before the clock starts (a file on a cloud or network drive is fetched first), and a check
+    that runs out of time says that it did."""
+    code, r, _ = run(write(tmp_path, "sheet.pdf", corpus().case_merged(3)), "--time-limit", "0.001")
+    assert code == 3 and r["error"] == "timeout", r
+    assert r["message"].startswith("The check ran out of time (0.001 seconds) before it read this PDF's structure")
+    assert "Save it again" not in r["message"]
+
+
+def test_object_streams_are_decoded_only_when_an_object_is_looked_for_there(tmp_path):
+    """Review 17 #6: rebuilding a damaged table decoded every object stream and kept each for the whole reading: 8
+    streams of 64 MB spent the meter before page 1 and the job number was lost. A stream is decoded when an object
+    is looked for in it, and its bytes are dropped once read (the last two are kept)."""
+    path = write(tmp_path, "objstm.pdf", corpus().hostile_object_streams(8))
+    out = run_snippet("import tracemalloc\ntracemalloc.start()\nreport, code = pre.check(%r)\n"
+                      "peak = tracemalloc.get_traced_memory()[1]\n"
+                      "assert code == 0 and report['sheet']['job_number'] == 'PS-2611-HOST-01', report.get('sheet')\n"
+                      "assert 'sheet_text_truncated' not in report and report['repaired'] is True, report\n"
+                      "print(peak)" % str(path))
+    assert int(out.split()[-1]) < 32 * 1024 * 1024, out
+
+
+def test_objects_inside_object_streams_are_found_when_the_table_is_rebuilt(tmp_path):
+    """The lazy decoding still finds an object that lives only in an object stream (a damaged file whose catalog,
+    page and font are all in streams), and a later stream after an earlier one is dropped."""
+    page = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> "
+            b"/Contents 5 0 R >>")
+    job = b"BT /F1 10 Tf 40 800 Td (Job ID: PS-2612-OBJ-02) Tj ET"
+    groups = [[(1, b"<< /Type /Catalog /Pages 2 0 R >>")], [(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")],
+              [(3, page)], [(4, HELVETICA)]]
+    parts = [b"%PDF-1.7\n", b"5 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n" % (len(job), job)]
+    for k, group in enumerate(groups):
+        head = b" ".join(b"%d %d" % (num, 0) for num, _ in group) + b"\n"
+        data = zlib.compress(head + group[0][1])
+        parts.append(b"%d 0 obj\n<< /Type /ObjStm /N 1 /First %d /Length %d /Filter /FlateDecode >>\nstream\n"
+                     % (10 + k, len(head), len(data)) + data + b"\nendstream\nendobj\n")
+    parts.append(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n")
+    code, r, _ = run(write(tmp_path, "instreams.pdf", b"".join(parts)))
+    assert code == 0 and r["sheet"]["job_number"] == "PS-2612-OBJ-02" and r["repaired"] is True, r
+
+
+def test_the_skill_says_artifacts_answer_the_checklist_too():
+    """Review 17 #9: InDesign marks a parent page's items as artifacts, so a sign-off block on the parent page is in
+    `artifacts`, not `lines`: the checklist is answered from both."""
+    flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
+    assert ("Answer each item from `sheet_text`, its `lines` and its `artifacts` both (InDesign sets a parent page's "
+            "items, such as a sign-off block, apart as artifacts), quoting the line that answers it.") in flat
+    ref = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "references", "proof-sheets.md"),
+                        encoding="utf-8").read().split())
+    assert "Answer each checklist item from those lines and the page's `artifacts` both" in ref
+    assert ("A page marked `same_as` (in `sheet_text`, and in `page_sizes` past its first 100 pages) shows what that "
+            "earlier page shows: its text is that page's text.") in flat
+
+
+def test_the_corpus_gate_compares_every_generated_proof_with_its_stored_facts(tmp_path, capsys):
+    """Review 17 #8: the gate compared nothing unless it was given a baseline revision, and a new flag was only
+    printed. It compares each generated proof with the facts and flags stored for it (tools/proof_corpus_expected.json,
+    every ordinary case), so a lost fact or a changed flag fails it by default."""
+    c = corpus()
+    stored = json.load(open(c.EXPECTED, encoding="utf-8"))
+    assert set(stored) == {name for name, _, _ in c.ORDINARY}
+    cases = ["--cases", "header-acrobat-po,raster-one-line", "--work", str(tmp_path / "work")]
+    assert c.main(cases) == 0
+    doctored = dict(stored)
+    po = stored["header-acrobat-po"]
+    doctored["header-acrobat-po"] = dict(po, facts=po["facts"] + ["sheet.proof_kit = True"])
+    raster = stored["raster-one-line"]
+    doctored["raster-one-line"] = dict(raster, flags=[f for f in raster["flags"] if f != "text_note"])
+    path = tmp_path / "expected.json"
+    path.write_text(json.dumps(doctored), encoding="utf-8")
+    capsys.readouterr()
+    assert c.main(cases + ["--expected", str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "lost 1 facts" in out and "lost: sheet.proof_kit = True" in out and "new flags: text_note" in out, out
+
+
+def spread_artifacts_pdf(pages):
+    """Pages whose text is all artifacts: single letters 5 pt apart at 3 pt, so each is a cell of its own and every
+    line of artifacts carries three spaces for each letter read (some 80,000 characters a page)."""
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 5: HELVETICA}
+    kids = []
+    for k in range(pages):
+        row = b"(a) Tj 5 0 Td " * 118
+        ops = [b"/Artifact BMC BT /F1 3 Tf 0 830 Td (%d) Tj 5 0 Td " % k]
+        for _ in range(210):
+            ops.append(row + b"-595 -4 Td ")
+        ops.append(b"ET EMC")
+        objs[10 + 2 * k] = stream(b"", b"".join(ops))
+        objs[11 + 2 * k] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> "
+                            b">> /Contents %d 0 R >>" % (10 + 2 * k))
+        kids.append(b"%d 0 R" % (11 + 2 * k))
+    objs[2] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count %d >>" % pages
+    return build(objs)
+
+
+def test_a_files_report_carries_at_most_emit_max_characters_of_text(tmp_path):
+    """Review 17 #1: the file's text limit counted the characters read, not the lines sent, so artifacts laid out a
+    letter to a cell (three spaces between each) sent four times the limit. Lines, artifacts and legends sent for a
+    file stop at EMIT_MAX characters; the pages after are marked not read and the report says so."""
+    mod = load_module()
+    code, r, _ = run(write(tmp_path, "spread.pdf", spread_artifacts_pdf(6)))
+    sent = sum(len(line) for p in r["sheet_text"] for kind in ("lines", "artifacts", "kit_legend")
+               for line in p.get(kind, []))
+    assert 0.9 * mod.EMIT_MAX < sent <= mod.EMIT_MAX, sent
+    assert r["sheet_text_truncated"] is True and r["pages_not_read"], r.get("pages_not_read")
+
+
+def test_the_parent_takes_only_records_as_the_worker_writes_them():
+    """Review 17 #1: a line the parent cannot use (not JSON, not a record, a record missing what the report reads) is
+    dropped, never a traceback."""
+    mod = load_module()
+    good = [b'{"t": "head", "head": {"pages": 2}}\n', b'{"t": "page", "record": {"page": 1, "info": {"page": 1}}}\n',
+            b'{"t": "end", "end": {}}\n', b'{"t": "result", "report": {}, "code": 3}\n', b'{"t": "memory"}\n']
+    bad = [b"not json\n", b"[1, 2]\n", b'{"t": "page", "record": {"page": "1", "info": {}}}\n',
+           b'{"t": "page", "record": {"page": 1}}\n', b'{"t": "head", "head": {"pages": "2"}}\n', b'{"t": "x"}\n',
+           b'{"t": "result", "report": [], "code": 3}\n', b"\xff\xfe\n"]
+    assert all(mod.parse_record(raw) is not None for raw in good)
+    assert all(mod.parse_record(raw) is None for raw in bad)
+
+
+def test_object_streams_read_for_a_missing_object_are_dropped_as_the_next_is_read(tmp_path):
+    """Review 17 #6: a lookup that finds no object of its own (here a font that is not in the file) reads every
+    object stream; each one's bytes are dropped as the next is decoded, so five streams of 64 MB never stay in
+    memory together, and the job number is still read."""
+    data = corpus().hostile_object_streams(5).replace(b"/Font << /F1 4 0 R >>", b"/Font << /F1 4 0 R /F9 999 0 R >>")
+    path = write(tmp_path, "objstm.pdf", data)
+    out = run_snippet("import tracemalloc\ntracemalloc.start()\nreport, code = pre.check(%r)\n"
+                      "peak = tracemalloc.get_traced_memory()[1]\n"
+                      "assert code == 0 and report['sheet']['job_number'] == 'PS-2611-HOST-01', report.get('sheet')\n"
+                      "print(peak)" % str(path), timeout=300)
+    assert int(out.split()[-1]) < 260 * 1024 * 1024, out

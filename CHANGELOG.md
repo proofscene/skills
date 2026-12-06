@@ -20,7 +20,9 @@ First release.
   the job number is read from them too; outlined and image pages are named (`pages_without_text`,
   `pages_with_little_text`, `text_note`), so the agent views the page or asks rather than calling a block missing from
   the text alone; any page read short says so (`truncated`, `not_read`, `pages_not_read`, `sheet_text_note`). Every
-  PDF is read in a worker process held to 20 seconds and 1 GB of memory, and the report keeps all it read. With a key
+  PDF is read in a worker process stopped at 20 seconds, its memory held to 1 GB by the system on Windows and Linux
+  and by the check's own meter on macOS; a reading stopped part way keeps every page that arrived and lists the rest.
+  With a key
   it sends the PDF or its address to the Proofscene API, follows the reading, shows warnings before publishing,
   publishes a branded 3D proof link with a title, client name and password, reserves links for order systems so a
   retry never makes a second link, and lists and reads links.
