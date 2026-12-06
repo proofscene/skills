@@ -1838,7 +1838,9 @@ def collect_fonts(doc, resources, found, seen, depth=0):
 
 JOB_LABEL_RE = re.compile(r"(?i)\b(job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
                           r"(?:id\s*)?[#:.]+\s*([A-Z0-9][A-Z0-9._/-]{2,40})")
-JOB_FIRST = ("job", "proof")  # labels of the job itself; a reference, order, PO or ticket number comes after them
+JOB_TIERS = {"job": 1, "proof": 2}  # a job label, then a proof label; a reference, order, PO or ticket label is 3
+# a value that reads as a date (30.11.2026, 2026-12-06, 06/12/26) is no job number, whatever its label
+DATE_RE = re.compile(r"(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})|\d{4}[./-]\d{1,2}[./-]\d{1,2})$")
 # a Proof Kit sheet's side panel sets the job as a label over its value: "Proof", a column gap, the job number
 KIT_PROOF_RE = re.compile(r"Proof {3}([A-Z0-9][A-Z0-9._/-]{2,40})(?: {3}|$)")
 JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}-?\d{3}[A-Z0-9]{0,40}(?:-[A-Z0-9]{1,8}){0,4})\b")
@@ -2092,12 +2094,13 @@ def kit_layout(rows, page):
 
 
 class JobRanker(object):
-    """The job number candidates of a file, page by page in reading order, in four tiers: a Proof Kit sheet's own
-    Proof value (0), a job or proof label (1), a reference, order, PO or ticket label (2), a bare job code (3). Each
-    tier keeps its first JOBS_MAX values, so what a file can send of them is small whatever it holds."""
+    """The job number candidates of a file, page by page in reading order, in five tiers: a Proof Kit sheet's own
+    Proof value (0), a job label (1), a proof label (2), a reference, order, PO or ticket label (3), a bare job code
+    (4). A date is no candidate, nor a proof round (a proof label's value of three digits or fewer). Each tier keeps
+    its first JOBS_MAX values, so what a file can send of them is small whatever it holds."""
 
     def __init__(self):
-        self.found = ([], [], [], [])
+        self.found = ([], [], [], [], [])
 
     def add(self, page, lines, kit=False):
         """The new candidates in one page's lines: [tier, page, k, value, line] each, k the line's place. kit: the page
@@ -2106,25 +2109,27 @@ class JobRanker(object):
         if kit and len(self.found[0]) < JOBS_MAX:
             for k, line in enumerate(lines):
                 m = KIT_PROOF_RE.match(line)
-                if m and m.group(1) not in self.found[0] and re.search(r"\d", m.group(1)):
+                if m and m.group(1) not in self.found[0] and re.search(r"\d", m.group(1)) and \
+                        not DATE_RE.match(m.group(1)):
                     self.found[0].append(m.group(1))
                     new.append([0, page, k, m.group(1), line])
-        if len(self.found[1]) < JOBS_MAX or len(self.found[2]) < JOBS_MAX:
+        if any(len(self.found[t]) < JOBS_MAX for t in (1, 2, 3)):
             for k, line in enumerate(lines):
                 for m in JOB_LABEL_RE.finditer(line):
-                    tier = 1 if m.group(1).lower() in JOB_FIRST else 2
+                    tier = JOB_TIERS.get(m.group(1).lower(), 3)
                     value = m.group(2).rstrip(".,;:")
-                    if len(self.found[tier]) < JOBS_MAX and value not in self.found[tier] and re.search(r"\d", value):
+                    if (len(self.found[tier]) < JOBS_MAX and value not in self.found[tier] and re.search(r"\d", value)
+                            and not DATE_RE.match(value) and not (tier == 2 and value.isdigit() and len(value) <= 3)):
                         self.found[tier].append(value)
                         new.append([tier, page, k, value, line])
-        if len(self.found[3]) < JOBS_MAX:
+        if len(self.found[4]) < JOBS_MAX:
             for k, line in enumerate(lines):
                 for m in JOB_CODE_RE.finditer(line):
                     value = m.group(1).rstrip(".,;:")
-                    if (len(self.found[3]) < JOBS_MAX and value not in self.found[3] and re.search(r"[A-Z]", value)
-                            and re.search(r"\d{3}", value)):
-                        self.found[3].append(value)
-                        new.append([3, page, k, value, line])
+                    if (len(self.found[4]) < JOBS_MAX and value not in self.found[4] and re.search(r"[A-Z]", value)
+                            and re.search(r"\d{3}", value) and not DATE_RE.match(value)):
+                        self.found[4].append(value)
+                        new.append([4, page, k, value, line])
         return new
 
 
@@ -2178,6 +2183,69 @@ def stream_key(value, depth=0):
 
 def total(lines):
     return sum(len(line) for line in lines)
+
+
+FIELDS_MAX = 200  # form fields read on one page
+
+
+def text_string(value):
+    """A PDF text string (UTF-16 with its byte order mark, UTF-8 with its mark, or PDFDocEncoding) as text."""
+    if not isinstance(value, bytes):
+        return None
+    if value[:2] == b"\xfe\xff":
+        return value[2:].decode("utf-16-be", "replace")
+    if value[:3] == b"\xef\xbb\xbf":
+        return value[3:].decode("utf-8", "replace")
+    return value.decode("latin-1")
+
+
+def form_fields(doc, page):
+    """The values typed into a page's text and choice fields (AcroForm widgets in its /Annots; the field's type, value
+    and name may be its parent's): [(rect, name, value)], at most FIELDS_MAX."""
+    out = []
+    annots = doc.get(page.get("Annots"))
+    if not isinstance(annots, list):
+        return out
+    for ref in annots[:4 * FIELDS_MAX]:
+        widget = doc.get(ref)
+        if not isinstance(widget, dict) or widget.get("Subtype") != "Widget":
+            continue
+        kind, value, name, node = None, None, None, widget
+        for _ in range(16):  # (the field's own keys, then its parents')
+            if not isinstance(node, dict):
+                break
+            kind = kind or doc.get(node.get("FT"))
+            if value is None and "V" in node:
+                value = doc.get(node.get("V"))
+            name = name or text_string(doc.get(node.get("TU"))) or text_string(doc.get(node.get("T")))
+            node = doc.get(node.get("Parent"))
+        if kind not in ("Tx", "Ch"):
+            continue
+        if isinstance(value, list):  # (a choice field with several chosen)
+            value = next((v for v in (doc.get(x) for x in value) if isinstance(v, bytes)), None)
+        text = " ".join((text_string(value) or "").split())[:LINE_MAX]
+        box = rect(doc, widget.get("Rect"))
+        if text and box:
+            out.append((box, " ".join((name or "").split())[:LINE_MAX], text))
+        if len(out) >= FIELDS_MAX:
+            break
+    return out
+
+
+def field_run(field):
+    """A form field's value as a run of text where its widget stands, so it reads beside the label printed there."""
+    (x0, y0, x1, y1), name, text = field
+    size = max(4.0, min(12.0, 0.7 * (y1 - y0)))
+    base = y0 + max(0.0, (y1 - y0 - size) / 2)
+    return (x0 + 2, base, x0 + 2 + 0.5 * size * len(text), base, size, 1.0, 0.0, text)
+
+
+def field_line(field):
+    """A form field as a line of sheet_text: its name as the label, then its value."""
+    _, name, text = field
+    if not name:
+        return text
+    return "%s %s" % (name, text) if name.endswith(":") else "%s: %s" % (name, text)
 
 
 def row_lines(runs):
@@ -2264,7 +2332,8 @@ def read_file(path, emit=None):
         # Resources), whether each page has its own Resources dictionary or not
         res = doc.get(page.get("Resources"))
         res = res if isinstance(res, dict) else {}
-        key = (stream_key(page.get("Contents")), resource_key(res.get("Font")), resource_key(res.get("XObject")))
+        key = (stream_key(page.get("Contents")), resource_key(res.get("Font")), resource_key(res.get("XObject")),
+               stream_key(page.get("Annots")))
         if key in read_once:  # the same contents and resources as an earlier page: the same text, sent once
             first, kit, flag, unread, empty = read_once[key]
             entry = {"page": i, "lines": []} if empty else {"page": i, "same_as": first}
@@ -2286,6 +2355,13 @@ def read_file(path, emit=None):
             pass
         runs, art_runs = reader.runs, reader.artifacts
         reader.runs, reader.artifacts = [], []  # (dropped with this page, before the next is read)
+        fields = []
+        try:
+            fields = form_fields(doc, page)
+        except (PDFError, ValueError, TypeError, IndexError, RecursionError):
+            pass
+        field_runs = [field_run(f) for f in fields]
+        field_lines = [field_line(f) for f in fields]
         rows = layout_rows(runs)
         arts = ["   ".join(c[3] for c in row)[:LINE_MAX] for row in layout_rows(art_runs)][:PAGE_LINES_MAX]
         kit = is_kit_page(rows)
@@ -2312,26 +2388,31 @@ def read_file(path, emit=None):
         little = (bool(text) and (len(text) < LITTLE_LINES or letters < LITTLE_LETTERS)
                   and reader.drawn >= LITTLE_DRAWN)
         # the job number is looked for as the page reads: a header marked as an artifact (Acrobat's Header & Footer,
-        # a tagged Word or LibreOffice export) above the page's own lines first, then those lines, then its other
-        # artifacts (a footer below them); each laid out on its own, so no page is too long for its footer
+        # a tagged Word or LibreOffice export) above all of the page's own text first; then the page's text, its
+        # artifacts and its form fields laid out together, so each stands where it is (a header under the page's
+        # title, an InDesign parent page's labels beside the page's values, a field beside its printed label); then
+        # its artifacts on their own and its fields by name, so that no page is too long for its footer
         search = text
-        if art_runs:
+        if art_runs or field_runs:
             top = max((max(r[1], r[3]) for r in runs), default=None)
             above = [r for r in art_runs if top is None or min(r[1], r[3]) > top]
-            below = [r for r in art_runs if not (top is None or min(r[1], r[3]) > top)]
-            search = row_lines(above) + text + row_lines(below)
+            search = (row_lines(above) + row_lines(runs + art_runs + field_runs) + row_lines(art_runs)
+                      + field_lines)
         del runs, art_runs
         jobs = ranker.add(i, search, kit)
         arts = within(arts, EMIT_MAX - sent)
         legend = within(legend, EMIT_MAX - sent - total(arts))
-        sent += total(arts) + total(legend)
+        shown_fields = within(field_lines, EMIT_MAX - sent - total(arts) - total(legend))
+        sent += total(arts) + total(legend) + total(shown_fields)
         flag = None if cut else "blank" if blank else "little" if little else None
-        read_once[key] = (i, kit, flag, bool(blank and reader.unread), not (text or arts or legend))
+        read_once[key] = (i, kit, flag, bool(blank and reader.unread), not (text or arts or legend or shown_fields))
         entry = {"page": i, "lines": text}
         if legend:
             entry["kit_legend"] = legend
         if arts:
             entry["artifacts"] = arts  # a watermark, header or footer the PDF marks as no part of the page's content
+        if shown_fields:
+            entry["fields"] = shown_fields  # the values typed into the page's form fields, each with its field's name
         if cut:
             entry["truncated"] = truncated = True
         record.update({"entry": entry, "jobs": jobs, "kit": kit, "effects": [dict(e, page=i) for e in page_effects],

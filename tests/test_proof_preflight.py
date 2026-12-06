@@ -499,7 +499,7 @@ def test_the_skill_says_what_uploadable_means_and_to_answer_the_checklist_from_t
     body = open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read()
     flat = " ".join(body.split())
     assert "`uploadable: true` means Proofscene takes the file as it is (32 MB or less, no password)." in flat
-    assert "Answer each item from `sheet_text`, its `lines` and its `artifacts` both" in flat
+    assert "Answer each item from `sheet_text`: its `lines`, its `artifacts`" in flat
     assert "quoting the line that answers it" in flat
     assert "Tell the person what the check found" in flat and "then only what is genuinely missing" in flat
     for gone in ("`to_add`", "`sheet.found`", "`carries`", "`empty_fields`", "`unprinted", "`finishes_named`"):
@@ -1866,13 +1866,14 @@ def test_objects_inside_object_streams_are_found_when_the_table_is_rebuilt(tmp_p
 
 def test_the_skill_says_artifacts_answer_the_checklist_too():
     """Review 17 #9: InDesign marks a parent page's items as artifacts, so a sign-off block on the parent page is in
-    `artifacts`, not `lines`: the checklist is answered from both."""
+    `artifacts`, not `lines`: the checklist is answered from both. Round 19: and from a fillable form's `fields`."""
     flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
-    assert ("Answer each item from `sheet_text`, its `lines` and its `artifacts` both (InDesign sets a parent page's "
-            "items, such as a sign-off block, apart as artifacts), quoting the line that answers it.") in flat
+    assert ("Answer each item from `sheet_text`: its `lines`, its `artifacts` (InDesign sets a parent page's items, "
+            "such as a sign-off block, apart as artifacts) and its `fields` (the values typed into a fillable form, "
+            "each after its field's name), quoting the line that answers it.") in flat
     ref = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "references", "proof-sheets.md"),
                         encoding="utf-8").read().split())
-    assert "Answer each checklist item from those lines and the page's `artifacts` both" in ref
+    assert "Answer each checklist item from those lines, the page's `artifacts` and its form `fields`" in ref
     # (what same_as means in each list: test_the_skill_says_what_same_as_means_in_each_list)
 
 
@@ -2076,3 +2077,109 @@ def test_the_look_past_a_full_page_for_an_artifact_ends_after_art_tail_bytes(tmp
         code, r, _ = run(write(tmp_path, "tail.pdf", build(objs)))
         assert r["sheet_text"][0]["truncated"] is True, r["sheet_text"][0].keys()
         assert ("artifacts" in r["sheet_text"][0]) is found and (r["sheet"].get("job_number") == "HH-24187") is found
+
+
+# ---------------------------------------------------------------- round 19: the job-number layout matrix
+
+_PRE = []
+
+
+def preflight():
+    """The check, loaded once for the matrix (read in this process: the worker is tested elsewhere)."""
+    if not _PRE:
+        _PRE.append(load_module())
+    return _PRE[0]
+
+
+MATRIX = corpus().matrix_cells()
+
+
+@pytest.mark.parametrize("cell", [cell[0] for cell in MATRIX])
+def test_the_job_number_layout_matrix(tmp_path, cell):
+    """Round 19: three rounds in a row a fix to the job-number search broke another layout. Every layout a review has
+    used (header and footer artifacts where they stand, dense pages of 230 and 650 rows, a page past its 20,000
+    characters, a four-panel carton, a header below the body's title, an InDesign template with its labels as
+    artifacts and the reverse, a Proof Kit panel, a page with no artifacts, a fillable form with and without printed
+    labels) crossed with every competing body reference (a PO, an order, a ticket, a Ref, a SKU, a VIP-style code, a
+    labelled date, a proof round): each cell's job number, the line it is read from and the other references are
+    stated, and the check gives exactly those. The ranking that satisfies the whole matrix: a Proof Kit panel's Proof
+    value, then a job label, then a proof label, then a reference, order, PO or ticket label, then a bare code; within
+    a tier the page's reading order, a header above the page's own text first, then the page's text and its artifacts
+    laid out together where they stand, then its other artifacts and form fields on their own; a date is no value."""
+    name, make, job, job_line, others = next(c for c in MATRIX if c[0] == cell)
+    mod = preflight()
+    path = write(tmp_path, "cell.pdf", make())
+    report, code = mod.check(str(path))
+    sheet = report["sheet"]
+    assert (sheet.get("job_number"), sheet.get("job_number_line", {}).get("line"), sheet.get("other_references", [])) \
+        == (job, job_line, others), sheet
+    assert sheet["link_code"] == mod.slug_for(job) and report["next"]["with_key"][-2:] == ["--slug", mod.slug_for(job)]
+
+
+@pytest.mark.parametrize("line", [b"Proof: 30.11.2026", b"Job: 2026-12-06", b"Proof No.: 06/12/2026", b"Ref: 6.12.26"])
+def test_a_date_is_never_the_job_number(tmp_path, line):
+    """Round 19: "Proof: 30.11.2026" gave job 30.11.2026 and --slug 30-11-2026. A value that reads as a date is not a
+    job number, whatever its label: with no other reference the sheet has no job number and the send line no slug."""
+    objs = text_page({}, [b"Harbor Hotel room key card", line])
+    code, r, _ = run(write(tmp_path, "date.pdf", build(objs)))
+    assert "job_number" not in r["sheet"] and "--slug" not in r["next"]["with_key"], r["sheet"]
+
+
+def test_form_field_values_are_read_with_their_labels(tmp_path):
+    """Round 19: values typed into a fillable proof form's text fields (AcroForm /V) were never read, so the form had
+    no job number and its printed "Job No.:" had nothing after it. Each filled field is listed in sheet_text as
+    `fields`, "<field name>: <value>", and read for the job number where it stands on the page."""
+    c = corpus()
+    code, r, _ = run(write(tmp_path, "form.pdf", c.m_form(None)))
+    page = r["sheet_text"][0]
+    assert page["fields"] == ["Job No: HH-24187", "Customer: Harbor Hotel", "Date: 06.12.2026"], page
+    assert r["sheet"]["job_number"] == "HH-24187" and r["sheet"]["job_number_line"]["line"] == "Job No.:   HH-24187"
+
+
+def test_a_field_whose_value_and_name_are_its_parents_is_read(tmp_path):
+    """A form field split into a parent (its type, name and value) and a widget kid that only places it."""
+    c = corpus()
+    widgets = {20: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Job No) /V (HH-24187) /Rect [108 796 300 810] >>",
+               21: b"<< /Type /Annot /Subtype /Widget /Rect [108 776 300 790] /Parent 23 0 R >>",
+               23: b"<< /FT /Tx /T (Customer) /V (Harbor Hotel) /Kids [21 0 R] >>"}
+    data = c.one_page(c.stream(b"", b"BT ET"), extra_objs=widgets, catalog=b" /AcroForm << /Fields [20 0 R 23 0 R] >>")
+    data = data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [20 0 R 21 0 R] >>")
+    code, r, _ = run(write(tmp_path, "kids.pdf", data))
+    assert r["sheet_text"][0]["fields"] == ["Job No: HH-24187", "Customer: Harbor Hotel"], r["sheet_text"]
+
+
+def test_pages_of_one_form_with_different_values_are_each_read(tmp_path):
+    """Two pages that show the same template with the same resources but carry different field values are not the
+    same page: each page's fields are its own (same_as only for pages whose fields match too)."""
+    c = corpus()
+    one = c.m_form(None, labels=False)
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [20 0 R 30 0 R] >> >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>", 5: HELVETICA, 6: stream(b"", b"BT ET")}
+    for page, (num, job) in enumerate(((20, b"HH-24187"), (30, b"HH-24188"))):
+        objs[3 + page] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> "
+                          b">> /Contents 6 0 R /Annots [%d 0 R] >>" % num)
+        objs[num] = (b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Job No) /V (%s) /Rect [108 796 300 810] "
+                     b"/P %d 0 R >>" % (job, 3 + page))
+    assert one  # (the matrix's form builder; this file puts two pages of one template side by side)
+    code, r, _ = run(write(tmp_path, "two.pdf", build(objs)))
+    assert [p.get("fields") for p in r["sheet_text"]] == [["Job No: HH-24187"], ["Job No: HH-24188"]], r["sheet_text"]
+    assert r["sheet"]["job_number"] == "HH-24187" and r["sheet"]["other_references"] == ["HH-24188"]
+
+
+def test_the_corpus_gate_compares_the_other_references_and_the_job_line(tmp_path, capsys, monkeypatch):
+    """Round 19: the gate compared job, link code and slug only, so a lost second reference or a job read from a
+    different line passed it. Both are facts now; the matrix cells are checked against their stated expectations."""
+    c = corpus()
+    facts = c.facts({"sheet": {"job_number": "HH-24187", "job_number_line": {"line": "Job No.: HH-24187", "page": 1},
+                               "other_references": ["4500123987"]}})
+    assert "sheet.other_references = 4500123987" in facts and "sheet.job_number_line = 1: Job No.: HH-24187" in facts
+    assert c.main(["--matrix", "--cases", "parent-labels+po,title-header+order,form-labels+date",
+                   "--work", str(tmp_path / "work")]) == 0
+    out = capsys.readouterr().out
+    assert "3 of 3 cases pass" in out, out
+    real = [cell for cell in c.matrix_cells() if cell[0] == "parent-labels+po"]
+    for wrong in ([(n, m, "HH-99999", line, others) for n, m, job, line, others in real],
+                  [(n, m, job, line, ["4500123988"]) for n, m, job, line, others in real]):
+        monkeypatch.setattr(c, "matrix_cells", lambda wrong=wrong: wrong)  # (a cell stated wrongly: the gate fails it)
+        assert c.main(["--matrix", "--cases", "parent-labels+po", "--work", str(tmp_path / "work")]) == 1
+        assert ", stated (" in capsys.readouterr().out
