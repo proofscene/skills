@@ -220,7 +220,8 @@ def test_wait_is_bounded(run, api, PDF):
     r = run("proofscene_proof", "send", "--file", PDF, "--publish", "--wait-timeout", "0.3", *FAST, key="k_slow", base=api.url)
     assert r.code == 9 and r.json["error"] == "wait_timeout"
     assert "wait stj_" in r.json["message"]
-    assert is_command(r.json["next_args"], "wait", r.json["job"]["id"], "--publish", "--interval", "0.01")
+    assert is_command(r.json["next_args"], "wait", r.json["job"]["id"], "--publish", "--wait-timeout", "0.3",
+                      "--interval", "0.01")
 
 
 def test_reserve_then_retry_makes_no_second_link(run, api, PDF):
@@ -569,7 +570,7 @@ def test_wait_through_repeated_502_says_wait_again_not_send_again(run, api, PDF)
     assert r.code == 14, r.out
     job = r.json["job"]["id"]
     assert "wait %s" % job in r.json["message"]
-    assert is_command(r.json["next_args"], "wait", job, "--publish", "--interval", "0.01")
+    assert is_command(r.json["next_args"], "wait", job, "--publish", "--wait-timeout", "8", "--interval", "0.01")
     assert len(calls(api, "GET", "/api/v1/jobs/")) == 1 + 1 + 3
     assert len(calls(api, "POST", "/api/v1/jobs")) == 1  # sent once
 
@@ -641,7 +642,7 @@ def test_wait_stops_after_repeated_drops_with_the_error(run, api, PDF):
     assert r.json["error"] == "network"
     job = r.json["job"]["id"]
     assert "wait %s" % job in r.json["message"] and "Lost the connection" in r.json["message"]
-    assert is_command(r.json["next_args"], "wait", job, "--publish", "--interval", "0.01")
+    assert is_command(r.json["next_args"], "wait", job, "--publish", "--wait-timeout", "8", "--interval", "0.01")
     assert time.monotonic() - start < 6
     reads = len(calls(api, "GET", "/api/v1/jobs/"))
     assert reads == 1 + 1 + 3  # one answer, the first drop, then three retries in a row
@@ -730,7 +731,8 @@ def test_a_reading_answer_without_its_fields_says_wait_again(run, odd_api, PDF, 
             base=odd_api.url)
     assert "Traceback" not in r.err, r.err
     assert r.code == 1 and r.json["error"] == "bad_answer" and r.json["job"]["id"] == "stj_odd2", r.out
-    assert is_command(r.json["next_args"], "wait", "stj_odd2", "--publish", "--interval", "0.01")
+    assert is_command(r.json["next_args"], "wait", "stj_odd2", "--publish", "--wait-timeout", "5", "--interval",
+                      "0.01")
 
 
 # ---------------------------------------------------------------- every stop prints commands that keep the link options
@@ -746,6 +748,16 @@ def keeps_every_option(argv, route_flag, route_value):
     """The command carries the link (code or reserved id), title, client name and password of the first send."""
     return (option(argv, route_flag) == route_value and option(argv, "--title") == "Harbor Hotel key card"
             and option(argv, "--client") == "Harbor Hotel" and option(argv, "--password") == "harbor")
+
+
+def follow_waits(first, key, base, cwd, most=40):
+    """Run the printed next command for as long as the reading outlasts the wait it carries (each run picks it up)."""
+    r = first
+    for _ in range(most):
+        if not (r.code == 9 and r.json.get("error") == "wait_timeout"):
+            return r
+        r = run_command(r.json["next_args"], key, base, cwd)
+    return r
 
 
 def route_args(run, api, route, key):
@@ -772,7 +784,8 @@ def test_a_timed_out_send_goes_live_as_sent_through_its_printed_commands(run, ap
     assert is_command(first.json["next_args"][:4], "wait", first.json["job"]["id"]) and "--publish" in first.json["next_args"]
     assert keeps_every_option(first.json["next_args"], flag, value), first.json["next_args"]
     assert first.json["then_args"][2] == "publish" and keeps_every_option(first.json["then_args"], flag, value)
-    done = run_command(first.json["next_args"], "k_late", api.url, tmp_path)
+    assert option(first.json["next_args"], "--wait-timeout") == "0.05"  # the resume keeps the caller's budget
+    done = follow_waits(first, "k_late", api.url, tmp_path)
     assert done.code == 0 and done.json["published"] is True, done.out + done.err
     assert published_as_sent(done.json["proof"], flag, value), done.json["proof"]
     assert done.json["check"]["asks_password"] is True
@@ -784,7 +797,7 @@ def test_a_timed_out_send_with_warnings_goes_live_as_sent_once_confirmed(run, ap
     first = run("proofscene_proof", "send", "--file", PDF, "--publish", *extra, *LINK, "--wait-timeout", "0.05",
                 "--interval", "1", key="k_latewarn", base=api.url)
     assert first.code == 9, first.out
-    waited = run_command(first.json["next_args"], "k_latewarn", api.url, tmp_path)
+    waited = follow_waits(first, "k_latewarn", api.url, tmp_path)
     assert waited.code == 10 and waited.json["needs_confirmation"] is True, waited.out
     assert waited.json["next_args"][-1] == "--yes" and keeps_every_option(waited.json["next_args"], flag, value)
     done = run_command(waited.json["next_args"], "k_latewarn", api.url, tmp_path)
@@ -807,6 +820,7 @@ def test_every_stop_while_following_a_reading_keeps_every_option(run, api, PDF, 
             *FAST, key=key, base=api.url)
     assert r.code == code, r.out
     assert keeps_every_option(r.json["next_args"], "--proof-id", pid) and "--publish" in r.json["next_args"]
+    assert option(r.json["next_args"], "--wait-timeout") == "8"
     assert r.json["then_args"][2] == "publish" and keeps_every_option(r.json["then_args"], "--proof-id", pid)
 
 
@@ -1008,3 +1022,60 @@ def test_a_proxy_in_the_environment_does_not_reach_a_local_stand_in(run, api):
                                        "all_proxy")}
     r = run("proofscene_proof", "me", key="k_ok", base=api.url, env_extra=proxies)
     assert r.code == 0 and r.json["key_name"] == "MIS integration", r.out + r.err
+
+
+
+# ---------------------------------------------------------------- code review findings (Dec 6)
+
+def test_a_second_answer_in_the_same_process_never_carries_the_first_pdf_hash(api, PDF, monkeypatch, capsys):
+    # main() run twice in one process (an order system that imports the script): the second answer is its own
+    from conftest import load
+
+    pp = load("proofscene_proof")
+    monkeypatch.setenv("PROOFSCENE_API_BASE", api.url)
+    monkeypatch.setenv("PROOFSCENE_TEST_SERVER", "1")
+    monkeypatch.setenv("PROOFSCENE_API_KEY", "k_402q")
+    assert pp.main(["send", "--file", PDF]) == 6
+    assert json.loads(capsys.readouterr().out)["sha256"] == hashlib.sha256(open(PDF, "rb").read()).hexdigest()
+    assert pp.main(["me"]) == 0
+    assert "sha256" not in json.loads(capsys.readouterr().out)
+    assert pp.main(["send", "--url", "https://files.example-print.com/other.pdf"]) == 6
+    assert "sha256" not in json.loads(capsys.readouterr().out)
+
+
+def test_a_proven_retry_under_another_file_name_is_the_same_pdf(run, api, PDF, tmp_path):
+    # the order system exports the same bytes to a new temp name: the stored sha256 proves it is the same PDF
+    pid, sha = live_link(run, api, PDF)
+    renamed = tmp_path / "ord1042-b.pdf"
+    renamed.write_bytes(open(PDF, "rb").read())
+    r = run("proofscene_proof", "send", "--file", renamed, "--proof-id", pid, "--publish", "--expect-sha256", sha,
+            *FAST, key="k_ok", base=api.url)
+    assert r.code == 0 and r.json["already_attached"] is True, r.out
+    assert len(api.state.jobs) == 1
+
+
+@pytest.mark.parametrize("extra,differs", [
+    ([], ["title", "client", "password"]),
+    (["--title", "Order 3001 key cards"], ["client", "password"]),
+    (["--client", "Harbor Hotel"], ["title", "password"]),
+], ids=["a bare reserve", "no client", "no title"])
+def test_a_protected_live_link_is_reused_only_for_the_title_and_client_given(run, api, PDF, extra, differs):
+    a = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url)
+    pid = a.json["proof"]["id"]
+    s = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
+            key="k_ok", base=api.url)
+    assert s.code == 0 and s.json["proof"]["protected"] is True
+    # another order with the same code and nothing (or too little) said about it never gets this client's link
+    r = run("proofscene_proof", "reserve", "--slug", "ORDER-3001", *extra, key="k_ok", base=api.url)
+    assert r.code == 11 and r.json["reused"] is False and r.json["differs"] == differs, r.out
+    assert "title and client name" in r.json["message"]
+    # the order's own retry, with its title and client, still reuses it
+    same = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url)
+    assert same.code == 0 and same.json["reused"] is True and same.json["published"] is True, same.out
+
+
+@pytest.mark.parametrize("given,carried", [(["--wait-timeout", "1800"], "1800"), (["--wait-timeout", "600"], None),
+                                           ([], None)], ids=["longer", "the default given", "left out"])
+def test_the_printed_wait_keeps_the_callers_wait_timeout(run, api, PDF, given, carried):
+    s = run("proofscene_proof", "send", "--file", PDF, *given, key="k_ok", base=api.url)
+    assert s.code == 0 and option(s.json["next_args"], "--wait-timeout") == carried, s.json["next_args"]
