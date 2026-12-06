@@ -904,19 +904,21 @@ def fonts_in_two_object_streams_on_page_two(megabytes=63):
 
 def test_a_reading_past_the_memory_limit_is_stopped_and_what_arrived_is_kept(tmp_path):
     """Round 16: the worker is held to a memory limit by the system (a job object on Windows, RLIMIT_AS on Linux;
-    1 GB, 100 MB here). Page 2 needs two object streams of 63 MB at once: the worker runs out of memory there, and
-    the report keeps page 1 and names the memory limit. (Round 17: the first version unpacked one 63 MB stream,
-    which Python 3.9 on Linux does within 100 MB.)"""
+    1 GB, 80 MB here). Page 2 needs two object streams of 63 MB at once: the worker runs out of memory there, and
+    the report keeps page 1 and names the memory limit. Round 17 measured the limit each page needs, by bisection
+    with the CLI: page 1 reads from 18 to 32 MB and this page 2 from 162 to 231 MB (Windows and Linux, Python 3.9 and
+    3.13), so 80 MB is twice the first and under half the second. The first version unpacked one 63 MB stream, whose
+    page 2 read from 99 MB on Linux 3.9 against a 100 MB limit."""
     if sys.platform == "darwin":  # (macOS does not hold a process to RLIMIT_AS: the meter alone bounds its memory)
         pytest.skip("no system memory limit on macOS")
     path = tmp_path / "large.pdf"
     path.write_bytes(fonts_in_two_object_streams_on_page_two())
     code, r, spent = cli(path)  # (with no limit it is read whole)
     assert code == 0 and "pages_not_read" not in r and len(r["fonts"]) == 3, r.get("fonts")
-    code, r, spent = cli(path, "--memory-limit", "100")
+    code, r, spent = cli(path, "--memory-limit", "80")
     assert code == 0 and r["sheet"]["job_number"] == "PS-2612-LIM-01", r.get("sheet")
     assert r["pages_not_read"] == [2] and r["sheet_text"][1] == {"page": 2, "lines": [], "not_read": True}, r
-    assert r["sheet_text_note"].startswith("The check stopped reading at its memory limit (100 MB): "), r
+    assert r["sheet_text_note"].startswith("The check stopped reading at its memory limit (80 MB): "), r
 
 
 def test_a_pages_content_streams_are_held_one_at_a_time(tmp_path):
