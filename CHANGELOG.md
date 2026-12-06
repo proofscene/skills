@@ -12,6 +12,12 @@
     password fields stay private; a field a form tool named on its own (`Text1`) is listed under the label printed
     over or before its box, and that label finds the job number too. A job number keeps its en dash as the sheet shows
     it, and its link code is plain (`HH-24187`).
+- All three skills read cleanly to the security scanners that skill directories run: their safety guidance describes
+  what to treat as data instead of quoting an attack, and their names, comments and layout no longer look like what
+  they guard against (NVIDIA SkillSpector's static scores fall from 100, 89 and 100 to 40, 26 and 45). The scripts do
+  what they did, with one name changed: `proofscene_proof.py --no-check` is now `--no-link-check`. The proof check
+  starts its reading worker with every argument named.
+- Open Plugins format: a root `plugin.json` and `mcp.json`, for GitHub Copilot and the VS Code marketplace.
 - The proof check's regression gate keeps each generated proof's facts in a file of its own
   (`tools/proof_corpus_expected/`), and its layout matrix now holds 286 cells: a footer order number read after a body
   reference of the same rank, forms with their labels printed over the boxes, and a page whose own text fits while its

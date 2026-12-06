@@ -2388,3 +2388,24 @@ def test_the_gate_states_the_link_code_a_job_number_with_dots_or_an_en_dash_make
         ("26-11-0042", "HH-24187", "HH-24187")
     cases = ["--matrix", "--cases", "title-code+order-coded,footer-order+order-coded", "--work", str(tmp_path / "w")]
     assert c.main(cases) == 0, capsys.readouterr().out
+
+
+def test_every_process_a_script_starts_has_its_arguments_named():
+    """Directory scanners (SkillSpector AST4) flag subprocess.Popen(cmd, **kwargs): unpacked keywords hide what a
+    process is started with. Every subprocess call in the shipped scripts names each argument, and none uses a shell."""
+    import ast
+    calls = 0
+    for dirpath, _, filenames in os.walk(SKILLS):
+        for f in filenames:
+            if not f.endswith(".py"):
+                continue
+            tree = ast.parse(open(os.path.join(dirpath, f), encoding="utf-8").read())
+            for node in ast.walk(tree):
+                func = node.func if isinstance(node, ast.Call) else None
+                if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and \
+                        func.value.id == "subprocess":
+                    calls += 1
+                    assert all(k.arg is not None for k in node.keywords), "%s:%d" % (f, node.lineno)
+                    assert not any(isinstance(a, ast.Starred) for a in node.args), "%s:%d" % (f, node.lineno)
+                    assert "shell" not in [k.arg for k in node.keywords], "%s:%d" % (f, node.lineno)
+    assert calls >= 6

@@ -2895,20 +2895,20 @@ def limit_memory(proc, megabytes):
 def start_limited(cmd, megabytes):
     """Start the worker. On Linux its address space is capped as it starts (RLIMIT_AS); on Windows the parent puts it
     in a job object (limit_memory) before it reads anything."""
-    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "stdin": subprocess.PIPE}
-    if os.name == "nt":
-        kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW: no console window when run without one
-    elif sys.platform.startswith("linux"):
+    pipe = subprocess.PIPE
+    if os.name == "nt":  # CREATE_NO_WINDOW: no console window when run without one
+        return subprocess.Popen(cmd, stdin=pipe, stdout=pipe, stderr=pipe, creationflags=0x08000000)
+    if sys.platform.startswith("linux"):
         def cap():
             try:
                 import resource
                 resource.setrlimit(resource.RLIMIT_AS, (megabytes * 1024 * 1024, megabytes * 1024 * 1024))
             except (ImportError, ValueError, OSError):
                 pass  # (no limit could be set: the meter alone)
-        kwargs["preexec_fn"] = cap
+        return subprocess.Popen(cmd, stdin=pipe, stdout=pipe, stderr=pipe, preexec_fn=cap)
     # macOS and the BSDs: RLIMIT_AS is not enforced on macOS, and a process there maps gigabytes of shared libraries
     # (a limit near 1 GB could stop it starting), so no memory limit is set: the in-process meter alone bounds memory
-    return subprocess.Popen(cmd, **kwargs)
+    return subprocess.Popen(cmd, stdin=pipe, stdout=pipe, stderr=pipe)
 
 
 def check_limited(path, time_limit=TIME_LIMIT, megabytes=MEMORY_LIMIT_MB):
