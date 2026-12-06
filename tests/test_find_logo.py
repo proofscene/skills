@@ -1626,10 +1626,10 @@ def test_reading_a_page_stops_at_the_deadline():
     assert parser.svgs == [] and "time limit" in problem
     parser, problem = fl._read_page(page, "https://acme-rockets.com/", "acme-rockets")
     assert len(parser.svgs) == 1 and len(parser.imgs) == 1 and problem is None
-    best, _ = fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets", deadline=time.monotonic() - 1)
-    assert not [c for c in best if c["found_in"] in ("inline-svg", "header-img")]
-    best, _ = fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets")
-    assert sorted(c["found_in"] for c in best) == ["header-img", "inline-svg"]
+    # (what was read is weighed even past the deadline: the first pictures of the page always are)
+    for deadline in (time.monotonic() - 1, None):
+        best, _ = fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets", deadline=deadline)
+        assert sorted(c["found_in"] for c in best) == ["header-img", "inline-svg"]
 
 
 def test_drawing_a_page_s_svgs_stops_at_the_deadline(monkeypatch):
@@ -1751,3 +1751,85 @@ def test_files_in_hand_are_checked_when_the_time_for_downloads_is_gone(monkeypat
     got, skipped = fl.collect(cands, args, budget)
     assert [c["id"] for c, *_ in got] == ["s2"] and time.monotonic() - start < 0.5
     assert "time limit" in skipped[0]["reason"]
+
+
+# ---------------------------------------------------------------- code review (Dec 6): time shares, page order, caps
+
+HEADER_LOGO = ('<header><a href="/" aria-label="Acme Rockets home"><svg class="logo" viewBox="0 0 120 40" '
+               'aria-label="Acme Rockets"><path d="M0 0h120v36H0z" fill="#e4572e"/></svg></a></header>')
+
+
+def test_weighing_the_pictures_has_its_own_time_after_a_slow_read(monkeypatch):
+    """A page read slowly up to its deadline still has its header logo weighed, drawn and saved (the reading and the
+    weighing shared one deadline, so both weighing loops stopped before their first picture). Here 60 menu icons come
+    before the logo, so more than the first pictures must be weighed."""
+    import argparse
+
+    menu = "<nav>%s</nav>" % "".join('<img src="/i/menu-%d.png" alt="">' % i for i in range(60))
+    page = ("<!doctype html><html><head><title>Acme Rockets</title></head><body>" + menu + HEADER_LOGO +
+            "<main>" + "<p>%s</p>" % ("x" * 2000) * 600 + "</main></body></html>").encode()
+    monkeypatch.setattr(fl, "fetch", lambda url, *a, **k: ("https://acme-rockets.com/", "text/html", "utf-8", page))
+    real = fl._PageParser.feed
+    monkeypatch.setattr(fl._PageParser, "feed", lambda self, text: time.sleep(0.25) or real(self, text))
+    budget = fl.Budget(4.0)
+    result, got, code = fl.from_site("acme-rockets.com", argparse.Namespace(max=1, prefer=None, timeout=10), budget)
+    assert code == 0 and got, result
+    assert b"#e4572e" in got[0][2]
+    assert any("time limit" in p for p in result.get("page_problems", [])), result  # (the page was not read whole)
+    assert budget.left() > 0
+
+
+def test_pictures_are_weighed_in_page_order(monkeypatch):
+    """A header <img> logo comes before 120 SVGs further down: with time for only some of them, it is weighed."""
+    real = fl._assess
+    monkeypatch.setattr(fl, "_assess", lambda pic, *a: time.sleep(0.01 if not pic.get("file") else 0) or real(pic, *a))
+    parser = read_page('<header><a href="/" aria-label="Acme Rockets home"><img src="/files/acme-rockets-logo.svg" '
+                       'alt="Acme Rockets"></a></header><main>%s</main>' % "".join(
+                           '<svg viewBox="0 0 9 9"><path d="M0 0h%dv9H0z"/></svg>' % (i + 1) for i in range(120)))
+    assert [p["seq"] for p in parser.imgs] == [0]
+    best, _ = fl.page_candidates(parser, "https://acme-rockets.com/", "acme-rockets", deadline=time.monotonic() + 0.3)
+    assert [c["found_in"] for c in best][:1] == ["header-img"], best
+
+
+def test_a_target_around_a_copy_is_measured_without_the_copy_it_replaces():
+    """#z (3,101 elements) holds #a (3,001), copied first: the result is 3,101 elements, under the cap of 5,000."""
+    inner = '<g id="a">%s</g>' % ('<path d="M0 0h1v1H0z"/>' * 3000)
+    parser = read_page('<svg style="display:none"><g id="z">%s%s</g></svg><svg viewBox="0 0 9 9"><use href="#a"/>'
+                       '<use href="#z"/></svg>' % (inner, '<path d="M0 0h2v2H0z"/>' * 99))
+    root = fl._resolve_refs(ET.fromstring(parser.svgs[1]["xml"]), fl._id_map(parser.svgs))
+    assert _defs_ids(root) == ["a", "z"]
+    assert sum(1 for e in root.iter() if e.tag.endswith("path")) == 3099
+    # and a result over the cap is still refused
+    parser = read_page('<svg style="display:none"><g id="z">%s%s</g></svg><svg viewBox="0 0 9 9"><use href="#a"/>'
+                       '<use href="#z"/></svg>' % (inner, '<path d="M0 0h2v2H0z"/>' * 2100))
+    with pytest.raises(ValueError):
+        fl._resolve_refs(ET.fromstring(parser.svgs[1]["xml"]), fl._id_map(parser.svgs))
+
+
+def test_a_sprite_file_is_cleaned_within_the_run_s_deadline(monkeypatch):
+    seen = []
+    sheet = (b'<svg xmlns="http://www.w3.org/2000/svg"><symbol id="logo" viewBox="0 0 120 40"><path d="M0 0h120v36H0z" '
+             b'fill="#e4572e"/></symbol></svg>')
+    monkeypatch.setattr(fl, "download", lambda url, timeout, deadline=None: ("image/svg+xml", sheet))
+    real = fl.svg_sanitize.sanitize
+
+    def sanitize(data, deadline=None):
+        seen.append(deadline)
+        if data == sheet and late:
+            raise fl.svg_sanitize.SvgTimeLimit("reached the time limit (--time-limit) before it was checked")
+        return real(data, deadline)
+
+    monkeypatch.setattr(fl.svg_sanitize, "sanitize", sanitize)
+
+    def cands():
+        return [{"id": "s1", "found_in": "inline-svg", "url": "https://acme-rockets.com/#inline-svg-1", "kind": "svg",
+                 "inline": None, "sprite": ("https://acme-rockets.com/icons.svg#logo",
+                                            '<svg viewBox="0 0 120 40"><use href="/icons.svg#logo"/></svg>')}]
+
+    import argparse
+    args = argparse.Namespace(timeout=10)
+    late, budget = False, fl.Budget(30)
+    out = fl._load_sprites(cands(), args, budget)
+    assert seen[0] == budget.deadline and len(out) == 1 and b"#e4572e" in out[0]["inline"]
+    late = True  # (the run's time ends while the sprite file is cleaned: an unread sprite, the candidate left out)
+    assert fl._load_sprites(cands(), args, fl.Budget(30)) == []

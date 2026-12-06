@@ -373,6 +373,48 @@ def test_recolor_never_replaces_a_file_unless_forced(run, tmp_path):
     assert paints(tmp_path / "in.svg") == {"#000000"}
 
 
+def test_recolor_leaves_no_empty_file_when_the_move_into_place_fails(monkeypatch, tmp_path):
+    """The name is claimed with an empty file first; when the move into place fails (a virus scanner holding the new
+    file on Windows), that empty file goes too, so the next run is not refused for a file "already there"."""
+    out = tmp_path / "out.svg"
+    real = os.replace
+
+    def held(src, dst):
+        raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+
+    monkeypatch.setattr(rc.os, "replace", held)
+    with pytest.raises(PermissionError):
+        rc.write_new(str(out), b"<svg/>", False)
+    assert list(tmp_path.iterdir()) == []
+    monkeypatch.setattr(rc.os, "replace", real)
+    rc.write_new(str(out), b"<svg/>", False)
+    assert out.read_bytes() == b"<svg/>"
+    # a file already there is never touched, the move failing or not
+    monkeypatch.setattr(rc.os, "replace", held)
+    with pytest.raises(FileExistsError):
+        rc.write_new(str(out), b"<svg>new</svg>", False)
+    with pytest.raises(PermissionError):
+        rc.write_new(str(out), b"<svg>new</svg>", True)
+    assert out.read_bytes() == b"<svg/>" and sorted(p.name for p in tmp_path.iterdir()) == ["out.svg"]
+    # an empty file already there (one this call did not claim) is left alone too
+    (tmp_path / "empty.svg").write_bytes(b"")
+    with pytest.raises(FileExistsError):
+        rc.write_new(str(tmp_path / "empty.svg"), b"<svg/>", False)
+    assert (tmp_path / "empty.svg").exists()
+    # the name claimed, then filled by another run (with --force) before the move failed: that file stays
+    other = tmp_path / "other.svg"
+
+    def raced(src, dst):
+        with open(dst, "wb") as fh:
+            fh.write(b"<svg>theirs</svg>")
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(rc.os, "replace", raced)
+    with pytest.raises(PermissionError):
+        rc.write_new(str(other), b"<svg>mine</svg>", False)
+    assert other.read_bytes() == b"<svg>theirs</svg>"
+
+
 def test_recolor_says_plainly_when_the_output_is_a_folder_or_cannot_be_named(run, tmp_path):
     write(tmp_path / "in.svg", ONE_COLOR)
     (tmp_path / "out.svg").mkdir()

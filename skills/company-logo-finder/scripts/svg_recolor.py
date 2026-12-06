@@ -165,6 +165,7 @@ def write_new(path, data, force):
     sees half a file. Without force, an existing file is never replaced (the name is claimed first;
     FileExistsError when it is taken)."""
     fd, tmp = tempfile.mkstemp(prefix=".svg-recolor-", suffix=".part", dir=os.path.dirname(path) or ".")
+    claimed = False
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
@@ -173,12 +174,17 @@ def write_new(path, data, force):
         os.chmod(tmp, 0o666 & ~umask)
         if not force:
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+            claimed = True
         os.replace(tmp, path)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        # the temporary file goes, and so does the empty file this call claimed the name with (a move refused while a
+        # virus scanner holds the new file would leave it, and the next run would find the name taken)
+        for leftover in (tmp, path) if claimed else (tmp,):
+            try:
+                if leftover == tmp or os.path.getsize(leftover) == 0:
+                    os.unlink(leftover)
+            except OSError:
+                pass
         raise
 
 

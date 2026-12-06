@@ -2098,6 +2098,7 @@ class _PageParser(html.parser.HTMLParser):
         self.brand = _squash(brand)
         self.stack, self._open = [], {}
         self.svgs, self.icons, self.imgs, self.metas, self.jsonld, self.scripts = [], [], [], {}, [], []
+        self.pictures = 0  # SVGs and pictures kept so far: each one's place on the page ("seq")
         self.base, self.title, self.css = None, "", ""
         self._svg = None
         self._raw = None
@@ -2232,6 +2233,7 @@ class _PageParser(html.parser.HTMLParser):
         if not cap["too_big"] and len(self.svgs) < MAX_INLINE_SVGS:
             cap["xml"] = "".join(cap["parts"])
             del cap["parts"]
+            cap["seq"], self.pictures = self.pictures, self.pictures + 1
             self.svgs.append(cap)
 
     def _add_img(self, src, ctx, hint, cls, label, drawn=None):
@@ -2241,7 +2243,8 @@ class _PageParser(html.parser.HTMLParser):
         if any(img["src"] == src for img in self.imgs[-4:]):
             return
         self.imgs.append({"src": src, "ctx": ctx, "hint": hint + " " + file, "cls": cls, "label": label,
-                          "file": file, "order": len(self.imgs), "drawn": drawn})
+                          "file": file, "order": len(self.imgs), "drawn": drawn, "seq": self.pictures})
+        self.pictures += 1
 
     def handle_starttag(self, tag, attrs):
         if self._svg is not None:
@@ -2623,9 +2626,11 @@ def _resolve_refs(root, ids):
                 size += 1
                 if e.get("id"):
                     inside.add(e.get("id"))
-                if copied + size > MAX_COPIED_ELEMENTS:
-                    raise ValueError("the SVG uses more than %d elements from elsewhere on the page"
-                                     % MAX_COPIED_ELEMENTS)
+                if size > MAX_COPIED_ELEMENTS:  # (over the cap whatever it replaces: read no further)
+                    break
+            replaced = sum(copies[r][1] for r in copies if r in inside)  # (copies inside this target: it takes their place)
+            if copied - replaced + size > MAX_COPIED_ELEMENTS:
+                raise ValueError("the SVG uses more than %d elements from elsewhere on the page" % MAX_COPIED_ELEMENTS)
             if defs is None:
                 defs = ET.Element("{%s}defs" % svg_sanitize.SVG_NS)
                 root.insert(0, defs)
@@ -2888,13 +2893,18 @@ def page_candidates(parser, page_url, brand, deadline=None):
         parser.imgs = [dict(img, ctx=dict(img["ctx"], home=0, home_id=0)) for img in parser.imgs]
     allowed = _allowed_words(parser, names)
     ids, css_vars = None, None
-    # (until the deadline: the pictures weighed by then are the ones chosen from)
+    # in page order (a header <img> before the SVGs further down): the first 50 always, the rest until the deadline
+    # (each list's weighed pictures are the first of that list)
     svgs, imgs = [], []
-    for pics, out, inline in ((parser.svgs, svgs, True), (parser.imgs, imgs, False)):
-        for k, pic in enumerate(pics):
-            if deadline is not None and not k % 50 and time.monotonic() > deadline:
-                break
-            out.append(_assess(dict(pic, file="") if inline else pic, names, allowed))
+    order = sorted([(pic.get("seq", 0), 0, pic) for pic in parser.svgs] + [(pic.get("seq", 0), 1, pic)
+                                                                           for pic in parser.imgs], key=lambda t: t[:2])
+    for n, (_, inline, pic) in enumerate(order):
+        if deadline is not None and n and not n % 50 and time.monotonic() > deadline:
+            break
+        if inline == 0:
+            svgs.append(_assess(dict(pic, file=""), names, allowed))
+        else:
+            imgs.append(_assess(pic, names, allowed))
     if foreign:
         own = [n for n in names if needle in _squash(n)]
         for pics, assessed in ((parser.svgs, svgs), (parser.imgs, imgs)):
@@ -2946,9 +2956,9 @@ def page_candidates(parser, page_url, brand, deadline=None):
         for i in wall_svgs:
             svgs[i] = dict(svgs[i], tier=2)
         taken = [(img, dict(a, tier=2) if img["src"] in wall_imgs else a) for img, a in taken]
-    for i in picked:
-        if deadline is not None and time.monotonic() > deadline:
-            break  # (SVGs are drawn while there is time, checked before each one)
+    for n, i in enumerate(picked):
+        if n and deadline is not None and time.monotonic() > deadline:
+            break  # (the first SVG chosen is always drawn, the others while there is time, checked before each one)
         cap, a = parser.svgs[i], svgs[i]
         url = "%s#inline-svg-%d" % (page_url.split("#")[0], i + 1)
         try:
@@ -3098,7 +3108,7 @@ def _load_sprites(cands, args, budget):
                     budget.take_download()
                     _, data = download(address, min(args.timeout, max(0.5, budget.left_to_fetch())),
                                        budget.fetch_deadline)
-                    clean, _ = clean_svg(data)
+                    clean, _ = clean_svg(data, budget.deadline)  # (past the deadline: None, an unread sprite)
                     files[address] = ET.fromstring(clean) if clean else None
                 except (FetchError, ET.ParseError, ValueError):
                     pass
@@ -3260,12 +3270,13 @@ def from_site(host, args, budget):
         result.update({"error": "no_key", "message": MESSAGES["no_key"], "page_problems": problems})
         return result, [], EXIT_NO_KEY
     final_url, _, charset, data = page
-    # reading the page and choosing among its pictures may use at most 60% of the time left, so the files can be fetched
-    reading = time.monotonic() + 0.6 * max(0.0, budget.left())
-    parser, problem = _read_page(_decode_page(data, charset), final_url, brand, reading)
+    # reading the page and choosing among its pictures each have 30% of the time left, counted from when each starts
+    # (a read that uses up its share leaves the choosing its own), so the files can be fetched in the rest
+    share = 0.3 * max(0.0, budget.left())
+    parser, problem = _read_page(_decode_page(data, charset), final_url, brand, time.monotonic() + share)
     if problem:
         problems.append(problem)
-    best, fallback = page_candidates(parser, final_url, brand, deadline=reading)
+    best, fallback = page_candidates(parser, final_url, brand, deadline=time.monotonic() + share)
     result["name"] = site_name(parser, brand)
     result["page"] = final_url
 
