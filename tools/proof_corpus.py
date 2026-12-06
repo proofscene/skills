@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The proof check's regression gate for ordinary files: proof_preflight.py on generated ordinary but large proofs,
-each report's facts compared with the facts stored for it in tools/proof_corpus_expected.json, and on the live proof
-sheets, compared with a baseline version of the check (a git revision), with the times.
+each report's facts compared with the facts stored for it (tools/proof_corpus_expected/<case>.json), and on the live
+proof sheets, compared with a baseline version of the check (a git revision), with the times.
 
     python tools/proof_corpus.py [--matrix]           the generated proofs against their stored facts, and with
                                                       --matrix every cell of the job-number layout matrix against
@@ -35,7 +35,7 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = "skills/print-proof-to-3d/scripts"
 CHECK = os.path.join(ROOT, *SCRIPTS.split("/"), "proof_preflight.py")
-EXPECTED = os.path.join(ROOT, "tools", "proof_corpus_expected.json")
+EXPECTED = os.path.join(ROOT, "tools", "proof_corpus_expected")  # a <case>.json for each generated case
 ORDINARY_SECONDS = 5.0
 CALIBRATION_HERE = 0.15  # seconds the calibration loop takes where the time bounds were set (Windows 11, Python 3.13)
 SLOWDOWN_MAX = 8.0
@@ -251,20 +251,21 @@ BODY = ["Harbor Hotel room key card", "Size: 85.6 x 54 mm (CR80), 0.76 mm PVC", 
 HEADER = "Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026"
 
 
-def case_header(style, reference=None):
+def case_header(style, reference=None, header=HEADER):
     """The job line in a header or footer marked as an artifact: Acrobat's Header & Footer, a tagged Word export (body
     in /P marked content, a page-number footer), a LibreOffice export (an /Artifact BMC footer). reference: another
-    labelled reference (a customer PO, an order or ticket number) set in the body, under its first two lines."""
+    labelled reference (a customer PO, an order or ticket number) set in the body, under its first two lines. header:
+    the header's or footer's text."""
     ops = ["0.9 g 40 380 240 150 re f 0.9 g 315 380 240 150 re f"]
     body = BODY[:2] + [reference] + BODY[2:] if reference else BODY
     for k, line in enumerate(body):
         t = "BT /F1 11 Tf 40 %d Td (%s) Tj ET" % (340 - 22 * k, esc(line))
         ops.append("/P <</MCID %d>> BDC %s EMC" % (k, t) if style == "word" else t)
     if style == "libreoffice":
-        ops.append("/Artifact BMC BT /F1 9 Tf 40 20 Td (%s) Tj ET EMC" % esc(HEADER))
+        ops.append("/Artifact BMC BT /F1 9 Tf 40 20 Td (%s) Tj ET EMC" % esc(header))
     else:
         ops.append("/Artifact <</Attached [/Top] /Type /Pagination /Subtype /Header>> BDC "
-                   "BT /F1 9 Tf 40 810 Td (%s) Tj ET EMC" % esc(HEADER))
+                   "BT /F1 9 Tf 40 810 Td (%s) Tj ET EMC" % esc(header))
     if style == "word":
         ops.append("/Artifact <</Attached [/Bottom] /Type /Pagination /Subtype /Footer>> BDC "
                    "BT /F1 9 Tf 290 20 Td (1) Tj ET EMC")
@@ -307,6 +308,23 @@ def case_dense(rows, where="footer", reference=None, long_lines=False, size=3, l
     return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
 
 
+def case_dense_art(rows=590, art_rows=40, reference=None):
+    """A dense page whose own text fits sheet_text (rows short lines of 1.2 pt type at 1.35 pt leading, the job line
+    the last of them) and whose parent-page artifacts (art_rows dieline labels, set between the body's baselines)
+    add rows of their own, so the page and its artifacts laid out together run past the rows a page keeps.
+    reference: a customer PO or the like set under the first line."""
+    lines = ["Harbor Hotel welcome pack carton, 120 x 80 x 40 mm"]
+    lines += ["%s %d kJ" % (LANGS[k % len(LANGS)], 1000 + k) for k in range(rows - 2)] + [HEADER]
+    if reference:
+        lines.insert(1, reference)
+    ops = ["BT /F1 1.2 Tf 30 %.3f Td (%s) Tj ET" % (805 - 1.35 * k, esc(line)) for k, line in enumerate(lines)]
+    step = max(1, len(lines) // max(1, art_rows))
+    ops += ["/Artifact BMC BT /F1 1.2 Tf 30 %.3f Td (Dieline %d: cut line) Tj ET EMC" % (805 - 1.35 * (step * j + 0.5),
+                                                                                        j + 1)
+            for j in range(art_rows)]
+    return one_page(stream(b"", "\n".join(ops).encode("latin-1")), catalog=b" /MarkInfo << /Marked true >>")
+
+
 def case_carton(rows=120, reference=None):
     """A carton proof's dieline: four panels side by side, each with its own text at its own leading (rows short lines
     each), the job line stamped by Acrobat's Header & Footer as a footer artifact. reference: a line in panel 1."""
@@ -327,7 +345,7 @@ def case_carton(rows=120, reference=None):
 
 # ---------------------------------------------------------------- the job-number layout matrix
 #
-# Every layout a review has used for the job number (rounds 16 to 19), each crossed with every competing reference a
+# Every layout a review has used for the job number (rounds 16 to 20), each crossed with every competing reference a
 # body can carry. Each layout states its job number and the line it is read from; each reference states what the check
 # also lists in other_references (a date is no job number, so it lists nothing). Every cell must give exactly that.
 
@@ -432,9 +450,33 @@ def m_form(reference, labels=True):
     return data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [20 0 R 21 0 R 22 0 R] >>")
 
 
+FORM_OVER = [("Job number", "HH-24187"), ("Customer", "Harbor Hotel"), ("Proof date", "06.12.2026")]
+
+
+def m_form_over(reference, names="generic", where="over"):
+    """A fillable proof form with each label printed over its box (where="before": before it, on its line), with no
+    colon, and the value typed into the box; the fields named as a form tool names them unasked (Text1, Text2, ...)
+    or with the form's own snake_case names (job_number, ...)."""
+    keys = (["Text%d" % (k + 1) for k in range(len(FORM_OVER))] if names == "generic" else
+            ["job_number", "customer_name", "proof_date"])
+    ops = [bt(108, 812 - 40 * k, label, 8) if where == "over" else bt(40, 798 - 40 * k, label, 8)
+           for k, (label, _) in enumerate(FORM_OVER)]
+    if reference:
+        ops.append(bt(40, 600, reference))
+    ops += [bt(40, 400 - 14 * k, line) for k, line in enumerate(SIGN_OFF)]
+    widgets = {}
+    for k, ((_, value), key) in enumerate(zip(FORM_OVER, keys)):
+        widgets[20 + k] = (b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s) /V (%s) /F 4 /Rect [108 %d 300 %d] "
+                           b"/P 3 0 R >>" % (key.encode(), value.encode(), 794 - 40 * k, 808 - 40 * k))
+    data = one_page(stream(b"", "\n".join(ops).encode("latin-1")), extra_objs=widgets,
+                    catalog=b" /AcroForm << /Fields [20 0 R 21 0 R 22 0 R] >>")
+    return data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [20 0 R 21 0 R 22 0 R] >>")
+
+
 # The ranking every cell holds to, from strong to weak: a Proof Kit panel's Proof value (tier 0); a job label (1); a
 # proof label (2); a reference, order, PO or ticket label (3); a bare code (4). Within a tier the first in the page's
-# reading order. A date, and a proof round of three digits or fewer, is no job number at all.
+# reading order. A real calendar date is no job number at all, nor is a version or revision mark ("v2.1", "R02"); a
+# code shaped like a date that cannot be one ("26.11.0042") and a plain number under a proof label ("482") are.
 MATRIX_LAYOUTS = [
     # (name, maker(reference line), job number, the line it is read from, its tier, whether it comes before a body
     # reference in reading order)
@@ -458,6 +500,13 @@ MATRIX_LAYOUTS = [
     ("body-job", m_body, "HH-24187", "Job ID: HH-24187", 1, False),
     ("form-labels", m_form, "HH-24187", "Job No.:   HH-24187", 1, True),
     ("form-names", lambda ref: m_form(ref, labels=False), "HH-24187", "Job No: HH-24187", 1, True),
+    # round 20: a footer order number under a body reference of its tier (the first in reading order wins); a form
+    # with its labels printed over the boxes; a page whose own text fits but runs past the rows kept with its artifacts
+    ("footer-order", lambda ref: case_header("libreoffice", ref, TITLE_HEADERS["order"]), "2026-0511",
+     TITLE_HEADERS["order"], 3, False),
+    ("form-over", m_form_over, "HH-24187", "Job number: HH-24187", 1, False),
+    ("form-over-named", lambda ref: m_form_over(ref, names="named"), "HH-24187", "job number: HH-24187", 1, False),
+    ("dense590-art40", lambda ref: case_dense_art(590, 40, ref), "HH-24187", HEADER, 1, False),
 ]
 MATRIX_REFERENCES = [
     # (name, the reference's line in the body, the value it gives, its tier; None: no job number at all)
@@ -470,7 +519,10 @@ MATRIX_REFERENCES = [
     ("vip", "Room VIP-00123", "VIP-00123", 4),
     ("proof-id", "Proof ID: PR-5521", "PR-5521", 2),
     ("date", "Proof: 30.11.2026", None, None),
-    ("round", "Proof No.: 002", None, None),
+    ("proof-no", "Proof No.: 482", "482", 2),
+    ("version", "Proof: v2.1", None, None),
+    ("revision", "Proof: R02", None, None),
+    ("order-coded", "Order No.: 26.11.0042", "26.11.0042", 3),
 ]
 
 
@@ -575,6 +627,10 @@ ORDINARY = [
     ("art-42mb", "one page of 42 MB of vector artwork, then the job lines", case_art),
     ("big-10x5", "10 pages of 5 MB of vector artwork each", case_big),
     ("raster-one-line", "a flattened image sheet with one live line", case_raster),
+    ("form-over-po", "a fillable form, each label printed over its box, the fields named Text1 to Text3, and a PO",
+     lambda: m_form_over(REFERENCES["po"])),
+    ("dense590-art40-po", "591 lines of 1.2 pt type, the job line the last, 40 artifact rows between them, and a PO",
+     lambda: case_dense_art(590, 40, REFERENCES["po"])),
 ]
 
 
@@ -715,6 +771,18 @@ def run_check(script, pdf):
     return proc.returncode, report, seconds
 
 
+SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,58}[A-Za-z0-9]$|^[A-Za-z0-9]{1,2}$")
+
+
+def link_code(job):
+    """The link code a job number makes, by the rule the check documents: the number itself when it is a link code
+    as it stands, else with each run of other characters as a hyphen (26.11.0042 makes 26-11-0042), at most 60."""
+    if SLUG_RE.match(job):
+        return job
+    code = re.sub(r"[^A-Za-z0-9_-]+", "-", job).strip("-_")[:60]
+    return code if SLUG_RE.match(code) else None
+
+
 def facts(report):
     """What a report says about the file, as comparable strings."""
     out = set()
@@ -775,11 +843,38 @@ def baseline(rev, folder):
 
 
 def load_expected(path):
+    """The stored facts: a folder of one <case>.json each (as the repository keeps them), or one JSON file of
+    {case: facts}."""
+    if os.path.isdir(path):
+        out = {}
+        for f in sorted(os.listdir(path)):
+            if f.endswith(".json"):
+                with open(os.path.join(path, f), encoding="utf-8") as fh:
+                    out[f[:-5]] = json.load(fh)
+        return out
     try:
         with open(path, encoding="utf-8") as fh:
             return json.load(fh)
     except (OSError, ValueError):
         return {}
+
+
+def store_expected(path, stored):
+    """Write the stored facts back as load_expected reads them: in a folder, a file per case (a case no longer
+    generated loses its file); else one file."""
+    if path.endswith(".json"):
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(stored, fh, indent=1, sort_keys=True, ensure_ascii=False)
+            fh.write("\n")
+        return
+    os.makedirs(path, exist_ok=True)
+    for f in os.listdir(path):
+        if f.endswith(".json") and f[:-5] not in stored:
+            os.remove(os.path.join(path, f))
+    for name, data in stored.items():
+        with open(os.path.join(path, name + ".json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(data, fh, indent=1, sort_keys=True, ensure_ascii=False)
+            fh.write("\n")
 
 
 def main(argv=None):
@@ -837,6 +932,11 @@ def main(argv=None):
             groups.append(("matrix", path))
         results, failed, stored = [], 0, {}
         print("%-52s %8s %8s  %s" % ("file", "base s", "now s", "result"))
+        if not args.update_expected:  # (stored facts no case is compared with: a renamed or removed case)
+            for name in sorted(set(expected) - {c[0] for c in ORDINARY}):
+                results.append({"group": "stored", "file": name + ".json", "problems": ["stored facts for no case"]})
+                failed += 1
+                print("%-52s %8s %8s  %s" % ((name + ".json")[:52], "-", "-", "stored facts for no case"))
         for group, path in groups:
             code, report, seconds = run_check(args.check, path)
             name = os.path.basename(path)[:-4]
@@ -848,7 +948,8 @@ def main(argv=None):
                        sheet.get("other_references", []))
                 job = stated[path][0]
                 slug = report.get("next", {}).get("with_key", [])[-2:]
-                if got != stated[path] or sheet.get("link_code") != job or slug != ["--slug", job]:
+                want = link_code(job) if job else None
+                if got != stated[path] or sheet.get("link_code") != want or slug != ["--slug", want]:
                     problems.append("gave %r, stated %r" % (got, stated[path]))
                 if code != 0:
                     problems.append("exit %d" % code)
@@ -905,11 +1006,9 @@ def main(argv=None):
             for line in (row.get("gained", []) if group == "ordinary" else [])[:10]:
                 print("      gained: " + line[:150])
         if args.update_expected:
-            merged = dict(expected)
+            merged = {name: data for name, data in expected.items() if name in {c[0] for c in ORDINARY}}
             merged.update(stored)
-            with open(args.expected, "w", encoding="utf-8", newline="\n") as fh:
-                json.dump(merged, fh, indent=1, sort_keys=True, ensure_ascii=False)
-                fh.write("\n")
+            store_expected(args.expected, merged)
             print("stored the facts of %d generated cases in %s" % (len(stored), args.expected))
         if args.json:
             with open(args.json, "w", encoding="utf-8") as fh:

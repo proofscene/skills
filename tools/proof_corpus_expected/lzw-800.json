@@ -1,0 +1,20 @@
+{
+ "facts": [
+  "--slug PS-2611-LZW-01",
+  "encrypted = False",
+  "fits_upload = True",
+  "font 0: {\"embedded\": false, \"name\": \"Helvetica\", \"subset\": false, \"type\": \"Type1\"}",
+  "fonts_embedded = False",
+  "page 1 lines: Approved by: ____________________   Date: ____________",
+  "page 1 lines: Job ID: PS-2611-LZW-01   Customer: Harbor Hotel",
+  "page 1 lines: [ ] Approved   [ ] Approved with changes   [ ] New proof required",
+  "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
+  "pages = 1",
+  "sheet.job_number = PS-2611-LZW-01",
+  "sheet.job_number_line = 1: Job ID: PS-2611-LZW-01   Customer: Harbor Hotel",
+  "sheet.link_code = PS-2611-LZW-01",
+  "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
+  "uploadable = True"
+ ],
+ "flags": []
+}

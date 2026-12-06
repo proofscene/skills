@@ -1,0 +1,27 @@
+{
+ "facts": [
+  "--slug HH-24187",
+  "encrypted = False",
+  "fits_upload = True",
+  "font 0: {\"embedded\": false, \"name\": \"Helvetica\", \"subset\": false, \"type\": \"Type1\"}",
+  "fonts_embedded = False",
+  "page 1 artifacts: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
+  "page 1 lines: Approved by: ____________________   Date: ____________",
+  "page 1 lines: FRONT   BACK",
+  "page 1 lines: Harbor Hotel room key card",
+  "page 1 lines: Magnetic stripe: HiCo, back",
+  "page 1 lines: Print: CMYK 4/4, gloss lamination",
+  "page 1 lines: Size: 85.6 x 54 mm (CR80), 0.76 mm PVC",
+  "page 1 lines: Ticket #: 88213",
+  "page 1 lines: [ ] Approved   [ ] Approved with changes   [ ] New proof required",
+  "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
+  "pages = 1",
+  "sheet.job_number = HH-24187",
+  "sheet.job_number_line = 1: Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026",
+  "sheet.link_code = HH-24187",
+  "sheet.other_references = 88213",
+  "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
+  "uploadable = True"
+ ],
+ "flags": []
+}

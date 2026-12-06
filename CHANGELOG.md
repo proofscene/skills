@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.1 (2026-12-06)
+
+- **print-proof-to-3d**: the job number and link code are read more surely.
+  - Only a real calendar date is set aside. A code shaped like a date that cannot be one (`26.11.0042`, `24-11-2187`,
+    `31.02.2026`) is a job number, and a plain number under a proof label (`Proof No.: 482`) is the proof number.
+  - A version or revision mark (`Proof: v2.1`, `R02`, `Rev.3`) is a version, never the job number.
+  - Every line of a page's own text is searched for the job number, however many rows its headers, footers and
+    parent-page items add to the page.
+  - Fillable forms: values are read by the PDF's text rules, so an en dash or a euro sign reads as itself; hidden and
+    password fields stay private; a field a form tool named on its own (`Text1`) is listed under the label printed
+    over or before its box, and that label finds the job number too. A job number keeps its en dash as the sheet shows
+    it, and its link code is plain (`HH-24187`).
+- The proof check's regression gate keeps each generated proof's facts in a file of its own
+  (`tools/proof_corpus_expected/`), and its layout matrix now holds 286 cells: a footer order number read after a body
+  reference of the same rank, forms with their labels printed over the boxes, and a page whose own text fits while its
+  artifacts add rows past what a page keeps.
+
 ## 1.0.0 (2026-11-30)
 
 First release.

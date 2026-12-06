@@ -488,7 +488,7 @@ def test_help_and_version():
     assert proc.returncode == 0 and "exit codes:" in proc.stdout and "No key" in proc.stdout
     assert "--worker" not in proc.stdout and "--time-limit" not in proc.stdout  # (the worker's flags are for tests)
     proc = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
-    assert proc.stdout.strip() == "proof_preflight.py 1.0.0"
+    assert proc.stdout.strip() == "proof_preflight.py 1.0.1"
 
 
 # ---------------------------------------------------------------- the hosted sample, live
@@ -1870,7 +1870,7 @@ def test_the_skill_says_artifacts_answer_the_checklist_too():
     flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
     assert ("Answer each item from `sheet_text`: its `lines`, its `artifacts` (InDesign sets a parent page's items, "
             "such as a sign-off block, apart as artifacts) and its `fields` (the values typed into a fillable form, "
-            "each after its field's name), quoting the line that answers it.") in flat
+            "each after its field's name or the label printed at its box), quoting the line that answers it.") in flat
     ref = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "references", "proof-sheets.md"),
                         encoding="utf-8").read().split())
     assert "Answer each checklist item from those lines, the page's `artifacts` and its form `fields`" in ref
@@ -1879,10 +1879,10 @@ def test_the_skill_says_artifacts_answer_the_checklist_too():
 
 def test_the_corpus_gate_compares_every_generated_proof_with_its_stored_facts(tmp_path, capsys):
     """Review 17 #8: the gate compared nothing unless it was given a baseline revision, and a new flag was only
-    printed. It compares each generated proof with the facts and flags stored for it (tools/proof_corpus_expected.json,
-    every ordinary case), so a lost fact or a changed flag fails it by default."""
+    printed. It compares each generated proof with the facts and flags stored for it (tools/proof_corpus_expected/,
+    a file for each ordinary case), so a lost fact or a changed flag fails it by default."""
     c = corpus()
-    stored = json.load(open(c.EXPECTED, encoding="utf-8"))
+    stored = c.load_expected(c.EXPECTED)
     assert set(stored) == {name for name, _, _ in c.ORDINARY}
     # (dense230-long-footer is stored truncated: a cut that is meant is in the stored flags, not a failure)
     cases = ["--cases", "header-acrobat-po,raster-one-line,dense230-long-footer", "--work", str(tmp_path / "work")]
@@ -2100,12 +2100,15 @@ def test_the_job_number_layout_matrix(tmp_path, cell):
     used (header and footer artifacts where they stand, dense pages of 230 and 650 rows, a page past its 20,000
     characters, a four-panel carton, a header below the body's title, an InDesign template with its labels as
     artifacts and the reverse, a Proof Kit panel, a page with no artifacts, a fillable form with and without printed
-    labels) crossed with every competing body reference (a PO, an order, a ticket, a Ref, a SKU, a VIP-style code, a
-    labelled date, a proof round): each cell's job number, the line it is read from and the other references are
-    stated, and the check gives exactly those. The ranking that satisfies the whole matrix: a Proof Kit panel's Proof
-    value, then a job label, then a proof label, then a reference, order, PO or ticket label, then a bare code; within
-    a tier the page's reading order, a header above the page's own text first, then the page's text and its artifacts
-    laid out together where they stand, then its other artifacts and form fields on their own; a date is no value."""
+    labels; round 20: a footer order number, forms with their labels printed over the boxes, a page whose own text
+    fits but not with its artifacts) crossed with every competing body reference (a PO, an order, a ticket, a Ref, a
+    SKU, a VIP-style code, a labelled date, a plain proof number, a version and a revision mark, an order code shaped
+    like a date): each cell's job number, the line it is read from and the other references are stated, and the check
+    gives exactly those. The ranking that satisfies the whole matrix: a Proof Kit panel's Proof value, then a job
+    label, then a proof label, then a reference, order, PO or ticket label, then a bare code; within a tier the page's
+    reading order, a header above the page's own text first, then the page's text and its artifacts laid out together
+    where they stand, then its own lines, its other artifacts and its form fields on their own; a real calendar date
+    and a version or revision mark are no value."""
     name, make, job, job_line, others = next(c for c in MATRIX if c[0] == cell)
     mod = preflight()
     path = write(tmp_path, "cell.pdf", make())
@@ -2183,3 +2186,205 @@ def test_the_corpus_gate_compares_the_other_references_and_the_job_line(tmp_path
         monkeypatch.setattr(c, "matrix_cells", lambda wrong=wrong: wrong)  # (a cell stated wrongly: the gate fails it)
         assert c.main(["--matrix", "--cases", "parent-labels+po", "--work", str(tmp_path / "work")]) == 1
         assert ", stated (" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- round 20 (v1.0.1)
+
+@pytest.mark.parametrize("line, job", [(b"Job No.: 26.11.0042", "26.11.0042"), (b"Job No.: 24-11-2187", "24-11-2187"),
+                                       (b"Order No.: 31.02.2026", "31.02.2026"), (b"Ref: 29.02.2027", "29.02.2027"),
+                                       (b"Job No.: 2026-11.07", "2026-11.07"), (b"Proof No.: 482", "482"),
+                                       (b"Proof No.: 0002", "0002")])
+def test_a_code_shaped_like_a_date_that_is_none_and_a_plain_proof_number_are_kept(tmp_path, line, job):
+    """Review 20 #2: the date filter checked the shape only, so "Job No.: 26.11.0042" (a year 0042), "24-11-2187" (a
+    year 2187) and "31.02.2026" (no 31 February) were dropped and the customer's PO became the link code; and a proof
+    label's plain number ("Proof No.: 482") was dropped as a proof round. Only a real calendar date is refused, and a
+    plain number under a proof label ranks as a proof label's value."""
+    objs = text_page({}, [b"Harbor Hotel room key card", line, b"Customer PO: 4500123987"])
+    code, r, _ = run(write(tmp_path, "nodate.pdf", build(objs)))
+    assert r["sheet"].get("job_number") == job and r["sheet"].get("other_references") == ["4500123987"], r["sheet"]
+
+
+@pytest.mark.parametrize("line", [b"Job No.: 2026-11-07", b"Order No.: 11/30/2026", b"Proof: 29.02.2028",
+                                  b"Order No.: 26/11/42", b"Ref: 2026.12.06"])
+def test_a_real_calendar_date_in_any_order_is_still_no_job_number(tmp_path, line):
+    """Day and month either way round, a year of two digits or 19xx and 20xx, or the year first: a date."""
+    objs = text_page({}, [b"Harbor Hotel room key card", line, b"Customer PO: 4500123987"])
+    code, r, _ = run(write(tmp_path, "date.pdf", build(objs)))
+    assert r["sheet"].get("job_number") == "4500123987" and "other_references" not in r["sheet"], r["sheet"]
+
+
+@pytest.mark.parametrize("line", [b"Proof: v2.1", b"Proof: R02", b"Proof: Rev.3", b"Proof No.: REV-04", b"Ref: V1.2.0"])
+def test_a_version_or_revision_mark_is_no_job_number(tmp_path, line):
+    """Review 20 #3: "Proof: v2.1" or "Proof: R02" above an order number made the version the job and the link code.
+    A version or revision mark is no job number, under any label."""
+    objs = text_page({}, [b"Harbor Hotel room key card", line, b"Order No.: 2026-1187"])
+    code, r, _ = run(write(tmp_path, "version.pdf", build(objs)))
+    assert r["sheet"].get("job_number") == "2026-1187" and "other_references" not in r["sheet"], r["sheet"]
+
+
+def test_every_line_of_the_pages_own_text_is_searched_past_the_rows_it_keeps_with_its_artifacts(tmp_path):
+    """Review 20 #1: the page's own lines were searched only laid out with its artifacts, a layout cut at
+    PAGE_LINES_MAX rows, so 591 lines of body (all in sheet_text) and 40 artifact rows between them lost the body's
+    last line, its job line, and the customer's PO became the link code. The page's own lines are searched too."""
+    c = corpus()
+    code, r, _ = run(write(tmp_path, "cut2.pdf", c.case_dense_art(590, 40, c.REFERENCES["po"])))
+    page = r["sheet_text"][0]
+    assert not page.get("truncated") and page["lines"][-1] == c.HEADER and len(page["lines"]) == 591, page["lines"][-2:]
+    assert r["sheet"]["job_number"] == "HH-24187" and r["sheet"]["other_references"] == ["4500123987"], r["sheet"]
+
+
+def form_pdf(widgets, content=b"BT ET", fields=None):
+    """A one-page form: widgets {object number: dictionary}, each in the page's /Annots and, unless fields names the
+    form's fields, in the AcroForm's /Fields."""
+    c = corpus()
+    annots = b" ".join(b"%d 0 R" % n for n in sorted(widgets) if b"/Subtype /Widget" in widgets[n])
+    tops = b" ".join(b"%d 0 R" % n for n in (fields or sorted(widgets)))
+    data = c.one_page(c.stream(b"", content), extra_objs=widgets, catalog=b" /AcroForm << /Fields [%s] >>" % tops)
+    return data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [%s] >>" % annots)
+
+
+def test_a_fields_text_is_read_as_pdfdocencoding_and_the_job_keeps_its_dash(tmp_path):
+    """Review 20 #6: field values were decoded as Latin-1, so an en dash in PDFDocEncoding (0x85) read as U+0085, a
+    space to split(): "HH 24187", and the job was lost; 0xA0 (the euro sign) read as a space. A text string is read
+    by the PDF's rules: UTF-16BE or UTF-8 after their marks, else PDFDocEncoding. A job number keeps its en dash as
+    the sheet shows it; the link code is plain."""
+    widgets = {20: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Job No) /V (HH\x8524187) /Rect [108 796 300 810] >>",
+               21: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Price) /V (\xa0 1.20) /Rect [108 776 300 790] >>",
+               22: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T <FEFF0043006C00690065006E0074> /V <FEFF004B00F6006C006E>"
+                   b" /Rect [108 756 300 770] >>",
+               23: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Ref) /V <FEFF00410042201100370037003800310032> "
+                   b"/Rect [108 736 300 750] >>"}
+    code, r, _ = run(write(tmp_path, "pdfdoc.pdf", form_pdf(widgets)))
+    assert r["sheet_text"][0]["fields"] == ["Job No: HH\u201324187", "Price: \u20ac 1.20", "Client: K\u00f6ln",
+                                            "Ref: AB-77812"], r  # (a no-break hyphen reads as a hyphen, as on a page)
+    assert r["sheet"]["job_number"] == "HH\u201324187" and r["sheet"]["link_code"] == "HH-24187", r["sheet"]
+    assert r["sheet"]["other_references"] == ["AB-77812"], r["sheet"]
+    assert r["next"]["with_key"][-2:] == ["--slug", "HH-24187"]
+
+
+def test_a_job_number_set_with_an_en_dash_on_the_page_is_read_whole(tmp_path):
+    """The page's own "Job No.: HH–24187" (WinAnsi 0x96) gave "HH" no job and then nothing: the en dash is part of a
+    job number as a hyphen is."""
+    objs = text_page({}, [b"Harbor Hotel room key card", b"Job No.: HH\x9624187", b"Customer PO: 4500123987"])
+    code, r, _ = run(write(tmp_path, "endash.pdf", build(objs)))
+    assert r["sheet"]["job_number"] == "HH\u201324187" and r["sheet"]["other_references"] == ["4500123987"], r["sheet"]
+
+
+def test_hidden_and_password_fields_are_not_read(tmp_path):
+    """Review 20 #6: every filled field was read, so a hidden internal ID could become the job. A widget flagged
+    Hidden (/F bit 2) or NoView (bit 6), and a password field (/Ff bit 14, its own or its parent's), are skipped."""
+    widgets = {20: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Job No) /V (HH-24187) /F 4 /Rect [108 796 300 810] >>",
+               21: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Ref) /V (ZZ-99001) /F 6 /Rect [108 776 300 790] >>",
+               22: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Ticket) /V (ZZ-99002) /F 36 /Rect [108 756 300 770] >>",
+               23: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Order No) /V (ZZ-99003) /Ff 8192 /F 4 "
+                   b"/Rect [108 736 300 750] >>",
+               24: b"<< /Type /Annot /Subtype /Widget /F 4 /Rect [108 716 300 730] /Parent 25 0 R >>",
+               25: b"<< /FT /Tx /T (PO) /V (ZZ-99004) /Ff 8192 /Kids [24 0 R] >>"}
+    code, r, _ = run(write(tmp_path, "hidden.pdf", form_pdf(widgets, fields=[20, 21, 22, 23, 25])))
+    assert r["sheet_text"][0].get("fields") == ["Job No: HH-24187"], r["sheet_text"]
+    assert r["sheet"]["job_number"] == "HH-24187" and "other_references" not in r["sheet"], r["sheet"]
+
+
+@pytest.mark.parametrize("names, where, shown", [
+    ("generic", "over", ["Job number: HH-24187", "Customer: Harbor Hotel", "Proof date: 06.12.2026"]),
+    ("generic", "before", ["Job number: HH-24187", "Customer: Harbor Hotel", "Proof date: 06.12.2026"]),
+    ("named", "over", ["job number: HH-24187", "customer name: Harbor Hotel", "proof date: 06.12.2026"])])
+def test_a_forms_label_printed_over_its_box_names_the_value(tmp_path, names, where, shown):
+    """Review 20 #5: on a form with its labels printed over the boxes, with no colon, and fields named Text1 to Text3
+    (as a form tool names them unasked) or job_number, the job was not read and the customer's PO became the link
+    code. A field is listed under its own name (underscores read as spaces) unless the name is one a form tool gives
+    unasked, then under the label printed over or before its box; the printed label is searched with the value too."""
+    c = corpus()
+    code, r, _ = run(write(tmp_path, "over.pdf", c.m_form_over(c.REFERENCES["po"], names, where)))
+    assert r["sheet_text"][0]["fields"] == shown, r["sheet_text"]
+    assert r["sheet"]["job_number"] == "HH-24187" and r["sheet"]["other_references"] == ["4500123987"], r["sheet"]
+
+
+def test_the_matrix_holds_a_reference_that_wins_by_reading_order_and_the_round_20_layouts():
+    """Review 20 #5: no cell took the reading-order branch (a reference of the job's own tier read first), so a
+    footer order number against a body PO was unpinned. The matrix now has one, and the label-over-box forms and the
+    page whose own text fits but not with its artifacts."""
+    c = corpus()
+    layouts = {name: (tier, first) for name, _, _, _, tier, first in c.MATRIX_LAYOUTS}
+    tiers = [t for _, _, _, t in c.MATRIX_REFERENCES if t]
+    assert any(tier == t and not first for tier, first in layouts.values() for t in tiers)
+    assert {"footer-order", "form-over", "form-over-named", "dense590-art40"} <= set(layouts)
+    cells = {cell[0]: cell[2:] for cell in c.matrix_cells()}
+    assert cells["footer-order+po"] == ("4500123987", "Customer PO: 4500123987", ["2026-0511"])
+    assert cells["footer-order+proof-no"] == ("482", "Proof No.: 482", ["2026-0511"])
+    assert cells["title-code+version"] == ("HH-24187", c.TITLE_HEADERS["code"], [])
+
+
+def test_the_stored_facts_are_a_file_per_case_with_room_to_grow():
+    """Review 20 #7: the gate's stored facts were one file of 227 KiB against the portal's 256 KiB a file, and every
+    round added to it. Each generated case's facts are a file of their own, each well under the limit."""
+    c = corpus()
+    assert os.path.isdir(c.EXPECTED)
+    files = sorted(os.listdir(c.EXPECTED))
+    assert files == sorted(name + ".json" for name, _, _ in c.ORDINARY)
+    for f in files:
+        assert os.path.getsize(os.path.join(c.EXPECTED, f)) < 128 * 1024, f
+
+
+def test_the_gate_fails_a_case_with_no_stored_facts_and_stored_facts_with_no_case(tmp_path, capsys):
+    """Splitting the stored facts weakens nothing: a missing case file fails the gate, and so does a stored file for a
+    case that no longer exists (a renamed case cannot pass on facts nobody compares)."""
+    c = corpus()
+    stored = tmp_path / "expected"
+    shutil.copytree(c.EXPECTED, str(stored))
+    cases = ["--cases", "header-acrobat-po", "--work", str(tmp_path / "work"), "--expected", str(stored)]
+    assert c.main(cases) == 0
+    (stored / "header-acrobat-po.json").unlink()
+    capsys.readouterr()
+    assert c.main(cases) == 1 and "no stored facts" in capsys.readouterr().out
+    shutil.copy(os.path.join(c.EXPECTED, "header-acrobat-po.json"), str(stored / "header-acrobat-po.json"))
+    (stored / "ghost-case.json").write_text('{"facts": [], "flags": []}', encoding="utf-8")
+    assert c.main(cases) == 1 and "ghost-case" in capsys.readouterr().out
+
+
+def test_a_fields_printed_label_is_looked_for_among_a_few_hundred_strings_at_most():
+    """A field's printed label is a few words near its box: the strings within reach of the box are looked at only
+    while they are few (LABEL_WINDOW), so 200 fields among a page of strings on their lines cost little."""
+    mod = preflight()
+    label = (108.0, 812.0, 148.0, 812.0, 8.0, 1.0, 0.0, "Job number")
+    box = (108.0, 794.0, 300.0, 808.0)
+    assert mod.printed_label(box, mod.label_index([label])) == "Job number"
+    crowd = [(320.0 + k % 50, 790.0 + (k % 30) * 0.5, 321.0 + k % 50, 790.0 + (k % 30) * 0.5, 1.0, 1.0, 0.0, "x")
+             for k in range(mod.LABEL_WINDOW)]
+    assert mod.printed_label(box, mod.label_index([label] + crowd)) == ""
+    turned = (108.0, 812.0, 108.0, 852.0, 8.0, 0.0, 1.0, "Job number")  # (set upright only)
+    assert mod.printed_label(box, mod.label_index([turned])) == ""
+
+
+def test_storing_the_facts_writes_a_file_per_case_and_drops_a_removed_cases_file(tmp_path):
+    """--update-expected writes each generated case's facts to a file of its own and removes the file of a case that is
+    no longer generated, so the store holds exactly the cases the gate compares."""
+    c = corpus()
+    folder = tmp_path / "expected"
+    folder.mkdir()
+    (folder / "ghost-case.json").write_text('{"facts": [], "flags": []}', encoding="utf-8")
+    c.store_expected(str(folder), {"header-acrobat": {"facts": ["pages = 1"], "flags": []}})
+    assert sorted(os.listdir(str(folder))) == ["header-acrobat.json"]
+    assert c.load_expected(str(folder)) == {"header-acrobat": {"facts": ["pages = 1"], "flags": []}}
+
+
+def test_a_field_is_searched_under_its_printed_label_whatever_name_it_is_listed_under(tmp_path):
+    """A field with a tooltip name ("Enter the job number here", listed so) is still read as the job by the label
+    printed over its box, "Job number"."""
+    widgets = {20: b"<< /Type /Annot /Subtype /Widget /FT /Tx /TU (Enter the job number here) /T (Text1) /V (HH-24187) "
+                   b"/Rect [108 794 300 808] >>"}
+    content = b"BT /F1 8 Tf 108 812 Td (Job number) Tj ET BT /F1 9 Tf 40 600 Td (Customer PO: 4500123987) Tj ET"
+    code, r, _ = run(write(tmp_path, "tooltip.pdf", form_pdf(widgets, content)))
+    assert r["sheet_text"][0]["fields"] == ["Enter the job number here: HH-24187"], r["sheet_text"]
+    assert (r["sheet"]["job_number"], r["sheet"]["job_number_line"]["line"]) == ("HH-24187", "Job number: HH-24187")
+
+
+def test_the_gate_states_the_link_code_a_job_number_with_dots_or_an_en_dash_makes(tmp_path, capsys):
+    """The gate compared a cell's link code and --slug with its job number itself, so a job number that is no link
+    code as it stands ("26.11.0042", whose link code is 26-11-0042) failed a right reading. The gate states the link
+    code by the rule the check documents, and still fails a wrong one."""
+    c = corpus()
+    assert (c.link_code("26.11.0042"), c.link_code("HH\u201324187"), c.link_code("HH-24187")) == \
+        ("26-11-0042", "HH-24187", "HH-24187")
+    cases = ["--matrix", "--cases", "title-code+order-coded,footer-order+order-coded", "--work", str(tmp_path / "w")]
+    assert c.main(cases) == 0, capsys.readouterr().out

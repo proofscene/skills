@@ -1,0 +1,21 @@
+{
+ "facts": [
+  "--slug RS-2611-08",
+  "encrypted = False",
+  "fits_upload = True",
+  "font 0: {\"embedded\": false, \"name\": \"Helvetica\", \"subset\": false, \"type\": \"Type1\"}",
+  "fonts_embedded = False",
+  "page 1 lines: Job ID: RS-2611-08",
+  "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
+  "pages = 1",
+  "sheet.job_number = RS-2611-08",
+  "sheet.job_number_line = 1: Job ID: RS-2611-08",
+  "sheet.link_code = RS-2611-08",
+  "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
+  "uploadable = True"
+ ],
+ "flags": [
+  "pages_with_little_text [1]",
+  "text_note"
+ ]
+}
