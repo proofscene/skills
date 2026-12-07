@@ -241,8 +241,26 @@ def _plain_urls(value):
         at = end + 1
 
 
+def _nests(text):
+    """Every ( and [ outside quotes is closed by its own ) or ], in order, and every quote is closed: what a browser
+    reads as one block this cleaner reads as one too (":is(a,.x]b)" or "rgb(" alone are read another way)."""
+    stack, quote = [], None
+    for ch in text:
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "([":
+            stack.append(")" if ch == "(" else "]")
+        elif ch in ")]":
+            if not stack or stack.pop() != ch:
+                return False
+    return not stack and quote is None
+
+
 def _safe_css_value(value):
-    if "{" in str(value or "") or "}" in str(value or "") or not _plain_urls(str(value or "")):
+    if "{" in str(value or "") or "}" in str(value or "") or not _plain_urls(str(value or "")) or             not _nests(str(value or "")):
         return False
     text = norm_text(value)
     if _SCRIPTY_RE.search(text) or not _urls_are_fragments(text):
@@ -387,7 +405,8 @@ def sanitize_stylesheet(text, _depth=0):
                 continue
             removed += 1
             continue
-        if not prelude or re.search(r"[{};]", prelude) or "url(" in low or ":" in re.sub(r"::?[a-z-]+(\([^()]*\))?", "", low):
+        if (not prelude or re.search(r"[{};]", prelude) or "url(" in low or not _nests(prelude)
+                or ":" in re.sub(r"::?[a-z-]+(\([^()]*\))?", "", low)):
             removed += 1
             continue
         clean, gone = sanitize_declarations(body)

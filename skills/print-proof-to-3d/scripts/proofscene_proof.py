@@ -121,9 +121,9 @@ MESSAGES = {
     "link_live_settings": "The live link's %s %s not match this send: publish the first send's job again with the "
                           "settings you want (publish <job> --proof-id <prf_...> with them; it updates the live link), "
                           "or change them in the 3D Proof Studio.",
-    "password_untried": "The live link has a password, and this one could not be tried on it just now (the link did "
-                        "not answer, or asks to wait after many tries), so it is not taken for the link's own: run "
-                        "this again in a few minutes.",
+    "password_untried": "The live link has a password, and this one could not be tried on it just now (no answer "
+                        "from the link, or a pause after many tries), so it is not taken for the link's own: "
+                        "run this again in a few minutes.",
     "link_attached_unread":"A proof sent earlier is already on this reserved link, and the link could not be read to "
                             "see whether it is live. Read it with get %s; when it is not live, finish the earlier proof "
                             "with the next command its first send printed, or delete it in the 3D Proof Studio "

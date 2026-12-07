@@ -1175,7 +1175,21 @@ def test_a_rule_a_browser_drops_for_an_empty_selector_stays_dropped():
 TOKENIZER_SPLITS = ['.a{fill:"x\n}body{display:none}.b{fill:"}', '.a{fill:url(#x")}body{display:none}.b{fill:"}',
                     '@media "\n{}body{display:none}"{.a{fill:#f00}}',
                     '@keyframes k{to{fill:"\n}}body{display:none}x{"}}', '.a{fill:url(#x{)}body{display:none}x{}',
-                    ".a{fill:'x\r}body{display:none}.b{fill:'}"]
+                    ".a{fill:'x\r}body{display:none}.b{fill:'}",
+                    # (a ] closing a ( : the browser drops the broken item of a forgiving :is() and keeps "html")
+                    ":is(html,.x]:root) body{display:none}", ":where(html,.x]:root) body{display:none}"]
+
+
+def test_a_value_or_selector_whose_brackets_do_not_nest_is_not_kept():
+    for value in ("fill:rgb(", "fill:rgb(1,2,3))", "fill:rgb(1,2]", "fill:rgb(1,'2)"):
+        assert SS.sanitize_declarations(value) == ("", 1), value
+    assert SS.sanitize_declarations("fill:rgb(1,2,3)") == ("fill:rgb(1,2,3)", 0)
+    # a brace, or an unquoted url() holding a quote, a bracket or a space, is read another way by a browser
+    for value in ("red{x}", "red}", "url(#a b)", "url(#a'b)", "url(#a(b)", "url(#a{b)"):
+        assert not SS._safe_css_value(value), value
+    for value in ("url(#a)", "url( #a )", "url('#a')", 'url( "#a b" )'):
+        assert SS._safe_css_value(value), value
+    assert SS.sanitize_stylesheet('.b[x="("]{fill:red}') == ('.b[x="("]{fill:red}', 0)
 
 
 @pytest.mark.parametrize("css", TOKENIZER_SPLITS)
