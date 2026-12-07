@@ -13,7 +13,8 @@
   `already_attached` and `reused` mean the client's password opens the proof (`"password_opens": true`). When the
   link cannot answer just then, the answer is exit 14 with the same command to run again (`next`, the PDF by its full
   path, so it runs from any folder); when its password form answers in another way, exit 11 `password_unconfirmed`
-  says to open the link and enter the password. Every request the script makes speaks HTTP and HTTPS only.
+  says to open the link and enter the password. Every request the script makes speaks HTTP and HTTPS only. A form
+  field under a password field stays private, whatever flags the field itself carries.
 - NVIDIA SkillSpector 2.12.0 and 2.13.7 (static analysis, as skill directories run it) score company-logo-finder 35,
   3d-logo-animation 16 and print-proof-to-3d 35, each under the directories' gate of 50.
 
