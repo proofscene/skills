@@ -21,6 +21,9 @@ own documentation says it finds servers.
 
 `tests/fixtures/cursor-plugin.schema.json` is Cursor's own manifest schema, copied unchanged from
 https://github.com/cursor/plugins/blob/5229aad76c/schemas/plugin.schema.json (last changed 2026-09-10).
+`tests/fixtures/agent-plugins-plugin.schema.json` and `agent-plugins-mcp.schema.json` are the Agent Plugins 1.0.0
+schemas, copied unchanged from https://agent-plugins.org/schemas/1.0.0/plugin.schema.json and mcp.schema.json
+(read 2026-12-06).
 """
 import json
 import os
@@ -152,8 +155,9 @@ def test_codex_skill_dependencies_name_the_same_server():
 # ---------------------------------------------------------------- Cursor's own manifest schema
 
 def check(schema, value, root, path="$"):
-    """The draft-07 keywords Cursor's schema uses: $ref, type, required, properties, additionalProperties, oneOf,
-    items, pattern, minLength, minProperties, const, uniqueItems (format is a note, not a check)."""
+    """The keywords Cursor's schema and the Agent Plugins schemas use: $ref, type, required, properties,
+    additionalProperties, oneOf, not, enum, items, pattern, minLength, maxLength, minProperties, propertyNames, const,
+    uniqueItems (format, title and description are notes, not checks)."""
     errors = []
     if "$ref" in schema:
         ref = schema["$ref"]
@@ -167,6 +171,10 @@ def check(schema, value, root, path="$"):
             return ["%s: %r is not %s" % (path, value, types)]
     if "const" in schema and value != schema["const"]:
         errors.append("%s: must be %r" % (path, schema["const"]))
+    if "enum" in schema and value not in schema["enum"]:
+        errors.append("%s: must be one of %r" % (path, schema["enum"]))
+    if "not" in schema and not check(schema["not"], value, root, path):
+        errors.append("%s: matches what is not allowed" % path)
     if "oneOf" in schema:
         ok = [s for s in schema["oneOf"] if not check(s, value, root, path)]
         if len(ok) != 1:
@@ -174,6 +182,8 @@ def check(schema, value, root, path="$"):
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0):
             errors.append("%s: too short" % path)
+        if len(value) > schema.get("maxLength", len(value)):
+            errors.append("%s: too long" % path)
         if "pattern" in schema and not re.search(schema["pattern"], value):
             errors.append("%s: %r does not match %s" % (path, value, schema["pattern"]))
     if isinstance(value, dict):
@@ -182,6 +192,9 @@ def check(schema, value, root, path="$"):
                 errors.append("%s: %s is required" % (path, key))
         if len(value) < schema.get("minProperties", 0):
             errors.append("%s: too few properties" % path)
+        if "propertyNames" in schema:
+            for key in value:
+                errors += check(schema["propertyNames"], key, root, "%s[%r]" % (path, key))
         props = schema.get("properties", {})
         for key, item in value.items():
             if key in props:
@@ -207,6 +220,28 @@ def test_cursor_manifest_matches_cursors_own_schema():
     assert check(schema, {"name": "Proofscene"}, schema)
     assert check(schema, {"name": "proofscene", "author": {"name": "x", "url": "https://proofscene.com/"}}, schema)
     assert check(schema, {"name": "proofscene", "mcpServers": 3}, schema)
+
+
+def test_agent_plugin_manifests_match_the_agent_plugins_schemas():
+    """The root plugin.json and mcp.json against the Agent Plugins 1.0.0 schemas themselves, which the GitHub Copilot
+    intake and Codex read them by."""
+    for fixture, rel in (("agent-plugins-plugin.schema.json", "plugin.json"), ("agent-plugins-mcp.schema.json", "mcp.json")):
+        schema = json.load(open(os.path.join(FIXTURES, fixture), encoding="utf-8"))
+        assert schema["$id"] == "https://agent-plugins.org/schemas/1.0.0/" + fixture.split("-", 2)[2]
+        assert load(rel)["$schema"] == schema["$id"]
+        assert check(schema, load(rel), schema) == [], rel
+    plugin = json.load(open(os.path.join(FIXTURES, "agent-plugins-plugin.schema.json"), encoding="utf-8"))
+    good = load("plugin.json")
+    # the checker itself refuses what the schema refuses
+    assert check(plugin, dict(good, displayName="Proofscene"), plugin)
+    assert check(plugin, dict(good, name="Proofscene"), plugin)
+    assert check(plugin, dict(good, name="p" * 65), plugin)
+    assert check(plugin, dict(good, extensions={"com.openai": "Proofscene"}), plugin)
+    assert check(plugin, dict(good, author={"name": "Proofscene", "logo": "./assets/logo.png"}), plugin)
+    mcp = json.load(open(os.path.join(FIXTURES, "agent-plugins-mcp.schema.json"), encoding="utf-8"))
+    assert check(mcp, {"$schema": mcp["$id"], "mcpServers": {"p": {"type": "http", "url": MCP_URL}}}, mcp)
+    assert check(mcp, {"$schema": mcp["$id"], "mcpServers": {"p": {"type": "stdio", "command": "x",
+                                                                   "env": {"PLUGIN_ROOT": "y"}}}}, mcp)
 
 
 # ---------------------------------------------------------------- what the MCP server is said to do

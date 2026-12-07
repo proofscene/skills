@@ -39,7 +39,12 @@
         "developerName": "Proofscene",
         "websiteURL": "https://proofscene.com/apps/",
         "privacyPolicyURL": "https://proofscene.com/privacy/",
-        "termsOfServiceURL": "https://proofscene.com/terms/"
+        "termsOfServiceURL": "https://proofscene.com/terms/",
+        "brandColor": "#2E6BE6",
+        "brandColorDark": "#6B96F0",
+        "composerIcon": "./assets/icon.svg",
+        "composerIconDark": "./assets/icon-dark.png",
+        "logo": "./assets/logo.png"
       }
     }
   }

@@ -191,6 +191,17 @@ def test_readme_install_routes_and_data_note():
     # Codex needs the marketplace added and the plugin installed from it
     assert "codex plugin marketplace add proofscene/skills" in readme
     assert "codex plugin add proofscene@proofscene" in readme
+    # GitHub Copilot CLI: "copilot plugin marketplace add OWNER/REPOSITORY", then "copilot plugin install
+    # PLUGIN-NAME@MARKETPLACE-NAME" (docs.github.com, Finding and installing plugins for GitHub Copilot CLI); the
+    # names are the ones .claude-plugin/marketplace.json gives
+    market = json.loads(read(".claude-plugin/marketplace.json"))
+    assert "copilot plugin marketplace add proofscene/skills" in readme
+    assert "copilot plugin install %s@%s" % (market["plugins"][0]["name"], market["name"]) in readme
+    # VS Code: "run Chat: Install Plugin from Source from the Command Palette" and enter a Git repository URL
+    # (code.visualstudio.com/docs/agent-customization/agent-plugins, DateApproved 12/2/2026)
+    assert "**Chat: Install Plugin from Source**" in readme and "`https://github.com/proofscene/skills`" in readme
+    intro = readme.split("## The three skills")[0]
+    assert "GitHub Copilot" in intro and "VS Code" in intro
     assert "Cursor Marketplace" not in readme  # not listed yet
     note = readme.split("## What this sends where")[1].split("## Development")[0]
     assert "Proofscene API at proofscene.com over HTTPS" in note

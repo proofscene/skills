@@ -3,6 +3,7 @@ manifests (plugin.json and mcp.json at the root) that GitHub Copilot, VS Code an
 import json
 import os
 import re
+import struct
 
 import pytest
 
@@ -78,7 +79,60 @@ def test_codex_shows_the_brand_from_the_agent_plugin_manifest():
         "websiteURL": a["homepage"],
         "privacyPolicyURL": c["privacyPolicyUrl"],
         "termsOfServiceURL": c["termsOfServiceUrl"],
+        "brandColor": "#2E6BE6",
+        "brandColorDark": "#6B96F0",
+        "composerIcon": "./assets/icon.svg",
+        "composerIconDark": "./assets/icon-dark.png",
+        "logo": "./assets/logo.png",
     }
+
+
+def contrast(a, b):
+    """WCAG contrast ratio of two #RRGGBB colors."""
+    def luminance(color):
+        rgb = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        rgb = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+        return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+    high, low = sorted((luminance(a), luminance(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def image_size(path):
+    """(width, height) of a PNG from its IHDR, or of an SVG from its numeric width and height and its viewBox."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return struct.unpack(">II", data[16:24])
+    head = data.decode("utf-8").split(">", 1)[0]
+    width = float(re.search(r'\swidth="([\d.]+)"', head).group(1))
+    height = float(re.search(r'\sheight="([\d.]+)"', head).group(1))
+    box = [float(v) for v in re.search(r'viewBox="([^"]+)"', head).group(1).split()]
+    assert box[2] == box[3], path
+    return width, height
+
+
+def test_codex_icon_and_brand_color_follow_openais_image_rules():
+    """The icon and brand fields Codex reads (composerIcon, logo, brandColor; openai/codex 4a7cc49 manifest.rs
+    RawPluginManifestInterface) and the dark variants OpenAI's submission table adds, held to that table's rules
+    (developers.openai.com/plugins/deploy/submission, read 2026-12-06): `./` paths inside the plugin, PNG, JPEG, WebP or
+    SVG, at most 5 MiB, square and at least 48 by 48, raster at most 4096; #RRGGBB colors with at least 2:1 contrast
+    against white (light) and #212121 (dark)."""
+    interface = load("plugin.json")["extensions"]["com.openai"]["interface"]
+    for field in ("composerIcon", "composerIconDark", "logo"):
+        rel = interface[field]
+        assert rel.startswith("./assets/") and ".." not in rel, (field, rel)
+        path = os.path.join(ROOT, rel[2:])
+        assert os.path.isfile(path) and os.path.getsize(path) <= 5 * 1024 * 1024, (field, rel)
+        assert rel.rsplit(".", 1)[1] in ("png", "jpg", "jpeg", "webp", "svg"), (field, rel)
+        width, height = image_size(path)
+        assert width == height >= 48, (field, width, height)
+        assert rel.endswith(".svg") or width <= 4096, (field, width)
+    for field, background in (("brandColor", "#FFFFFF"), ("brandColorDark", "#212121")):
+        assert re.fullmatch(r"#[0-9A-F]{6}", interface[field]), field
+        assert contrast(interface[field], background) >= 2, field
+    # the brand blue is the one the icon is drawn in
+    with open(os.path.join(ROOT, "assets", "icon.svg"), encoding="utf-8") as fh:
+        assert interface["brandColor"].lower() in fh.read().lower()
 
 
 def test_agent_plugin_mcp_json():

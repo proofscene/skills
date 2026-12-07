@@ -6,8 +6,8 @@ Give your coding agent a company's real logo, a 3D logo animation and 3D print p
 
 ![The nike.com logo turning in 3D in gold, live in the Proofscene 3D Logo Studio](assets/hero.png)
 
-Three agent skills and one MCP server, for Claude Code, Codex, Cursor, Gemini CLI, VS Code and any agent that reads
-`SKILL.md`. They do the work inside your project: they write the logo files, size the logo wall, add the embed code
+Three agent skills and one MCP server, for Claude Code, Codex, GitHub Copilot, VS Code, Cursor, Gemini CLI and any
+agent that reads `SKILL.md`. They do the work inside your project: they write the logo files, size the logo wall, add the embed code
 for a 3D logo video, check an STL before it prints, and publish a 3D proof link your client opens in any browser.
 
 ## The three skills
@@ -32,6 +32,10 @@ That one line installs all three skills for the agents on your machine. Other wa
 - **ChatGPT and Codex:** add Proofscene from the plugin directory, or in Codex run
   `codex plugin marketplace add proofscene/skills`, then `codex plugin add proofscene@proofscene`.
 - **Codex, one skill:** `$skill-installer install https://github.com/proofscene/skills/tree/main/skills/company-logo-finder`
+- **GitHub Copilot CLI:** `copilot plugin marketplace add proofscene/skills`, then
+  `copilot plugin install proofscene@proofscene` (the three skills plus the MCP server).
+- **VS Code:** run **Chat: Install Plugin from Source** from the Command Palette and enter
+  `https://github.com/proofscene/skills` (the three skills plus the MCP server).
 - **Gemini CLI:** `gemini extensions install https://github.com/proofscene/skills`
 - **Any agent, one skill:** `npx skills add proofscene/skills --skill company-logo-finder -a codex`
 - **By hand:** copy a folder from `skills/` into your agent's skills folder (`.claude/skills/` for Claude Code,
