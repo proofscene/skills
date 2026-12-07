@@ -3170,7 +3170,7 @@ def test_only_a_code_joined_by_dashes_is_kept_whole(tmp_path):
     ("2c-title-comma", ["ARTWORK PROOF", "A-1042 Alder House, room key cards", "Quantity: 500"], "A-1042"),
     ("2d-title-two-words", ["ARTWORK PROOF", "E-24187 Eden Rock", "Key cards, 2 designs", "Quantity: 500"], "E-24187"),
     # (3) a customer code with a 1900-2099 number
-    ("3a-acme-2041", ["PrintPlast Ltd - ARTWORK PROOF", "ACME-2041 Acme Corp loyalty cards", "Quantity: 5000",
+    ("3a-acme-2041", ["PrintCo Ltd - ARTWORK PROOF", "ACME-2041 Acme Corp loyalty cards", "Quantity: 5000",
                       "Material: 0.76 mm white PVC"], "ACME-2041"),
     ("3b-hhk-2045", ["ARTWORK PROOF", "HHK-2045 Harbor Hotel room key cards", "Quantity: 5000"], "HHK-2045"),
     ("3c-key-1987-alone", ["ARTWORK PROOF", "KEY-1987", "Harbor Hotel room key cards", "Quantity: 5000"], "KEY-1987"),
