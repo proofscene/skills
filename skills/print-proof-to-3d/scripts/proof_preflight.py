@@ -2226,7 +2226,7 @@ def form_fields(doc, page):
             continue
         if flag(doc, widget.get("F")) & FIELD_HIDDEN:  # (a hidden field, or one not shown on screen)
             continue
-        kind, value, name, ff, node = None, None, None, None, widget
+        kind, value, name, secret, node = None, None, None, False, widget
         for _ in range(16):  # (the field's own keys, then its parents')
             if not isinstance(node, dict):
                 break
@@ -2234,12 +2234,11 @@ def form_fields(doc, page):
             if value is None and "V" in node:
                 value = doc.get(node.get("V"))
             name = name or text_string(doc.get(node.get("TU"))) or text_string(doc.get(node.get("T")))
-            if ff is None and number(doc.get(node.get("Ff"))):  # (a null or other non-number is no flag)
-                ff = flag(doc, node.get("Ff"))
+            secret = secret or bool(flag(doc, node.get("Ff")) & FIELD_PASSWORD)  # (on the field or any parent)
             node = doc.get(node.get("Parent"))
-        if ff is None and isinstance(node, dict):  # (a tree deeper than the walk: a Password flag may lie above)
+        if isinstance(node, dict):  # (a tree deeper than the walk: a Password flag may lie above)
             continue
-        if kind not in ("Tx", "Ch") or (kind == "Tx" and (ff or 0) & FIELD_PASSWORD):
+        if kind not in ("Tx", "Ch") or (kind == "Tx" and secret):
             continue
         if isinstance(value, list):  # (a choice field with several chosen)
             value = next((v for v in (doc.get(x) for x in value) if isinstance(v, bytes)), None)

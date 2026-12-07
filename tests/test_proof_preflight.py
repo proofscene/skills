@@ -2191,8 +2191,8 @@ SECRET = "ZQ-90411"  # (a value shaped like a job code, so v1.0.1 read it as a r
 PRIVATE_FIELDS = {
     # what keeps a field's value private: the widget's /F flags Hidden (2) or NoView (32, with or without
     # ToggleNoView 256), as a number or an indirect one, on a text or a choice field; a text field's /Ff Password
-    # (8192), its own or its parent's, the nearest one holding a number in /Ff deciding (a null /Ff, direct, an
-    # indirect null or a missing object, is no flag), and a tree deeper than the walk kept private
+    # (8192) on the field or on any parent, whatever number a kid's own /Ff holds (a null /Ff, direct, an indirect
+    # null or a missing object, is no flag), and a tree deeper than the walk kept private
     "hidden": {21: b"/FT /Tx /T (Internal ref) /V (%s) /F 2" % SECRET.encode()},
     "hidden-print": {21: b"/FT /Tx /T (Internal ref) /V (%s) /F 6" % SECRET.encode()},
     "noview": {21: b"/FT /Tx /T (Internal ref) /V (%s) /F 36" % SECRET.encode()},
@@ -2212,6 +2212,18 @@ PRIVATE_FIELDS = {
     "password-kid-ff-missing": {21: b"/F 4 /Ff 99 0 R /Parent 22 0 R",
                                 22: b"<< /FT /Tx /T (Portal password) /V (%s) /Ff 8192 /Kids [21 0 R] >>"
                                 % SECRET.encode()},
+    # (review 108: a kid's own /Ff without the Password bit, a number, hid the parent's Password flag)
+    "password-kid-ff-zero": {21: b"/F 4 /Ff 0 /Parent 22 0 R",
+                             22: b"<< /FT /Tx /T (Portal password) /V (%s) /Ff 8192 /Kids [21 0 R] >>" % SECRET.encode()},
+    "password-kid-ff-multiline": {21: b"/F 4 /Ff 4096 /Parent 22 0 R",
+                                  22: b"<< /FT /Tx /T (Portal password) /V (%s) /Ff 8192 /Kids [21 0 R] >>"
+                                  % SECRET.encode()},
+    "password-named-kid-ff-zero": {21: b"/T (Portal password 2) /F 4 /Ff 0 /Parent 22 0 R",
+                                   22: b"<< /FT /Tx /T (Portal password) /V (%s) /Ff 8192 /Kids [21 0 R] >>"
+                                   % SECRET.encode()},
+    "password-grandparent": {21: b"/F 4 /Parent 24 0 R", 24: b"<< /Ff 0 /Parent 22 0 R /Kids [21 0 R] >>",
+                             22: b"<< /FT /Tx /T (Portal password) /V (%s) /Ff 8192 /Kids [24 0 R] >>"
+                             % SECRET.encode()},
     # (the value and type on the widget, the Password flag 17 levels up, past the 16-step walk)
     "password-deep": dict([(21, b"/FT /Tx /V (%s) /F 4 /Parent 40 0 R" % SECRET.encode())] + [
         (40 + k, b"<< /Kids [%d 0 R]%s >>" % (21 if k == 0 else 39 + k, b" /Parent %d 0 R" % (41 + k) if k < 16
