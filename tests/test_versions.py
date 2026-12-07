@@ -71,9 +71,5 @@ def test_every_skill_and_the_changelog_carry_the_release_version():
             front = fh.read().split("---")[1]
         assert re.findall(r'^\s+version:\s*"?([^"\s]+)"?\s*$', front, re.M) == [release()], name
     with open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8") as fh:
-        headings = re.findall(r"^## (\S+)(.*)$", fh.read(), re.M)
-    # (the next release's section may stand above, marked unreleased, until the version is bumped to it)
-    if headings[0][1].strip() == "(unreleased)":
-        assert headings[0][0] != release() and headings[1][0] == release(), headings[:2]
-    else:
-        assert headings[0][0] == release()
+        first = re.search(r"^## (\S+)", fh.read(), re.M).group(1)
+    assert first == release()

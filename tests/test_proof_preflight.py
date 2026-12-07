@@ -488,7 +488,7 @@ def test_help_and_version():
     assert proc.returncode == 0 and "exit codes:" in proc.stdout and "No key" in proc.stdout
     assert "--worker" not in proc.stdout and "--time-limit" not in proc.stdout  # (the worker's flags are for tests)
     proc = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
-    assert proc.stdout.strip() == "proof_preflight.py 1.0.1"
+    assert proc.stdout.strip() == "proof_preflight.py 1.0.2"
 
 
 # ---------------------------------------------------------------- the hosted sample, live
@@ -2188,7 +2188,7 @@ def test_the_corpus_gate_compares_the_other_references_and_the_job_line(tmp_path
         assert ", stated (" in capsys.readouterr().out
 
 
-# ---------------------------------------------------------------- round 20 (v1.0.1)
+# ---------------------------------------------------------------- round 20 (v1.0.2)
 
 @pytest.mark.parametrize("line, job", [(b"Job No.: 26.11.0042", "26.11.0042"), (b"Job No.: 24-11-2187", "24-11-2187"),
                                        (b"Order No.: 31.02.2026", "31.02.2026"), (b"Ref: 29.02.2027", "29.02.2027"),
@@ -2414,7 +2414,7 @@ def test_every_process_a_script_starts_has_its_arguments_named():
     assert calls >= 6
 
 
-# ---------------------------------------------------------------- round 21 (v1.0.1)
+# ---------------------------------------------------------------- round 21 (v1.0.2)
 
 def test_the_reading_worker_is_started_from_one_call_with_every_argument_named():
     """Review 21 #1 (BLOCKING): three Popen calls, one a platform, are three AST4 findings to SkillSpector, which put
@@ -2532,7 +2532,7 @@ def test_a_label_before_the_box_wins_over_a_heading_that_does_not_start_at_its_e
     assert r["sheet_text"][0]["fields"] == ["Job number: HH-24187"], r["sheet_text"]
 
 
-# ---------------------------------------------------------------- round 22 (v1.0.1)
+# ---------------------------------------------------------------- round 22 (v1.0.2)
 
 @pytest.mark.parametrize("lines, job, others", [
     ([b"Proof No.: 482", b"Chip: NTAG213"], "482", []),
@@ -2583,7 +2583,7 @@ def test_the_matrix_holds_the_round_22_cases():
     assert cells["title-code+chip"] == ("HH-24187", c.TITLE_HEADERS["code"], [])
 
 
-# ---------------------------------------------------------------- round 23 (v1.0.1)
+# ---------------------------------------------------------------- round 23 (v1.0.2)
 
 H = b"Harbor Hotel room key card"
 

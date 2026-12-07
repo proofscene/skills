@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.2 (unreleased)
+## 1.0.2 (2026-12-07)
 
 - **print-proof-to-3d**: the job number and link code are read more surely.
   - Only a real calendar date is set aside. A code shaped like a date that cannot be one (`26.11.0042`, `24-11-2187`,
@@ -34,7 +34,7 @@
   difference to the exact change one of the rules above makes, with a known job always read; its self-test proves it
   fails on three broken versions of the check.
 
-## 1.0.1 (2026-12-06)
+## 1.0.1 (2026-12-07)
 
 - All three skills pass the SkillSpector gate that skill directories run: their safety guidance describes what to
   treat as data instead of quoting an attack, and their names, comments and layout no longer look like what they guard

@@ -18,7 +18,7 @@ def load(rel):
 
 def test_claude_plugin():
     p = load(".claude-plugin/plugin.json")
-    assert p["name"] == "proofscene" and p["displayName"] == "Proofscene" and p["version"] == "1.0.1"
+    assert p["name"] == "proofscene" and p["displayName"] == "Proofscene" and p["version"] == "1.0.2"
     assert p["license"] == "MIT" and p["repository"] == "https://github.com/proofscene/skills"
     assert p["homepage"] == p["documentationUrl"] == "https://proofscene.com/apps/"
     assert p["supportUrl"] == "https://proofscene.com/contact/"
@@ -98,7 +98,7 @@ def test_cursor_plugin():
     assert re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", c["name"]) and c["name"] == "proofscene"
     assert c["mcpServers"] == {"proofscene": {"url": MCP_URL}}
     assert c["skills"] == "skills" and os.path.isfile(os.path.join(ROOT, c["logo"]))
-    assert c["version"] == "1.0.1" and c["license"] == "MIT"
+    assert c["version"] == "1.0.2" and c["license"] == "MIT"
 
 
 def test_codex_marketplace():
@@ -111,7 +111,7 @@ def test_codex_marketplace():
 
 def test_gemini_extension():
     g = load("gemini-extension.json")
-    assert g["name"] == "proofscene" and g["version"] == "1.0.1"
+    assert g["name"] == "proofscene" and g["version"] == "1.0.2"
     assert g["mcpServers"] == {"proofscene": {"httpUrl": MCP_URL}}
     assert g["contextFileName"] == "GEMINI.md" and os.path.isfile(os.path.join(ROOT, "GEMINI.md"))
 
@@ -123,7 +123,7 @@ def test_server_json_for_the_mcp_registry():
     assert re.fullmatch(r"[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+", s["name"]) and 3 <= len(s["name"]) <= 200
     assert 1 <= len(s["title"]) <= 100 and 1 <= len(s["description"]) <= 100
     assert s["description"] == "Any company's logo turning in 3D, its Logo Finder page, and 3D proofs for print clients."
-    assert s["version"] == "1.0.1" and s["websiteUrl"] == "https://proofscene.com/apps/"
+    assert s["version"] == "1.0.2" and s["websiteUrl"] == "https://proofscene.com/apps/"
     assert s["repository"] == {"url": "https://github.com/proofscene/skills", "source": "github"}
     assert s["remotes"] == [{"type": "streamable-http", "url": MCP_URL}]
     assert len(json.dumps(s).encode()) < 128 * 1024
@@ -132,8 +132,8 @@ def test_server_json_for_the_mcp_registry():
 def test_versions_agree():
     versions = {load(f)["version"] for f in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json",
                                              "gemini-extension.json", "server.json", "plugin.json")}
-    assert versions == {"1.0.1"}
-    assert "## 1.0.1" in open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()
+    assert versions == {"1.0.2"}
+    assert "## 1.0.2" in open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()
 
 
 @pytest.mark.parametrize("schema", ["Error", "Me", "Proof", "Job", "Published", "LinkLimit", "Quota", "LogoResult",
