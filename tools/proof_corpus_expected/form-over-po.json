@@ -1,6 +1,6 @@
 {
  "facts": [
-  "--slug HH-24187",
+  "--slug 4500123987",
   "encrypted = False",
   "fits_upload = True",
   "font 0: {\"embedded\": false, \"name\": \"Helvetica\", \"subset\": false, \"type\": \"Type1\"}",
@@ -16,10 +16,10 @@
   "page 1 lines: [ ] Approved   [ ] Approved with changes   [ ] New proof required",
   "page 1: {\"bleed\": false, \"format\": \"A4\", \"kind\": \"proof sheet\", \"media_mm\": [209.9, 297.04], \"orientation\": \"portrait\", \"size_mm\": [209.9, 297.04]}",
   "pages = 1",
-  "sheet.job_number = HH-24187",
-  "sheet.job_number_line = 1: Job number: HH-24187",
-  "sheet.link_code = HH-24187",
-  "sheet.other_references = 4500123987",
+  "sheet.job_number = 4500123987",
+  "sheet.job_number_line = 1: Customer PO: 4500123987",
+  "sheet.link_code = 4500123987",
+  "sheet.other_references = HH-24187",
   "to_fix: Embed these fonts, or turn the text into outlines, so the lettering in 3D matches the print: Helvetica.",
   "uploadable = True"
  ],
