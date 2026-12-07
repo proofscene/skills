@@ -3247,3 +3247,208 @@ def test_a_postal_code_under_a_street_stands_alone_with_its_town(tmp_path):
     """Round 27 P (ii): under a street-and-number line a postal code is one only alone on its line with its town."""
     assert job_of(tmp_path, "postal-alone", rows_pdf(["Hauptstr. 5", "Hotel D-80331 Muenchen", "Proof: 003"]
                                                       + FOOT26))[0] == "D-80331"
+
+
+# ---------------------------------------------------------------- round 29 (the review of 2cd6298, the next reader)
+
+FOOT29 = "Please check all details carefully. Errors not marked will be printed as shown."
+
+
+def sheet29(tmp_path, name, rows, header=None, footer=None):
+    """A sheet as the round-28 review built it (rows_pdf), with a header or footer row marked as an artifact."""
+    data = rows_pdf(rows)
+    extra = b""
+    for row, y in ((header, 820), (footer, 30)):
+        if row:
+            extra += b"/Artifact BMC " + b"".join(form_bt(x, y, corpus().esc(t).encode("latin-1"), 9)
+                                                  for x, t in (row if isinstance(row, list) else [(50, row)])) + b"EMC "
+    if extra:
+        data = page_pdf(b"".join(form_bt(x, 800 - 16 * k, corpus().esc(t).encode("latin-1"), 10)
+                                 for k, row in enumerate(rows)
+                                 for x, t in (row if isinstance(row, list) else [(50, row)])) + extra, marked=True)
+    code, r, _ = run(write(tmp_path, name + ".pdf", data))
+    assert code == 0, r
+    return r
+
+
+@pytest.mark.parametrize("rows, header, job", [
+    (["ARTWORK PROOF—HH-24187", "Harbor Hotel room key cards, CR80", "Quantity: 5000", FOOT29], None, "HH-24187"),
+    (["ARTWORK PROOF–HH-24187", "Harbor Hotel room key cards, CR80", "Quantity: 5000", FOOT29], None, "HH-24187"),
+    (["HARBOR HOTEL—HH-24187", "Room key cards, CR80, 0.76 mm PVC", "Quantity: 5000"], None, "HH-24187"),
+    (["Artwork proof", "ROOM KEYS—HH-24187 Harbor Hotel", "Quantity: 5000"], None, "HH-24187"),
+    (["ARTWORK PROOF—CG1042", "Summer Fest wristbands", "Qty: 500"], None, "CG1042"),
+    (["ARTWORK PROOF—HH–24187", "Harbor Hotel room key cards"], None, "HH–24187"),
+    (["ARTWORK PROOF–SID—HKC—24187", "Harbor Hotel"], None, "SID—HKC—24187"),
+    (["Harbor Hotel room key cards, CR80", "Quantity: 5000"], "ARTWORK PROOF—HH-24187", "HH-24187"),
+    # (one code, one dash: letter groups joined by the dash before its digits, or by hyphens, stay the code's)
+    (["HH–KC–24187 Harbor Hotel", "Quantity: 5000"], None, "HH–KC–24187"),
+    (["SID—HKC—24187", "Quantity: 5000"], None, "SID—HKC—24187"),
+    (["HH-KC-24187 Harbor Hotel", "Quantity: 5000"], None, "HH-KC-24187")],
+    ids=["word-em", "word-en", "hotel-em", "keys-em-name", "no-hyphen-code", "em-then-en-code", "en-then-em-code",
+         "tagged-header", "letters-en", "letters-em", "letters-hyphen"])
+def test_a_word_joined_to_a_code_by_another_dash_is_no_part_of_it(tmp_path, rows, header, job):
+    """Review 104 #1 (BLOCKING): a heading word joined to a code by a closed em or en dash ("ARTWORK PROOF—HH-24187",
+    as Word sets "--") was read into the job ("PROOF-HH-24187" on the client's link): letter groups before a code's
+    digits joined it by any dash. A letter group joins only by a hyphen or by the very dash that stands before the
+    code's digits (one code, one dash: "HH–KC–24187", "SID—HKC—24187", "HH-KC-24187"); a word joined by another dash
+    is no part of the code, in the body or a header."""
+    r = sheet29(tmp_path, "prefix", rows, header=header)
+    assert (r["sheet"]["job_number"], r["sheet"]["link_code"]) == (job, job.replace("–", "-").replace("—", "-"))
+
+
+@pytest.mark.parametrize("rows, header, job", [
+    (["ARTWORK PROOF", [(50, "Docket:"), (250, "Job No.: 24187")], "Customer: Harbor Hotel"], None, "24187"),
+    (["ARTWORK PROOF", [(50, "Job Bag:"), (250, "Order No.: 4471")], "Customer: Harbor Hotel"], None, "4471"),
+    (["Korrekturabzug", [(50, "Ihre Bestell-Nr.:"), (250, "Job Nr.: 24187")], "Kunde: Hotel Hafen"], None, "24187"),
+    (["Bon a tirer", [(50, "N° de commande :"), (250, "Ref: 24187")], "Client : Hotel du Port"], None, "24187"),
+    (["Prueba de impresion", [(50, "Pedido:"), (250, "Ref.: 24187")], "Cliente: Hotel Puerto"], None, "24187"),
+    (["Korrekturabzug", [(50, "Ref.-Nr.:"), (250, "Proof: 4471")], "Kunde: Hotel Hafen"], None, "4471"),
+    (["Prueba de impresion", [(50, "Gracias por su pedido."), (250, "Ref.: 24187")]], None, "24187"),
+    (["Korrekturabzug", [(50, "Danke für Ihren Auftrag."), (250, "Job Nr.: 24187")]], None, "24187"),
+    (["ARTWORK PROOF", "Customer: Harbor Hotel"], [(50, "Docket:"), (300, "Job No.: 24187")], "24187"),
+    # (the class: any label whose value is not one, a label v1.0.1 read too, keeps no later label from being read)
+    (["ARTWORK PROOF", [(50, "Order:"), (250, "Job No.: 24187")]], None, "24187"),
+    (["ARTWORK PROOF", [(50, "Proof:"), (250, "Ticket #: 4471")]], None, "4471"),
+    (["ARTWORK PROOF", "Auftrag: Job No.: 24187"], None, "24187")],
+    ids=["docket", "job-bag", "bestell-nr", "commande", "pedido", "ref-nr", "sentence-es", "sentence-de",
+         "tagged-header", "order-then-job", "proof-then-ticket", "one-cell"])
+def test_a_label_left_blank_or_ending_a_sentence_never_hides_the_next_label(tmp_path, rows, header, job):
+    """Review 104 #2 (BLOCKING): a label left blank ("Docket:", "N° de commande :") or a label word ending a sentence
+    ("Gracias por su pedido.") took the next label's word as its value ("Job"), which was then dropped for holding no
+    digit, and the label after it ("Job No.: 24187", read by v1.0.1) was never seen: no job number. A label whose value
+    is no value gives way to the labels after it."""
+    r = sheet29(tmp_path, "blank-label", rows, header=header)
+    assert r["sheet"]["job_number"] == job, r["sheet"]
+
+
+BODY29 = ["ARTWORK PROOF", "Harbor Hotel room key cards", "Front: CMYK, back: black", "Quantity: 5000"]
+
+
+@pytest.mark.parametrize("rows, footer, job", [
+    (BODY29 + [[(50, "Colours may vary on the final material."), (450, "HH-24187")]], None, "HH-24187"),
+    (BODY29 + [[(50, "All prices exclude VAT."), (450, "HH-24187")]], None, "HH-24187"),
+    (BODY29 + [[(50, "Please sign and return by the due date."), (450, "HH-24187")]], None, "HH-24187"),
+    (BODY29 + [[(50, "This proof supersedes any earlier version."), (450, "HH-24187")]], None, "HH-24187"),
+    (["ARTWORK PROOF", [(50, "Card: 0.76 mm white PVC with NFC chip"), (420, "HH-24187")], "Quantity: 5000"], None,
+     "HH-24187"),
+    (BODY29 + [[(50, "Approved by:"), (250, "Date:"), (450, "HH-24187")]], None, "HH-24187"),
+    (BODY29 + [[(50, "Proof version:"), (450, "HH-24187 Harbor Hotel")]], None, "HH-24187"),
+    (BODY29 + ["Version: HH-24187 rev B"], None, "HH-24187"),
+    (BODY29, [(50, "Colours may vary on the final material."), (480, "HH-24187")], "HH-24187"),
+    # (a label in its own cell still sets the value in the next cell apart: a table's label and value)
+    (BODY29 + [[(50, "Chip:"), (250, "HH-24187")]], None, None),
+    (BODY29 + [[(50, "Material:"), (250, "MR-7781")]], None, None),
+    (BODY29 + [[(50, "Our VAT No.:"), (250, "GB123456789")]], None, None),
+    (BODY29 + [[(50, "Date:"), (250, "DEC-2026")]], None, None),
+    (BODY29 + [[(50, "Version:"), (250, "R482")]], None, None)],
+    ids=["footer-material", "footer-vat", "footer-date", "footer-version", "description-chip", "signoff-date",
+         "version-label-code", "version-same-cell", "tagged-footer", "chip-cell", "material-cell", "vat-cell",
+         "date-cell", "version-cell"])
+def test_a_word_ending_a_sentence_sets_no_code_in_the_next_cell_apart(tmp_path, rows, footer, job):
+    """Review 104 #3 (BLOCKING): the non-job label veto took the first word of the next cell as the label's value, so
+    a code that v1.0.1 read was dropped after a footer sentence ending in "material.", "VAT.", "date." or "version.",
+    a description ending in "chip", or a sign-off row's blank "Date:". A label sets a value in the next cell apart only
+    when it is a label: its cell holds the label alone, or ends with it and its colon; and a date or version label, in
+    its cell or the next, only a value that reads as a date or a version ("Version: HH-24187 rev B" is the job's)."""
+    r = sheet29(tmp_path, "veto-gap", rows, footer=footer)
+    assert r["sheet"].get("job_number") == job, r["sheet"]
+
+
+TOP29 = [(50, 800, "ARTWORK PROOF", 14), (50, 770, "Customer: Harbor Hotel", 10), (50, 600, "Quantity: 5000", 10),
+         (50, 580, "Approved by: ____________", 10)]
+
+
+@pytest.mark.parametrize("label, name, value, x, printed, job", [
+    ("Material:", b"Text1", b"0.76 mm white PVC", 110, "HH-24187 Harbor Hotel", "HH-24187"),
+    ("Chip:", b"Text1", b"NTAG213", 90, "HH-24187 Harbor Hotel", "HH-24187"),
+    ("Version:", b"Text1", b"", 100, "HH-24187 Harbor Hotel", "HH-24187"),
+    ("Chip:", b"Text1", b"", 90, "HH-24187 Harbor Hotel", "HH-24187"),
+    ("Material:", b"Text1", b"", 110, "HH-24187", "HH-24187"),
+    ("Chip:", b"Chip", b"NTAG213", 90, "HH-24187", "HH-24187"),
+    ("VAT No.:", b"Text1", b"GB123456789", 110, "HH-24187", "HH-24187")],
+    ids=["material-filled", "chip-filled", "version-blank", "chip-blank", "material-blank-code-alone",
+         "chip-named-field", "vat-filled"])
+def test_a_labels_value_is_its_form_box_not_the_cell_beyond_it(tmp_path, label, name, value, x, printed, job):
+    """Review 104 #4 (BLOCKING): a form box set apart by its label ("Material:", "Chip:") was dropped from its row, and
+    a blank box never stood on it, so the label read as right before the code printed beyond the box, and set it apart:
+    no job number. A label's value is its box, filled or blank, set apart or not: what stands beyond the box is read
+    as itself, and the reported line shows no trace of the box."""
+    content = b"".join(form_bt(px, py, t.encode(), s) for px, py, t, s in TOP29 + [(50, 740, label, 10),
+                                                                                   (300, 740, printed, 12)])
+    code, r, _ = run(write(tmp_path, "box.pdf", form_pdf(box27(20, name, value, x, 736), content)))
+    assert r["sheet"].get("job_number") == job, r["sheet"]
+    assert "☐" not in json.dumps(r, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("rows, job, others", [
+    (["HH-24187—CR80 KEY CARDS", "Harbor Hotel", "Quantity: 5000"], "HH-24187", []),
+    (["HH-24187–KC-100 room key card", "Harbor Hotel", "Quantity: 5000"], "HH-24187", ["KC-100"]),
+    (["ARTWORK PROOF", "PO: 4500012345—NTAG213", "Harbor Hotel"], "4500012345", []),
+    (["ARTWORK PROOF", "Job No.: 24187—CR80", "Harbor Hotel"], "24187", []),
+    (["ARTWORK PROOF", "Ticket: T-5577—CR80", "Harbor Hotel"], "T-5577", []),
+    (["HH–24187—CR80 KEY CARDS", "Harbor Hotel"], "HH–24187", []),
+    (["ARTWORK PROOF", "Job No.: 24187–A1"], "24187", []),
+    (["HH-24187—4C/4C", "Harbor Hotel"], "HH-24187", []),
+    (["HH-24187—5000 CARDS", "Harbor Hotel"], "HH-24187", []),
+    # (what the dash rules keep: a short or numbered suffix, a code chain, a year and its sequence)
+    (["ARTWORK PROOF", "Job No.: HH-24187–02"], "HH-24187–02", []),
+    (["ARTWORK PROOF", "Job No.: 24187–1"], "24187–1", []),
+    (["ARTWORK PROOF", "Job No.: PS–2610–ALD–01"], "PS–2610–ALD–01", []),
+    (["ARTWORK PROOF", "Job No.: 2026–4471"], "2026–4471", [])],
+    ids=["title-cr80", "title-product-code", "po-chip", "job-cr80", "ticket-cr80", "en-code-cr80", "job-a1",
+         "colour-build", "quantity", "suffix", "short-suffix", "code-chain", "year-sequence"])
+def test_a_product_or_chip_code_after_a_closed_dash_is_no_part_of_the_job(tmp_path, rows, job, others):
+    """Review 104 #5 (BLOCKING): a format, product or chip code joined to the job number by a closed dash ("HH-24187—
+    CR80", "4500012345—NTAG213", "HH-24187–KC-100") was read into the job and its link code, and so was a colour build
+    or a quantity ("—4C", "—5000"). After a job number's digits, a dash joins a suffix ("–02", "–1", "2026–4471",
+    letters leading on to another dash: "–ALD–01"), never a code of letters and a digit, nor after a lettered code a
+    number of four digits or more: one of its own (listed among the references as v1.0.1 listed it, unless it is a
+    chip model)."""
+    r = sheet29(tmp_path, "suffix", rows)
+    assert (r["sheet"]["job_number"], r["sheet"].get("other_references", [])) == (job, others), r["sheet"]
+
+
+@pytest.mark.parametrize("name, tooltip, job", [
+    (b"customerPO", None, "4500012345"), (b"PurchaseOrderNo", None, "4500012345"), (b"OurRef", None, "4500012345"),
+    (b"PONumber", None, "4500012345"), (b"jobReference", None, "4500012345"), (b"CustPONo", None, "4500012345"),
+    (b"Text1", b"customerPO", "4500012345"), (b"PO", None, "4500012345"),
+    (b"ItemNo", None, None), (b"customerName", None, None)],
+    ids=["customerPO", "PurchaseOrderNo", "OurRef", "PONumber", "jobReference", "CustPONo", "tooltip", "PO",
+         "item-no", "customer-name"])
+def test_a_field_named_for_a_job_order_po_or_ref_in_one_word_gives_the_job(tmp_path, name, tooltip, job):
+    """Review 104 #6 (BLOCKING): a field named for a PO, order or reference in one word ("customerPO",
+    "PurchaseOrderNo", "OurRef") was kept as a job field but searched only as "customerPO: 4500012345", which no
+    label reads: no job number. A field's name is also read as its words ("customer PO", "Purchase Order No"), ranked
+    after what v1.0.1 read; a name with no job word gives none."""
+    content = b"".join(form_bt(px, py, t.encode(), s) for px, py, t, s in TOP29[:3])
+    widget = {20: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s)%s /V (4500012345) /F 4 /Rect [110 736 260 752] >>"
+                  % (name, b" /TU (%s)" % tooltip if tooltip else b"")}
+    code, r, _ = run(write(tmp_path, "named.pdf", form_pdf(widget, content)))
+    assert r["sheet"].get("job_number") == job, r["sheet"]
+
+
+@pytest.mark.parametrize("rows, job", [
+    (["Invoice INV–24187", "HH–24187 Harbor Hotel room key cards", "Quantity: 5000"], "HH–24187"),
+    (["ARTWORK PROOF", [(50, "Delivery note DN–118742"), (300, "Date: 06.12.2026")],
+      "PS–118742 Harbor Hotel key cards"], "PS–118742"),
+    (["INV–24187", "HH–24187 Harbor Hotel room key cards"], "HH–24187"),
+    (["Rechnung RE–24187", "HH–24187 Harbor Hotel"], "HH–24187"),
+    (["Invoice No.: INV-24187", "HH-24187 Harbor Hotel room key cards"], "HH-24187"),
+    (["Lieferschein LS-118742", "PS-118742 Harbor Hotel"], "PS-118742"),
+    (["Invoice: PP–55120", "HH–24187 Harbor Hotel room key cards"], "HH–24187"),
+    (["Bon de livraison KC-55120", "HH-24187 Harbor Hotel"], "HH-24187"),
+    # (another document's code above a job code with other digits; one with no other code beside it is still read)
+    (["INV–99001", "HH–24187 Harbor Hotel room key cards"], "HH–24187"),
+    (["DN–24187 Harbor Hotel room key cards", "Quantity: 5000"], "DN–24187")],
+    ids=["invoice-above", "delivery-note-above", "inv-prefix-alone", "rechnung", "invoice-hyphen", "lieferschein",
+         "invoice-other-letters", "bon-de-livraison",
+         "other-digits", "doc-prefix-alone"])
+def test_a_code_of_another_document_never_takes_the_jobs_place(tmp_path, rows, job):
+    """Review 104 #7 (BLOCKING): of two codes holding the same digits, the one higher on the page was the job, so an
+    invoice's or delivery note's number ("Invoice INV–24187", "Delivery note DN–118742") took the place of the job
+    code under it. A value after an invoice, delivery note, credit note or packing slip label (Invoice, Rechnung,
+    Facture, Factura, Fattura, Delivery note, Lieferschein, Bon de livraison, Albarán, DDT) is no job number, and a code
+    whose letters name such a document (INV, DN, CN, LS, RE, RG, BL, DDT) comes after the other codes of its rank; on a
+    sheet with no other code it is still read."""
+    r = sheet29(tmp_path, "document", rows)
+    assert r["sheet"].get("job_number") == job, r["sheet"]
