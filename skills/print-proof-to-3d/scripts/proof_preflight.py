@@ -1839,23 +1839,43 @@ def collect_fonts(doc, resources, found, seen, depth=0):
 
 # (a job number's dash may be an en dash or an em dash, as a word processor sets it: "HH–24187", "HH—24187";
 # job_value decides where a dash joins and where a range is cut)
-JOB_LABEL_RE = re.compile(r"(?i)\b(job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
+JOB_LABEL_RE = re.compile(r"(?i)\b(job[ -]?bag|job[ -]?ticket|job|works[ -]?order|docket|auftrags?|order|ordine|commande|"
+                          r"pedido|proof|ref(?:erence)?|po|ticket)[\s-]*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
                           r"(?:id\s*)?[#:.]+\s*([A-Z0-9][A-Z0-9._/–—-]{2,40})")
-JOB_TIERS = {"job": 1, "proof": 2}  # a job label, then a proof label; a reference, order, PO or ticket label is 3
+# a job label (a job, docket, job bag, job ticket, works order or Auftrag: what the shop calls the job), then a proof
+# label; a reference, order (commande, pedido, ordine), PO or ticket label is 3
+JOB_TIERS = {"job": 1, "jobbag": 1, "jobticket": 1, "worksorder": 1, "docket": 1, "auftrag": 1, "auftrags": 1,
+             "proof": 2}
+ORDER_LABELS = ("order", "ordine", "commande", "pedido")
 CODE_TIER = 4  # a bare job code ("HH-24187" on its own)
-ROUND_TIER = 5  # a proof round: a short number under a proof label ("Proof: 003"), the job only when nothing else is
+ROUND_TIER = 5  # a proof round: a number of three digits or fewer under a proof label ("Proof: 003")
+CONTEXT_TIER = 9  # (no candidate: a note that a line holds another labelled number, so a proof round is not the job)
+# the label of a table's column set over the value under it ("JOB NO." over "24187")
+JOB_HEADER_RE = re.compile(r"(?i)(?:job(?:[ -]?(?:bag|ticket))?|docket|works[ -]?order|auftrags?|order|ordine|commande|"
+                           r"pedido|ref(?:erence)?|po|ticket)(?:[ -]{0,2}(?:no\.?|nr\.?|number|#|id))?[.:]?")
+# a label and a number after it, whatever the label ("Qty: 500", "Dossier: 24187"): seen, a proof round is no job
+LABELLED_NUMBER_RE = re.compile(r"(?i)(?<![\w-])[a-zà-ÿ°º.-]{2,30} ?[:#] ?([^\s\d]{0,40}\d)")
 # no candidate at any tier: the value right after a Chip, IC, Material or FSC label, whatever word follows the label
 # ("Chip: NTAG213", "IC Ref.: SLE4442", "Material Ref: MR-7781"), its first word only (it ends at a space, comma, pipe,
 # slash or semicolon, so "Material: PVC, Job No.: 24187" keeps its job); an FSC licence code ("FSC C012345", "FSC®
 # MIX C012345", "FSC™ C012345"); and a chip model named whole (NTAG213, EM4100, T5577, SLE4442: "NTAG213-24187",
 # "EM4471" and other customer codes are job numbers)
 NOT_JOB_LABEL_RE = re.compile(r"(?i)\b(?:chip|ic|material|fsc)(?: +(?:ref(?:erence)?|model|type|no|nr|number|code|"
-                              r"licen[cs]e)\.?)? *[:#.]+ *([^\s,;|/]+)")
+                              r"licen[cs]e)\.?)?\.? {0,2}[:#]{1,2} {0,2}([^\s,;|/]+)")
+# nor a printer's tax ID ("VAT No. GB123456789", "USt-IdNr. DE123456789", "TVA", "IVA", "BTW", "MwSt", "Tax ID") or
+# an item's, SKU's or article's own number ("Item: KC-100", "Article SKU-10442"), a colon or not
+NOT_JOB_NAMED_RE = re.compile(r"(?i)\b(?:vat|ust|tva|iva|btw|mwst|moms|uid|tax|item|sku|article|artikel)"
+                              r"(?:[ -]?(?:id|idnr|no|nr|number|reg|registration|code)\.?)?"
+                              r"(?:[ -]?(?:id|idnr|no|nr|number)\.?)?(?: {1,2}|[:#]{1,2} {0,2})([^\s,;|/]+)")
+# nor a postal code before its town ("D-80331 München", "A-1010 Wien"; "A-1234" alone is a code), or an SKU code on its
+# own ("SKU-10442")
+POSTAL_RE = re.compile(r"(?:D|A|CH|F|I|B|L|NL|DK|S|N|FI|FIN|PL|CZ|SK|H|E|P|GR|HR|SLO|IRL)-\d{4,5}")
+SKU_RE = re.compile(r"(?i)SKU[-–—]?\d")
 FSC_CODE_RE = re.compile(r"(?i)\bFSC(?: ?(?:®|™|\(R\)|\(TM\)))?(?:[ :-]{1,3}(?:MIX|RECYCLED|100 ?%))?[ :-]{0,3}"
                          r"(C\d{6})\b")
-CHIP_MODEL_RE = re.compile(r"(?i)NTAG(?:203|210U?|212|213(?:TT)?|215|216|413|424)|NT3H[12][12][01]1|"
-                           r"EM4(?:100|102|170|200|205|305|450|469)|TK4100|A?T55[57]7|ATA55[57]7|"
-                           r"SLE(?:44|55)(?:18|28|42)|SLE66R35|MF1S[57]0[03]?|MF1ICS[57]0|MF0ICU[12]|MF0UL[12]1|"
+CHIP_MODEL_RE = re.compile(r"(?i)NTAG-?(?:203|210U?|212|213(?:TT)?|215|216|413|424)|NT3H-?[12][12][01]1|"
+                           r"EM-?4(?:100|102|170|200|205|305|450|469)|TK-?4100|T-?55[57]7|ATA-?55[57]7|"
+                           r"SLE-?(?:44|55)(?:18|28|42)|SLE-?66R35|MF1S[57]0[03]?|MF1ICS[57]0|MF0ICU[12]|MF0UL[12]1|"
                            r"MF3ICD[248]1|SL2S2[016]02|SL2ICS[25][03]")
 # a value that reads as a real calendar date (30.11.2026, 11/30/2026, 2026-12-06, 6.12.26) is no job number, whatever
 # its label; one only shaped like a date (26.11.0042, 24-11-2187, 31.02.2026) is a code, and is kept
@@ -1863,12 +1883,13 @@ DATE_RE = re.compile(r"(\d{1,2})([./-])(\d{1,2})\2(\d{4}|\d{2})$|(\d{4})([./-])(
 # nor is a version or revision mark under a proof label or unlabelled ("Proof: v2.1", "R02", "Rev.3", "REV-04"), or
 # under a Ref or PO label one shaped as a version (VERSION_MARK_RE: "v2.1", "Rev.3", "REV-04"); under a Job, Order or
 # Ticket label a value is never taken for a version ("Job No.: R482", "Order No.: V100" are job numbers)
-VERSION_RE = re.compile(r"(?i)(?:v|ver|version|r|rev|revision)[._-]?\d{1,3}(?:\.\d{1,3}){0,3}[a-z]?$")
-VERSION_MARK_RE = re.compile(r"(?i)(?:v(?:er(?:sion)?)?\.?\d{1,3}(?:\.\d{1,3}){1,3}|rev(?:ision)?[._-]\d{1,3}"
+VERSION_RE = re.compile(r"(?i)(?:v|ver|version|r|rev|revision)[._–—-]?\d{1,3}(?:\.\d{1,3}){0,3}[a-z]?$")
+VERSION_MARK_RE = re.compile(r"(?i)(?:v(?:er(?:sion)?)?[.–—-]?\d{1,3}(?:\.\d{1,3}){1,3}|rev(?:ision)?[._–—-]\d{1,3}"
                              r"(?:\.\d{1,3}){0,3})[a-z]?$")
 # a Proof Kit sheet's side panel sets the job as a label over its value: "Proof", a column gap, the job number
 KIT_PROOF_RE = re.compile(r"Proof {3}([A-Z0-9][A-Z0-9._/-]{2,40})(?: {3}|$)")
-JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}[-–—]?\d{3}[A-Z0-9]{0,40}(?:[-–—][A-Z0-9]{1,8}){0,4})\b")
+# (a code's letter groups may be joined by dashes before its digits: "HH–KC–24187", "HH-KC-24187" read whole)
+JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}(?:[-–—][A-Z]{1,6}){0,3}[-–—]?\d{3}[A-Z0-9]{0,40}(?:[-–—][A-Z0-9]{1,8}){0,4})\b")
 
 
 def is_date(value):
@@ -1893,23 +1914,18 @@ def is_date(value):
 
 
 def job_value(value):
-    """A value as a job number: trailing punctuation off. An en or em dash after a letter joins the part after it when
-    that part holds a digit ("HH–24187", "A–100"). After digits it joins the part after it only when that part is
-    code-like (capitals and digits, no small letter) and either holds a digit or leads on to another dash ("2026–4471",
-    "PS–2610–ALD–01"); else it ends the value ("24187–HH", "24187–Harbor", "24187—HARBOR HOTEL" and "24187—see notes"
-    are 24187, "2610–ALD" is 2610). Numbers joined by dashes, as many digits each and rising, are a range read as its
-    first number ("4471–4480", "4471–4480–4490" are 4471), unless the first is a year from 1990 to 2099 ("2026–4471"
-    is a year and its sequence, kept whole)."""
+    """A value as a job number: trailing punctuation off. An en or em dash joins the part after it only when that part
+    is code-like (capitals and digits, no small letter) and either holds a digit or leads on to another dash or hyphen
+    ("HH–24187", "A–100", "2026–4471", "PS–2610–ALD–01", "HH–KC–24187"); else it ends the value ("24187–HH",
+    "24187–Harbor", "24187—HARBOR HOTEL" and "24187—see notes" are 24187, "2610–ALD" is 2610). Numbers joined by
+    dashes, as many digits each and rising, are a range read as its first number ("4471–4480", "4471–4480–4490" are
+    4471), unless the first is a year from 1990 to 2099 ("2026–4471" is a year and its sequence, kept whole)."""
     parts = re.split("([–—])", value.rstrip(".,;:–—"))
     out = parts[0]
     for i in range(1, len(parts) - 1, 2):
         part = parts[i + 1]
-        if out[-1:].isalpha():
-            joins = bool(re.search(r"\d", part))
-        else:
-            joins = bool(re.fullmatch(r"[A-Z0-9][A-Z0-9-]*", part)) and (bool(re.search(r"\d", part)) or "-" in part
-                                                                       or i + 2 < len(parts))
-        if not joins:
+        if not (re.fullmatch(r"[A-Z0-9][A-Z0-9-]*", part) and (re.search(r"\d", part) or "-" in part
+                                                               or i + 2 < len(parts))):
             break
         out += parts[i] + part
     numbers = re.split("[–—]", out)
@@ -1921,10 +1937,32 @@ def job_value(value):
 
 
 def not_job_spans(line):
-    """Where a line holds what is never a job number: a value under a Chip, IC, Material or FSC label, and an FSC
-    licence code: [(start, end)]."""
+    """Where a line holds what is never a job number: the value right after a Chip, IC, Material or FSC label, a tax
+    ID, an item's, SKU's or article's number, and an FSC licence code: [(start, end)]."""
     return ([m.span(1) for m in NOT_JOB_LABEL_RE.finditer(line)] +
+            [m.span(1) for m in NOT_JOB_NAMED_RE.finditer(line)] +
             [m.span(1) for m in FSC_CODE_RE.finditer(line)])
+
+
+HEADERS_MAX = 20  # strings that read as a table's job header looked at on one page
+
+
+def header_lines(runs):
+    """A table's job column read as label and value: a string that is a job label alone ("JOB NO.") over the one string
+    on the next line down that stands under it ("24187", within two lines of the label's size) gives "JOB NO: 24187"."""
+    upright = [r for r in runs if abs(r[5] - 1.0) < 0.01 and abs(r[6]) < 0.01]
+    heads = [r for r in upright if JOB_HEADER_RE.fullmatch(tidy(r[7]))][:HEADERS_MAX]
+    out = []
+    for h in heads:
+        below = [r for r in upright if 0.6 * h[4] < h[1] - r[1] <= 2.2 * h[4] and r[0] < h[2] + h[4] and h[0] - h[4] < r[2]
+                 and tidy(r[7])]
+        if not below:
+            continue
+        top = max(r[1] for r in below)
+        row = [r for r in below if abs(r[1] - top) <= 0.5 * h[4]]
+        if len(row) == 1 and re.search(r"\d", row[0][7]):
+            out.append("%s: %s" % (tidy(h[7]).rstrip(":. "), tidy(row[0][7])))
+    return out[:JOBS_MAX]
 
 
 def within_spans(span, spans):
@@ -2191,6 +2229,7 @@ class JobRanker(object):
 
     def __init__(self):
         self.found = ([], [], [], [], [], [])
+        self.numbers = False  # (a labelled number other than a candidate is on the sheet)
 
     def add(self, page, lines, kit=False):
         """The new candidates in one page's lines: [tier, page, k, value, line] each, k the line's place. kit: the page
@@ -2206,30 +2245,46 @@ class JobRanker(object):
         if any(len(self.found[t]) < JOBS_MAX for t in (1, 2, 3, ROUND_TIER)):
             for k, line in enumerate(lines):
                 for m in JOB_LABEL_RE.finditer(line):
-                    label = m.group(1).lower()
+                    label = re.sub(r"[ -]", "", m.group(1).lower())
                     tier = JOB_TIERS.get(label, 3)
                     value = job_value(m.group(2))
-                    if len(value) < 3 or not re.search(r"\d", value) or is_date(value) or CHIP_MODEL_RE.fullmatch(value):
+                    if len(value) < 3 or not re.search(r"\d", value) or is_date(value):
                         continue
+                    if tier != 1 and label not in ORDER_LABELS and CHIP_MODEL_RE.fullmatch(value):
+                        continue  # (a chip model: a Job or Order label's value is the job whatever it is)
                     if k not in spans:
                         spans[k] = not_job_spans(line)
                     if within_spans(m.span(2), spans[k]):
-                        continue  # (a chip, material or FSC value)
+                        continue  # (a chip, material, FSC, tax or item value)
                     if (tier == 2 and VERSION_RE.match(value)) or (label in ("ref", "reference", "po")
                                                                   and VERSION_MARK_RE.match(value)):
                         continue  # (a version or revision mark)
-                    if tier == 2 and value.isdigit() and (len(value) <= 4 or value[0] == "0"):
+                    if tier == 2 and value.isdigit() and len(value) <= 3:
                         tier = ROUND_TIER
                     if len(self.found[tier]) < JOBS_MAX and value not in self.found[tier]:
                         self.found[tier].append(value)
                         new.append([tier, page, k, value, line])
+        if not self.numbers:  # (a labelled number that is no candidate: a proof round is then no job)
+            for k, line in enumerate(lines):
+                if k not in spans:
+                    spans[k] = not_job_spans(line)
+                known = [m.span() for m in JOB_LABEL_RE.finditer(line)]
+                for m in LABELLED_NUMBER_RE.finditer(line):
+                    token = line[m.start(1):].split(" ")[0].rstrip(".,;")
+                    if not (within_spans(m.span(), known) or within_spans(m.span(1), spans[k]) or is_date(token)):
+                        self.numbers = True
+                        new.append([CONTEXT_TIER, page, k, "", line])
+                        break
+                if self.numbers:
+                    break
         if len(self.found[CODE_TIER]) < JOBS_MAX:
             for k, line in enumerate(lines):
                 for m in JOB_CODE_RE.finditer(line):
                     value = job_value(m.group(1))
                     if (len(self.found[CODE_TIER]) >= JOBS_MAX or value in self.found[CODE_TIER]
                             or not re.search(r"[A-Z]", value) or not re.search(r"\d{3}", value) or is_date(value)
-                            or VERSION_RE.match(value) or CHIP_MODEL_RE.fullmatch(value)):
+                            or VERSION_RE.match(value) or CHIP_MODEL_RE.fullmatch(value) or SKU_RE.match(value)
+                            or (POSTAL_RE.fullmatch(value) and re.match(r" [A-ZÀ-Þ][a-zà-ÿ]", line[m.end(1):]))):
                         continue
                     if k not in spans:
                         spans[k] = not_job_spans(line)
@@ -2241,9 +2296,13 @@ class JobRanker(object):
 
 def best_jobs(candidates):
     """The job number and the other references, ranked: tier, then page, then place on the page; with the line and
-    page the first is on."""
+    page the first is on. A proof round is the job only on a sheet with no other number under a label of any kind:
+    else the round is listed among the references and where is None (no job number, no link code)."""
     jobs, where = [], None
-    for tier, page, k, value, line in sorted(candidates, key=lambda c: (c[0], c[1], c[2])):
+    ranked = sorted((c for c in candidates if c[0] < CONTEXT_TIER), key=lambda c: (c[0], c[1], c[2]))
+    if ranked and ranked[0][0] == ROUND_TIER and any(c[0] == CONTEXT_TIER for c in candidates):
+        return [c[3] for c in ranked if c[3]][:JOBS_MAX], None
+    for tier, page, k, value, line in ranked:
         if value not in jobs:
             jobs.append(value)
             if where is None:
@@ -2388,7 +2447,9 @@ def value_base(box):
     return y0 + max(0.0, (y1 - y0 - size) / 2)
 
 
-NOT_JOB_FIELD_RE = re.compile(r"(?i)(?:chip|ic|material|fsc)\b")  # (a field named or labelled so holds no job)
+# (a box whose own label is one of these holds no job: Chip, IC, Material, FSC, a tax ID, an item, SKU or article)
+NOT_JOB_FIELD_RE = re.compile(r"(?i)(?:chip|ic|material|fsc|vat|ust|tva|iva|btw|mwst|moms|uid|tax|item|sku|article|"
+                              r"artikel)\b")
 JOB_NUMBER_LABEL_RE = re.compile(r"(?i)\b(?:job|order|proof|ref(?:erence)?|po|ticket)\s*(?:no\b|nr\b|number\b|#|id\b)")
 
 
@@ -2604,13 +2665,14 @@ def read_file(path, emit=None):
             names = [field_name(f, labels[0] if labels else "")] + [n for n in [f[1], f[2]] + labels if n]
             shown = field_line(names[0], f[3])
             field_lines.append(shown)
-            if any(NOT_JOB_FIELD_RE.match(n) for n in names):
-                continue  # (a chip, IC, material or FSC field: its value is no job number, and is not searched)
+            if NOT_JOB_FIELD_RE.match(labels[0] if labels else names[0]):
+                continue  # (a box whose own label is Chip, IC, Material or FSC: its value is no job number)
             field_runs.append(field_run(f))
             for line in [shown] + [field_line(n, f[3]) for n in names[1:]]:
                 if line not in field_search:
                     field_search.append(line)
         del index
+        headers = header_lines(runs + art_runs)
         rows = layout_rows(runs)
         arts = ["   ".join(c[3] for c in row)[:LINE_MAX] for row in layout_rows(art_runs)][:PAGE_LINES_MAX]
         kit = is_kit_page(rows)
@@ -2642,11 +2704,11 @@ def read_file(path, emit=None):
         # title, an InDesign parent page's labels beside the page's values, a field beside its printed label); then
         # the page's own lines, its artifacts and its fields each on their own, so that every line sheet_text shows
         # is searched however many rows the page and its artifacts make together
-        search = text
+        search = text + headers
         if art_runs or field_runs:
             top = max((max(r[1], r[3]) for r in runs), default=None)
             above = [r for r in art_runs if top is None or min(r[1], r[3]) > top]
-            search = (row_lines(above) + row_lines(runs + art_runs + field_runs) + text + row_lines(art_runs)
+            search = (row_lines(above) + row_lines(runs + art_runs + field_runs) + text + headers + row_lines(art_runs)
                       + field_search)
         del runs, art_runs
         jobs = ranker.add(i, search, kit)
@@ -2781,7 +2843,9 @@ def assemble(path, head, records, end, lost=None):
     sheet = {}
     # the job number: each page's candidates in reading order (artifacts where they stand), ranked by their label
     jobs, where = best_jobs(candidates)
-    if jobs:
+    if jobs and where is None:  # (a proof round on a sheet with another labelled number: no job number)
+        sheet["other_references"] = jobs[:5]
+    elif jobs:
         sheet["job_number"] = jobs[0]
         sheet["job_number_line"] = where
         if len(jobs) > 1:

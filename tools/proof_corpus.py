@@ -351,7 +351,7 @@ def case_carton(rows=120, reference=None):
 
 # ---------------------------------------------------------------- the job-number layout matrix
 #
-# Every layout a review has used for the job number (rounds 16 to 24), each crossed with every competing reference a
+# Every layout a review has used for the job number (rounds 16 to 25), each crossed with every competing reference a
 # body can carry. Each layout states its job number and the line it is read from; each reference states what the check
 # also lists in other_references (a date is no job number, so it lists nothing). Every cell must give exactly that.
 
@@ -507,9 +507,20 @@ def m_form_grid(reference, variant="grid"):
     return data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [20 0 R] >>")
 
 
+def m_table(reference):
+    """A sheet whose job number is a table's column: a header row ("JOB NO.   CUSTOMER   DATE", one size with its
+    values) over the row of values; the reference in the body under it."""
+    ops = [bt(40, 800, "JOB NO."), bt(160, 800, "CUSTOMER"), bt(320, 800, "DATE"), bt(40, 786, "31192"),
+           bt(160, 786, "Harbor Hotel"), bt(320, 786, "30.11.2026")]
+    if reference:
+        ops.append(bt(40, 740, reference))
+    ops += [bt(40, 400 - 14 * k, line) for k, line in enumerate(SIGN_OFF)]
+    return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
+
+
 # The ranking every cell holds to, from strong to weak: a Proof Kit panel's Proof value (tier 0); a job label (1); a
-# proof label (2); a reference, order, PO or ticket label (3); a bare code (4); a proof round, a short number under a
-# proof label (5: "Proof: 003", the job only when nothing else is). Within a tier the first in the page's reading
+# proof label (2); a reference, order, PO or ticket label (3); a bare code (4); a proof round, a number of three digits
+# or fewer under a proof label (5: "Proof: 003", the job only on a sheet with no other labelled number). Within a tier the first in the page's reading
 # order. The first word after a Chip, IC, Material or FSC label (whatever word follows the label: "Chip Ref:"), an FSC
 # licence code and a chip model named whole (NTAG213, T5577, EM4100) are no candidate at all. A real calendar date is no job number at all; nor is a version or revision mark under a proof label or
 # unlabelled ("v2.1", "R02"), or shaped like one under a Ref or PO label; under a Job, Order or Ticket label a value is
@@ -555,7 +566,9 @@ MATRIX_LAYOUTS = [
     ("form-two-line", lambda ref: m_form_grid(ref, "two-line"), "HH-24187", "Job number: HH-24187", 1, False),
     # round 23: a label over a hint, and over its second language, before a taller box
     ("form-hint", lambda ref: m_form_grid(ref, "hint"), "HH-24187", "Job No.: HH-24187", 1, False),
-    ("form-bilingual", lambda ref: m_form_grid(ref, "bilingual"), "HH-24187", "Job No.: HH-24187", 1, False),
+    ("form-bilingual", lambda ref: m_form_grid(ref, "bilingual"), "HH-24187", "Auftrags-Nr.: HH-24187", 1, True),
+    # round 25: a table's job column (its header over its value, read after the page's own lines)
+    ("table-header", m_table, "31192", "JOB NO: 31192", 1, False),
 ]
 MATRIX_REFERENCES = [
     # (name, the reference's line in the body, the value it gives, its tier; None: no job number at all)
@@ -564,7 +577,7 @@ MATRIX_REFERENCES = [
     ("order", "Order No.: 2026-1187", "2026-1187", 3),
     ("ticket", "Ticket #: 88213", "88213", 3),
     ("ref", "Ref: AB-77812", "AB-77812", 3),
-    ("sku", "Article SKU-10442", "SKU-10442", 4),
+    ("sku", "Article SKU-10442", None, None),
     ("vip", "Room VIP-00123", "VIP-00123", 4),
     ("proof-id", "Proof ID: PR-5521", "PR-5521", 2),
     ("date", "Proof: 30.11.2026", None, None),
@@ -599,6 +612,17 @@ MATRIX_REFERENCES = [
     ("digits-word", "Job No.: 2610\u2013ALD", "2610", 1),
     ("digits-caps", "Job No.: 31189\u2014HARBOR HOTEL", "31189", 1),
     ("letter-chain", "Order No.: A\u2013100\u2013B", "A\u2013100", 3),
+    # round 25: a four-digit proof number, a revision mark set with a dash, letter groups joined by dashes, more job
+    # labels, a printer's VAT ID and postal code, an item's number, a chip model under a Job label
+    ("proof-four", "Proof No.: 4471", "4471", 2),
+    ("rev-dash", "Proof: REV\u201304", None, None),
+    ("letters-dash", "Job No.: HH\u2013KC\u201331193", "HH\u2013KC\u201331193", 1),
+    ("docket", "Docket No.: 31190", "31190", 1),
+    ("auftrag", "Auftrags-Nr.: 31191", "31191", 1),
+    ("vat", "VAT No. GB123456789", None, None),
+    ("postal", "D-80331 Muenchen", None, None),
+    ("item", "Item: KC-100", None, None),
+    ("job-chip", "Job No.: EM4200", "EM4200", 1),
 ]
 
 
