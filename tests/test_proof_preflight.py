@@ -2748,6 +2748,9 @@ def test_the_differential_finds_no_unexplained_change_from_v1_0_0(tmp_path, caps
     result = json.load(open(str(out), encoding="utf-8"))
     assert result["counts"]["cases"] == 300 and result["counts"]["unexplained"] == 0
     assert result["counts"]["differ from v1.0.0"] > 100 and all(result["by_rule"][rule] for rule in d.RULES)
+    explained = [row for row in result["differences"] if not row["why"]]
+    assert explained and all(row["transforms"] and all(t.split(":")[0] in d.RULES and " -> " in t
+                                                       for t in row["transforms"]) for row in explained)
     capsys.readouterr()
     assert d.main(["--self-test", "--cases", "300", "--work", str(tmp_path / "s")]) == 0, capsys.readouterr().out
     out_text = capsys.readouterr().out

@@ -16,7 +16,8 @@ the first line in the body, a header or a footer, on a plain page, under a bare-
 form box. Each is read in this process (the worker is tested elsewhere).
 
 Each rule names the exact change it explains, element by element: the value v1.0.0 read from an element and the
-value this check reads from it (CHANGELOG.md says why). On top of the rules, three promises hold whatever v1.0.0 did:
+value this check reads from it (CHANGELOG.md says why), and every difference --out writes lists those changes as
+"rule: before -> after". On top of the rules, three promises hold whatever v1.0.0 did:
 no chip, material, VAT, item, postal, version mark or real date value is read; a proof round is never above another
 value, and is the job only on a sheet with no other labelled number; and a sheet with a known job (a Job, Docket or
 Auftrag label's value) reads it as the job. A labelled Job, Order or PO value v1.0.0 read is still read unless its own
@@ -280,11 +281,11 @@ def reading(report):
 
 
 def explain(case, old, new):
-    """The rules that explain how this check's reading (new: job, others) differs from v1.0.0's (old), or None with
-    the reason when a change is explained by none or a promise is broken. A value lost must be one v1.0.0 read from an
-    element whose rule drops it (or whose dash rule reads it whole instead); a value gained must be what an element's
-    rule reads; a value moved up must be one an element's form or label rule reads; and a value both read otherwise
-    keeps its place."""
+    """The rules that explain how this check's reading (new: job, others) differs from v1.0.0's (old), with each
+    element's change as "rule: before -> after", or None with the reason when a change is explained by none or a
+    promise is broken: (rules, transforms, why). A value lost must be one v1.0.0 read from an element whose rule drops
+    it (or whose dash rule reads it whole instead); a value gained must be what an element's rule reads; a value moved
+    up must be one an element's form or label rule reads; and a value both read otherwise keeps its place."""
     elements = case_elements(case)
     old_all = ([old[0]] if old[0] else []) + old[1]
     new_all = ([new[0]] if new[0] else []) + new[1]
@@ -310,40 +311,55 @@ def explain(case, old, new):
     def is_round(value):
         return any(e.is_round() and e.read() == value for e, _ in elements)
 
+    def shown(value):
+        return repr(value) if value else "nothing"
+
+    transforms = []
+
+    def note(rules, before, after):
+        for rule in sorted(rules):
+            line = "%s: %s -> %s" % (rule, shown(before), shown(after))
+            if line not in transforms:
+                transforms.append(line)
+
     # the promises: nothing a rule refuses is read; a round is last, and the job only on a sheet with no other number
     readers = {v: [(e, f) for e, f in elements if e.read() == v] for v in new_all}
     for v in new_all:
         if not readers[v] and any(v in e.v100() and e.rules(f) & {"not-jobs", "versions"} for e, f in elements):
-            return None, "read %r, which a rule refuses" % v
+            return None, [], "read %r, which a rule refuses" % v
         if is_real_date(v):
-            return None, "read the date %r" % v
+            return None, [], "read the date %r" % v
     for k, v in enumerate(new_all):
         if is_round(v) and any(not is_round(w) for w in new_all[k + 1:]):
-            return None, "the round %r ranks above another value" % v
+            return None, [], "the round %r ranks above another value" % v
     if new[0] and is_round(new[0]) and any(e.labelled_number() for e, _ in elements if not e.is_round()):
-        return None, "the round %r is the job of a sheet with another labelled number" % new[0]
+        return None, [], "the round %r is the job of a sheet with another labelled number" % new[0]
     # a sheet with a known job reads it
     known = {e.read() for e, _ in elements if e.family in JOB_FAMILIES and e.read()}
     if known and new[0] not in known:
-        return None, "the job is %r, not one of the sheet's Job values %r" % (new[0], sorted(known))
+        return None, [], "the job is %r, not one of the sheet's Job values %r" % (new[0], sorted(known))
     used = set()
     for value in [v for v in old_all if v not in new_all]:
         found = set()
         for e, in_form in elements:
-            found |= lost_rules(value, e, in_form)
+            rules = lost_rules(value, e, in_form)
+            note(rules, value, e.read())
+            found |= rules
         # a labelled Job, Order or PO value v1.0.0 read stays read unless its own element's rule drops it
         own = [(e, f) for e, f in elements if e.family in ("job", "order", "po") and value in e.v100()]
         if own and not any(lost_rules(value, e, f) for e, f in own):
-            return None, "lost the %s value %r" % (own[0][0].family, value)
+            return None, [], "lost the %s value %r" % (own[0][0].family, value)
         if not found:
-            return None, "lost %r" % value
+            return None, [], "lost %r" % value
         used |= found
     for value in [v for v in new_all if v not in old_all]:
         found = set()
         for e, in_form in elements:
-            found |= gained_rules(value, e, in_form)
+            rules = gained_rules(value, e, in_form)
+            note(rules, next((v for v in sorted(e.v100()) if v in old_all and v != value), None), value)
+            found |= rules
         if not found:
-            return None, "gained %r" % value
+            return None, [], "gained %r" % value
         used |= found
     both_old, both_new = [v for v in old_all if v in new_all], [v for v in new_all if v in old_all]
     if both_old != both_new:
@@ -354,10 +370,12 @@ def explain(case, old, new):
                     movers.setdefault(v, set()).update(e.rules(in_form) & {"forms", "labels"})
         movers = {v: r for v, r in movers.items() if r}
         if [v for v in both_old if v not in movers] != [v for v in both_new if v not in movers]:
-            return None, "the order of %r changed" % both_new
-        for rules in movers.values():
+            return None, [], "the order of %r changed" % both_new
+        for v, rules in movers.items():
+            if both_old.index(v) != both_new.index(v):
+                note(rules, v + " at %d" % (both_old.index(v) + 1), v + " at %d" % (both_new.index(v) + 1))
             used |= rules
-    return sorted(used), None
+    return sorted(used), transforms, None
 
 
 def load(path, name):
@@ -397,7 +415,7 @@ def run(cases, seed, base, mid, now, work):
         os.remove(path)
         counts["cases"] += 1
         counts["differ from mid"] += middle != new
-        rules, why = explain(case, old, new)
+        rules, transforms, why = explain(case, old, new)
         if old == new and why is None:
             counts["same as v1.0.0"] += 1
             continue
@@ -407,7 +425,8 @@ def run(cases, seed, base, mid, now, work):
         else:
             for name in rules:
                 by_rule[name] += 1
-        rows.append(dict(describe(case), v100=old, mid=middle, now=new, rules=rules or [], why=why))
+        rows.append(dict(describe(case), v100=old, mid=middle, now=new, rules=rules or [], transforms=transforms,
+                         why=why))
     return counts, by_rule, rows
 
 

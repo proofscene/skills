@@ -518,17 +518,20 @@ def m_table(reference):
     return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
 
 
-# The ranking every cell holds to, from strong to weak: a Proof Kit panel's Proof value (tier 0); a job label (1); a
-# proof label (2); a reference, order, PO or ticket label (3); a bare code (4); a proof round, a number of three digits
-# or fewer under a proof label (5: "Proof: 003", the job only on a sheet with no other labelled number). Within a tier the first in the page's reading
-# order. The first word after a Chip, IC, Material or FSC label (whatever word follows the label: "Chip Ref:"), an FSC
-# licence code and a chip model named whole (NTAG213, T5577, EM4100) are no candidate at all. A real calendar date is no job number at all; nor is a version or revision mark under a proof label or
-# unlabelled ("v2.1", "R02"), or shaped like one under a Ref or PO label; under a Job, Order or Ticket label a value is
-# never taken for a version ("Job No.: R482"). A code shaped like a date that cannot be one ("26.11.0042") is a job
-# number. An en or em dash after a letter joins a part holding a digit; after digits it joins a code-like part
-# (capitals and digits) holding a digit or leading on to another dash ("PS-2610-ALD-01" whole), else it ends the value
-# ("24187-Harbor", "24187-HARBOR HOTEL", "2610-ALD" end at the digits). Rising numbers of as many digits are a range
-# read as its first number ("4471-4480"), unless the first is a year ("2026-4471" stays whole).
+# The ranking every cell holds to, from strong to weak: a Proof Kit panel's Proof value (tier 0); a job label (1: Job,
+# Docket, Job bag, Job ticket, Works order, Auftrag); a proof label (2); a reference, order, PO or ticket label (3: also
+# commande, pedido, ordine); a bare code (4); a proof round, a number of three digits or fewer under a proof label (5:
+# "Proof: 003", the job only on a sheet with no other labelled number and no bare code). Within a tier the first in the
+# page's reading order. The first word after a Chip, IC, Material or FSC label (whatever word follows the label: "Chip
+# Ref:"), an FSC licence code, a tax ID, an item's, SKU's or article's number, a postal code before its town and a chip
+# model named whole (NTAG213, T5577, EM4100, EM-4100; but under a Job or Order label) are no candidate at all. A real
+# calendar date is no job number at all; nor is a version or revision mark under a proof label or unlabelled ("v2.1",
+# "R02", "REV-04" with any dash), or shaped like one under a Ref or PO label; under a Job, Order or Ticket label a value
+# is never taken for a version ("Job No.: R482"). A code shaped like a date that cannot be one ("26.11.0042") is a job
+# number. An en or em dash after letters or digits joins a code-like part (capitals and digits) holding a digit or
+# leading on to another dash ("PS-2610-ALD-01", "HH-KC-24187" whole), else it ends the value ("24187-Harbor",
+# "24187-HARBOR HOTEL", "2610-ALD" end at the digits). Rising numbers of as many digits are a range read as its first
+# number ("4471-4480"), unless the first is a year ("2026-4471" stays whole).
 MATRIX_LAYOUTS = [
     # (name, maker(reference line), job number, the line it is read from, its tier, whether it comes before a body
     # reference in reading order)
