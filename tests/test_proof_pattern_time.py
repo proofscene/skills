@@ -27,6 +27,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = [
     "skills/print-proof-to-3d/scripts/proof_preflight.py",
     "skills/print-proof-to-3d/scripts/proofscene_proof.py",
+    "tools/proof_preflight_next.py",  # (the next job-number reader, development tooling: held to the same bound)
     "evals/print-proof-mis-automation/hook-test/run.py",
     "tests/mock_api.py",  # the stand-in the hook harness runs (the case's fixture copies it)
 ]

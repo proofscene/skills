@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The job-number differential: thousands of generated proof sheets, each read by v1.0.0 (the released check, git
-e61bb1e; v1.0.1's differs only in its version line), by an earlier candidate (527aa93) and by this check. Every case
-where this check's job number or other references differ from v1.0.0 is written out with the documented rule
-(CHANGELOG.md, 1.0.2) that explains it; a difference no rule explains, a promise a rule makes broken, or a known job
-not read, fails the run.
+e61bb1e; v1.0.1's differs only in its version line), by an earlier candidate (527aa93) and by this check, the next
+job-number reader (tools/proof_preflight_next.py: development tooling, switched off). Every case where this check's
+job number or other references differ from v1.0.0 is written out with the rule (RULES, below) that explains it; a
+difference no rule explains, a promise a rule makes broken, or a known job not read, fails the run.
 
     python tools/proof_differential.py [--cases N] [--base REV] [--mid REV] [--out FILE] [--work DIR]
     python tools/proof_differential.py --self-test [--cases N]
@@ -22,20 +22,19 @@ header, typed into a form box (its label before or over it), into a named field 
 label before it, or into a box of a column under a heading with its label far to its left. Each is read in this process
 (the worker is tested elsewhere).
 
-Each rule names the exact change it explains, element by element: the value v1.0.0 read from an element and the
-value this check reads from it (CHANGELOG.md says why), and every difference --out writes lists those changes as
-"rule: before -> after". On top of the rules, promises hold whatever v1.0.0 did: no value a rule sets aside on the
-sheet's words (a chip, material, FSC, VAT, item or date label before it, a named chip model, a version mark, a postal
-code inside an address, a real date) is read; a proof round is never above another value, and is the job only on a
-sheet with no other labelled number; what 1.0.2 adds (a Docket or Auftrag label, a table's job column, a heading over
-a form box, a code joined by an en or em dash that v1.0.1 read nothing of, a value v1.0.1 set aside as a date) is the
-job only when nothing v1.0.1 read is on the sheet, so a sheet with a Job label's value v1.0.1 read reads one, and a
-sheet with only a Docket, Auftrag or job-column value reads that; and on every sheet where v1.0.0's job is the sheet's
-known job (a Job, Docket, Auftrag or job-column value), this check's is the same. A labelled Job, Order or PO value
-v1.0.0 read is still read unless its own element's rule says otherwise. --self-test runs the gate on this check (it
-must pass) and on mutants of it, each of which it must fail. Python 3.9+ standard library; it needs git for the two
-earlier revisions. Exit codes: 0 every difference is explained (or every self-test holds), 1 one is not, 2 bad
-arguments.
+Each rule names the exact change it explains, element by element: the value v1.0.0 read from an element and the value
+this check reads from it (RULES says why), and every difference --out writes lists those changes as "rule: before ->
+after". On top of the rules, promises hold whatever v1.0.0 did: no value a rule sets aside on the sheet's words (a chip,
+material, FSC, VAT, item or date label before it, a named chip model, a version mark, a postal code inside an address, a
+real date) is read; a proof round is never above another value, and is the job only on a sheet with no other labelled
+number; what the next reader adds (a Docket or Auftrag label, a table's job column, a heading over a form box, a code
+joined by an en or em dash that v1.0.1 read nothing of, a value v1.0.1 set aside as a date) is the job only when nothing
+v1.0.1 read is on the sheet, so a sheet with a Job label's value v1.0.1 read reads one, and a sheet with only a Docket,
+Auftrag or job-column value reads that; and on every sheet where v1.0.0's job is the sheet's known job (a Job, Docket,
+Auftrag or job-column value), this check's is the same. A labelled Job, Order or PO value v1.0.0 read is still read
+unless its own element's rule says otherwise. --self-test runs the gate on this check (it must pass) and on mutants of
+it, each of which it must fail. Python 3.9+ standard library; it needs git for the two earlier revisions. Exit codes: 0
+every difference is explained (or every self-test holds), 1 one is not, 2 bad arguments.
 """
 import argparse
 import importlib.util
@@ -51,10 +50,10 @@ import tempfile
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 SCRIPTS = "skills/print-proof-to-3d/scripts"
-CHECK = os.path.join(ROOT, *SCRIPTS.split("/"), "proof_preflight.py")
+CHECK = os.path.join(TOOLS, "proof_preflight_next.py")  # the next reader (it runs with the skill's API script)
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
-import proof_corpus as corpus  # noqa: E402  (the PDF builders the gate uses)
+import proof_corpus_next as corpus  # noqa: E402  (the PDF builders the next reader's gate uses)
 
 FAMILIES = [("job", "Job No.: "), ("docket", "Docket No.: "), ("auftrag", "Auftrags-Nr.: "), ("order", "Order No.: "),
             ("po", "Customer PO: "), ("ticket", "Ticket #: "), ("ref", "Ref: "), ("proof", "Proof No.: "),
@@ -100,7 +99,7 @@ BARE = ("size", "customer", "dossier", "none", "fsc", "chip", "ic", "material", 
 CHIP_SHAPES = ("chip", "chip2")
 WORD_YEAR_SHAPES = ("word-year-en", "word-year-em")  # (a word joined to a year by an en or em dash, v1.0.1 read none)
 POSTAL_SHAPES = ("postal", "prefix-d", "prefix-s")  # (a code and one or two words: a postal code under a street line)
-# (v1.0.1's own bare code and dates, and the start of a bare code by the CHANGELOG)
+# (v1.0.1's own bare code and dates, and the start of a bare code by the next reader's rules)
 V101_CODE = re.compile(r"\b([A-Z]{1,6}-?\d{3}[A-Z0-9]{0,40}(?:-[A-Z0-9]{1,8}){0,4})\b")
 V101_DATE = re.compile(r"(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})|\d{4}[./-]\d{1,2}[./-]\d{1,2})$")  # (its dates)
 CODE = re.compile(r"[A-Z]{1,6}(?:[-" + "–—" + r"][A-Z]{1,6}){0,3}[-" + "–—" + r"]?\d{3}")
@@ -116,7 +115,7 @@ TOOLTIPS = {"job": "Job number", "docket": "Docket number", "auftrag": "Auftrags
             "chip": "Chip type", "ic": "IC model", "material": "Material", "fsc": "FSC code", "vat": "VAT number",
             "item": "Item code", "size": "Size", "customer": "Customer", "dossier": "Dossier"}
 ROW_LABELS = ["Item 1:", "Material:", "Front:", "Item:"]
-# CHANGELOG.md's 1.0.2 rules, each stated as the change it makes to one element's reading
+# the next reader's rules, each stated as the change it makes to one element's reading
 RULES = {
     "dates": "a code shaped like a date that cannot be one (26.11.0042) is read where v1.0.0 read nothing, ranked "
              "after what v1.0.1 read",
@@ -276,8 +275,8 @@ class Element(object):
 
     def readings(self):
         """The ranks and tiers the check reads this element's value at: [(rank, tier)] (what v1.0.1 read, or the very
-        token it read a fragment of, ranks first; what 1.0.2 adds second; a proof round last), stated from the
-        CHANGELOG."""
+        token it read a fragment of, ranks first; what the next reader adds second; a proof round last), stated
+        from RULES."""
         value = self.read()
         if value is None:
             return []
@@ -293,8 +292,8 @@ class Element(object):
         return sorted(set(out))
 
     def rules(self):
-        """The documented 1.0.2 rules that may change how this element reads (stated from the CHANGELOG, not taken from
-        the check's own code)."""
+        """The rules (RULES) that may change how this element reads (stated from the rules, not taken from the
+        check's own code)."""
         out = set()
         if self.kind in ("heading", "table"):
             return {"tables"} if self.family == "jobcol" else set()
@@ -553,8 +552,8 @@ def explain(case, old, new):
             return None, [], "the round %r ranks above another value" % v
     if new[0] and is_round(new[0]) and any(e.labelled_number() for e in elements if not e.is_round()):
         return None, [], "the round %r is the job of a sheet with another labelled number" % new[0]
-    # what 1.0.2 adds ranks after what v1.0.1 read: a sheet with a Job label's value v1.0.1 read reads one; one with
-    # only a Docket, Auftrag or job-column value, and nothing of the first rank, reads that
+    # what the next reader adds ranks after what v1.0.1 read: a sheet with a Job label's value v1.0.1 read reads one;
+    # one with only a Docket, Auftrag or job-column value, and nothing of the first rank, reads that
     first_known = {e.read() for e in elements if e.family in JOB_FAMILIES and (FIRST, 1) in e.readings()}
     second_known = {e.read() for e in elements if e.family in JOB_FAMILIES and (SECOND, 1) in e.readings()}
     any_first = any(rank == FIRST for e in elements for rank, _ in e.readings())
@@ -684,7 +683,7 @@ MUTANTS = {
          'not re.search(r"\\d", value) or is_date(value):')],
     "m5 a chip or material label masks the rest of its line": [
         ('\\. {3,})([^\\s,;|/]+)")', '\\. {3,})(\\S(?:[^ ]| (?! ))*)")')],
-    "m6 what 1.0.2 adds ranks with what v1.0.1 read": [
+    "m6 what the next reader adds ranks with what v1.0.1 read": [
         ("key=lambda c: (c[5], c[0], c[1], c[2]))", "key=lambda c: (c[5] == LAST, c[0], c[1], c[2]))")],
     "m7 a lone heading makes a job line": [
         ("            continue  # (a heading alone: no table's header row)", "            pass")],
@@ -718,7 +717,7 @@ def self_test(args, temp, base, mid):
             folder = tempfile.mkdtemp(prefix="mutant%d-" % k, dir=temp)
             with open(os.path.join(folder, "proof_preflight.py"), "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(text)
-            shutil.copy(os.path.join(os.path.dirname(args.check), "proofscene_proof.py"), folder)
+            shutil.copy(os.path.join(ROOT, *SCRIPTS.split("/"), "proofscene_proof.py"), folder)
             mutant = load(os.path.join(folder, "proof_preflight.py"), "proof_preflight_mutant%d" % k)
             counts, _, _ = run(args.cases, args.seed, base, mid, mutant, temp)
             results.append((name, counts["unexplained"], counts["unexplained"] > 0))
@@ -732,7 +731,8 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=21, help="the generator's seed (default: %(default)s)")
     p.add_argument("--base", default="e61bb1e", help="v1.0.0's revision (default: %(default)s)")
     p.add_argument("--mid", default="527aa93", help="an earlier candidate's revision (default: %(default)s)")
-    p.add_argument("--check", default=CHECK, help="the proof_preflight.py to test (default: this repository's)")
+    p.add_argument("--check", default=CHECK,
+                   help="the proof_preflight.py to test (default: tools/proof_preflight_next.py)")
     p.add_argument("--out", metavar="FILE", help="write every difference from the base, with its rules, to FILE")
     p.add_argument("--work", metavar="DIR", help="where the sheets are written (default: a temp folder)")
     p.add_argument("--self-test", action="store_true", help="the gate on this check and on its mutants")
