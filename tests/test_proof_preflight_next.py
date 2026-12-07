@@ -3436,9 +3436,9 @@ def test_a_field_named_for_a_job_order_po_or_ref_in_one_word_gives_the_job(tmp_p
     (["Invoice No.: INV-24187", "HH-24187 Harbor Hotel room key cards"], "HH-24187"),
     (["Lieferschein LS-118742", "PS-118742 Harbor Hotel"], "PS-118742"),
     (["Invoice: PP–55120", "HH–24187 Harbor Hotel room key cards"], "HH–24187"),
-    (["Bon de livraison KC-55120", "HH-24187 Harbor Hotel"], "HH-24187"),
+    (["Bon de livraison KC-55120", "HH-24187 Harbor Hotel"], "KC-55120"),  # (round 30: no label form, no letters)
     # (another document's code above a job code with other digits; one with no other code beside it is still read)
-    (["INV–99001", "HH–24187 Harbor Hotel room key cards"], "HH–24187"),
+    (["INV–99001", "HH–24187 Harbor Hotel room key cards"], "INV–99001"),  # (round 30: other digits)
     (["DN–24187 Harbor Hotel room key cards", "Quantity: 5000"], "DN–24187")],
     ids=["invoice-above", "delivery-note-above", "inv-prefix-alone", "rechnung", "invoice-hyphen", "lieferschein",
          "invoice-other-letters", "bon-de-livraison",
@@ -3447,8 +3447,140 @@ def test_a_code_of_another_document_never_takes_the_jobs_place(tmp_path, rows, j
     """Review 104 #7 (BLOCKING): of two codes holding the same digits, the one higher on the page was the job, so an
     invoice's or delivery note's number ("Invoice INV–24187", "Delivery note DN–118742") took the place of the job
     code under it. A value after an invoice, delivery note, credit note or packing slip label (Invoice, Rechnung,
-    Facture, Factura, Fattura, Delivery note, Lieferschein, Bon de livraison, Albarán, DDT) is no job number, and a code
-    whose letters name such a document (INV, DN, CN, LS, RE, RG, BL, DDT) comes after the other codes of its rank; on a
-    sheet with no other code it is still read."""
+    Facture, Factura, Fattura, Delivery note, Lieferschein, Bon de livraison, Albarán, DDT) is no job number, and an
+    invoice's code (INV) comes after a code of its rank holding the same digits. Round 30 (review 106) confined both:
+    the label sets its value apart in label form ("Invoice:", "Invoice No.") or when the value's letters name the
+    document (INV, DN, CN, LS, RE, RG, BL, DDT), and only INV gives way, to the same digits; "Bon de livraison KC-55120"
+    and "INV–99001" over another job code are read as the shipped check reads them."""
     r = sheet29(tmp_path, "document", rows)
     assert r["sheet"].get("job_number") == job, r["sheet"]
+
+
+# ---------------------------------------------------------------- round 30 (review 106)
+
+def placed30(tmp_path, name, items):
+    """A sheet of strings placed exactly: [(x, y, text, size)]."""
+    content = b"".join(form_bt(x, y, corpus().esc(t).encode("latin-1"), s) for x, y, t, s in items)
+    code, r, _ = run(write(tmp_path, name + ".pdf", page_pdf(content)))
+    assert code == 0, r
+    return r["sheet"]
+
+
+@pytest.mark.parametrize("code", ["RG-24187", "BL-24187", "CN-24187", "DN-24187", "LS-24187", "RE-24187",
+                                  "INV-24187", "RG-2418", "DN-26118", "HH-24187"])
+def test_a_job_code_whose_letters_could_name_a_document_is_still_the_job(tmp_path, code):
+    """Review 106 #1: round 29 ranked every code starting RE, RG, BL, CN, DN, LS or INV after the sheet's other codes,
+    taking the letters for an invoice's or delivery note's, so a product model (Card model: KC-100) became the job on
+    a sheet whose job is a customer's initials (Regent Grand's RG-24187). Only an INV code gives way, and only to a code
+    of its rank holding the same digits."""
+    sheet = placed30(tmp_path, "initials", [(40, 800, "ARTWORK PROOF", 16),
+                                            (40, 770, code + "  Harbor Hotel room key cards", 12),
+                                            (40, 745, "Card model: KC-100 (CR80, 0.76 mm white PVC)", 9),
+                                            (40, 732, "Chip: NTAG213", 9), (40, 719, "Quantity: 5000", 9)])
+    assert (sheet.get("job_number"), sheet.get("link_code")) == (code, code), sheet
+
+
+@pytest.mark.parametrize("rows, job", [
+    (["KORREKTURABZUG", "Kunde: Harbor Hotel", "Datum: 06.12.2026",
+      cols26("Pos.", "Bestell-Nr.", "Bezeichnung", "Menge"),
+      cols26("1", "4711-100", "Zimmerkarte CR80", "5.000")], None),
+    (["ARTWORK PROOF", "Customer: Harbor Hotel", "Date: 06/12/2026", cols26("Ink", "Ref No.", "Type", "Coverage"),
+      cols26("Spot 1", "286C", "Pantone", "40%")], None),
+    (["ARTWORK PROOF", "Customer: Harbor Hotel", cols26("Line", "PO No.", "Description", "Qty"),
+      cols26("1", "4500012345", "Room key card", "5000")], None),
+    (["ARTWORK PROOF", "Customer: Harbor Hotel", cols26("Order #", "Description", "Qty"),
+      cols26("4471", "Room key card", "5000")], None),
+    # (a job column is still read: its heading names the job)
+    (["ARTWORK PROOF", cols26("JOB NO.", "CUSTOMER"), cols26("31192", "Harbor Hotel")], "31192"),
+    (["KORREKTURABZUG", cols26("Auftrags-Nr.", "Kunde"), cols26("31192", "Hotel Adler")], "31192")],
+    ids=["bestell-nr", "colour-ref-no", "po-no", "order-hash", "job-no", "auftrags-nr"])
+def test_an_order_or_reference_column_of_a_table_is_no_job(tmp_path, rows, job):
+    """Review 106 #2: round 25 read a table column under any job, order, reference, PO or ticket heading as a label and
+    its value, so a line-item table's catalogue number (Bestell-Nr. 4711-100) or a colour table's reference (Ref No.
+    286C) became the job on a sheet with none. A table's column is read only under a heading that names the job (JOB
+    NO., Docket No., Auftrags-Nr.); other columns read as the shipped check reads them."""
+    assert job_of(tmp_path, "table30", rows_pdf(rows + FOOT26))[0] == job
+
+
+LH30 = [(40, 800, "Graficas Lopez S.L.", 11), (40, 788, "Calle Mayor 45, 28013 Madrid", 8),
+        (40, 778, "Tel. 912 345 678", 8)]
+
+
+@pytest.mark.parametrize("tax, job_line, job", [
+    ("CIF: B12345678", "Nº de pedido: 24187", "24187"), ("NIF: B12345678", "Nº de pedido: 24187", "24187"),
+    ("C.I.F. B12345678", "Nº de pedido: 24187", "24187"), ("NIF ESB12345678", "Nº de pedido: 24187", "24187"),
+    ("NIE: X1234567L", "Nº de pedido: 24187", "24187"), ("NIPC: PT501234567", "Nº de pedido: 24187", "24187"),
+    ("C.F. IT01234567890", "Ordine n.: 24187", "24187"), ("Codice Fiscale: IT01234567890", "Ordine n.: 24187", "24187"),
+    ("P.IVA IT01234567890", "Ordine n.: 24187", "24187"), ("Partita IVA: IT01234567890", "Ordine n.: 24187", "24187"),
+    ("CIF: B12345678", "HH-24187  Harbor Hotel, tarjetas llave", "HH-24187")],
+    ids=["cif", "nif", "c.i.f", "nif-es", "nie", "nipc", "c.f", "codice-fiscale", "p.iva", "partita-iva", "bare-code"])
+def test_a_spanish_portuguese_or_italian_tax_id_is_no_job(tmp_path, tax, job_line, job):
+    """Review 106 #3: a shop's tax ID in its letterhead (CIF: B12345678, NIF, NIE, NIPC, C.F. or Codice Fiscale, P.IVA
+    or Partita IVA) was read as a bare code and became the job, ahead of the order number and of the job code under it.
+    These labels join VAT, USt, TVA, IVA and BTW: their value is no job."""
+    sheet = placed30(tmp_path, "tax", LH30 + [(40, 768, tax, 8), (380, 800, "PRUEBA DE IMPRESION", 12),
+                                              (380, 780, job_line, 9), (40, 740, "Cliente: Harbor Hotel", 9)])
+    assert sheet.get("job_number") == job, sheet
+
+
+@pytest.mark.parametrize("ref", ["Die Ref: DL-2041", "Cutter Ref.: CT-10442", "Stock Ref: GC-1350", "Pantone Ref: 286C",
+                                 "Board Ref: GC1-350", "Paper Ref. PP-4471"])
+@pytest.mark.parametrize("job_first", [False, True, None], ids=["order-after", "code-before", "code-after"])
+def test_a_die_cutter_stock_pantone_board_or_paper_ref_is_no_job(tmp_path, ref, job_first):
+    """Review 106 #5: on a packaging proof's title block "Die Ref:", "Cutter Ref.:", "Stock Ref:" and "Pantone Ref:"
+    read as Ref labels, so the die's, cutter's, board's or colour's reference beat the Order No. under it and a job
+    code above it. Like "Chip Ref" and "Material Ref", they are the die's, cutter's, stock's, colour's, board's or
+    paper's reference: no Ref label, and their value is no job."""
+    if job_first:
+        items = [(40, 800, "PACKAGING PROOF", 16), (40, 775, "PK-24187  Harbor Hotel soap carton", 11),
+                 (40, 755, ref, 9)]
+        job = "PK-24187"
+    elif job_first is None:  # (the reference above a bare job code: its value is set apart, not only its label)
+        items = [(40, 800, "PACKAGING PROOF", 16), (40, 775, ref, 9),
+                 (40, 755, "PK-24187  Harbor Hotel soap carton", 11)]
+        job = "PK-24187"
+    else:
+        items = [(40, 800, "PACKAGING PROOF", 16), (40, 775, ref, 9), (40, 762, "Order No.: 24187", 9),
+                 (40, 749, "Size: 120 x 80 x 40 mm", 9)]
+        job = "24187"
+    assert placed30(tmp_path, "die", items).get("job_number") == job
+
+
+@pytest.mark.parametrize("line", ["N° de dossier : 24187", "N° BAT : 24187", "Commessa: 24187",
+                                  "Opdrachtnummer: 24187", "Nº de trabajo: 24187", "Job No.: #24187"])
+def test_more_job_labels_dossier_bat_commessa_opdracht_trabajo_and_a_hash_before_the_number(tmp_path, line):
+    """Review 106: a French job file number (N° de dossier) or proof number (N° BAT), an Italian Commessa, a Dutch
+    Opdrachtnummer, a Spanish Nº de trabajo, and a job number written with a hash after its colon (Job No.: #24187)
+    gave no job. They are job labels (N° BAT a proof label), read after what v1.0.1 read."""
+    sheet = placed30(tmp_path, "labels30", [(40, 800, "ARTWORK PROOF", 16), (40, 770, line, 10),
+                                            (40, 750, "Harbor Hotel room key cards", 9)])
+    assert sheet.get("job_number") == "24187", sheet
+
+
+def test_a_bat_number_is_a_proof_label_above_an_order_number(tmp_path):
+    """Review 106: "N° BAT" (bon à tirer, the proof) is a proof label: its number ranks above an order number printed
+    before it, as "Proof No." does."""
+    sheet = placed30(tmp_path, "bat", [(40, 800, "BON A TIRER", 16), (40, 770, "N° de commande : 24187", 10),
+                                       (40, 750, "N° BAT : 4471", 10)])
+    assert (sheet.get("job_number"), sheet.get("other_references")) == ("4471", ["24187"]), sheet
+
+
+@pytest.mark.parametrize("line, job", [
+    ("Invoice HH-24187 Harbor Hotel", "HH-24187"), ("Invoice   HH-24187 Harbor Hotel", "HH-24187"),
+    ("Delivery note HH-24187 Harbor Hotel", "HH-24187"), ("Packing slip   HH-24187 Harbor Hotel", "HH-24187"),
+    ("Material: HH-24187 Harbor Hotel", "HH-24187"), ("Material:   HH-24187 Harbor Hotel", "HH-24187"),
+    ("Tipo chip: HH-24187 Harbor Hotel", "HH-24187"), ("Tipo chip:   HH-24187 Harbor Hotel", "HH-24187"),
+    # (a material or chip label's own code, an invoice's number in label form or with its letters: still no job)
+    ("Material: MR-7781", None), ("Chip:   HH-24187", None), ("Material: MR-7781 white PVC", None),
+    ("Invoice No.: HH-24187", None), ("Invoice INV-24187", None)],
+    ids=["invoice", "invoice-gap", "delivery-note", "packing-slip-gap", "material", "material-gap", "tipo-chip",
+         "tipo-chip-gap", "material-code", "chip-code", "material-code-words", "invoice-no", "invoice-inv"])
+def test_a_lone_job_code_after_a_document_word_or_before_its_name_is_read(tmp_path, line, job):
+    """Review 106 batch 8: the only code on a sheet, printed after the word Invoice, Delivery note or Packing slip, or
+    after a Material or chip label and followed by the hotel's name, was set apart: no job, where the shipped check
+    reads it. A document's word sets its value apart only in label form (Invoice No.:, Invoice:) or when the value's
+    letters name the document (INV, DN, LS, RE); a material or chip label sets apart no code with a name after it (a
+    code with a name after it is the job code it is, as round 27 decided for postal codes)."""
+    sheet = placed30(tmp_path, "word30", [(40, 800, "ARTWORK PROOF", 16), (40, 770, line, 10),
+                                          (40, 750, "Room key cards, quantity 5000", 9)])
+    assert sheet.get("job_number") == job, sheet

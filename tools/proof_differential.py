@@ -96,6 +96,8 @@ V101_FAMILIES = ("job", "order", "po", "ticket", "ref", "proof")  # (the labels 
 LABELLED = ("job", "docket", "auftrag") + V101_FAMILIES[1:]  # (the labels the check reads values under)
 NOT_JOB_FAMILIES = ("chip", "ic", "material", "vat", "item", "fsc")  # (a label the sheet sets its value apart by)
 DOCUMENT_LABEL = re.compile(r"(?i)(?:invoice|rechnung|delivery note|lieferschein)\b")  # (another document's number)
+DOCUMENT_CODE = re.compile(r"(?:INV|DN|CN|LS|RE|RG|BL|DDT)[-" + "–—" + r"]?\d")  # (its letters in its number)
+NAME_AFTER = re.compile(r" [A-Z][a-z][^,;|/:#]*?(?= {2,}|[,;|/]|$)")  # (a name after a value, as the check reads it)
 BARE = ("size", "customer", "dossier", "none", "fsc", "chip", "ic", "material", "vat", "item")  # (read as a bare code)
 CHIP_SHAPES = ("chip", "chip2")
 WORD_YEAR_SHAPES = ("word-year-en", "word-year-em")  # (a word joined to a year by an en or em dash, v1.0.1 read none)
@@ -122,9 +124,10 @@ RULES = {
              "after what v1.0.1 read",
     "rounds": "a proof number of three digits or fewer, which v1.0.0 dropped, is read as a proof round, last",
     "not-jobs": "a value after a Chip, IC, Material, FSC, VAT or tax label (in its cell, or in the next when the label "
-                "is one), an invoice's or delivery note's label, an item label in label form, a named chip model on "
-                "its own or under a proof label, a postal code inside an address, a box or field so named or labelled "
-                "on its row: v1.0.0's reading of it is dropped",
+                "is one; a chip's or material's no code with a name after it), an invoice's or delivery note's label "
+                "(in label form, or before its letters), an item label in label form, a named chip model on its own or "
+                "under a proof label, a postal code inside an address, a box or field so named or labelled on its row: "
+                "v1.0.0's reading of it is dropped",
     "codes": "a bare code that is part of a month date (06-DEC-2026), or a word joined to a year by an en or em dash "
              "(FEST–2026): v1.0.0's reading of it is dropped",
     "versions": "a version mark under a proof label (R482, v2.1), or a bare code marked as one (REV-04, Rev.3): "
@@ -246,8 +249,16 @@ class Element(object):
 
     def masked(self):
         """Whether a non-job label stands right before this value on its line: a Chip, IC, Material, FSC or VAT
-        label with any spaces, an Item label in label form, an invoice's or a delivery note's label."""
-        return self.kind == "line" and (self.family in NOT_JOB_FAMILIES or bool(DOCUMENT_LABEL.match(self.label)))
+        label with any spaces (a chip's or material's not before a code with a name after it), an Item label in label
+        form, an invoice's or a delivery note's label in label form or before a code with the document's letters."""
+        if self.kind != "line":
+            return False
+        after = re.sub("(?<! )  (?! )", " ", self.value[len(self.first()):] + getattr(self, "after", ""))
+        if self.family in ("chip", "ic", "material") and NAME_AFTER.match(after):
+            return False  # (a code with a name after it is the job code it is; two spaces read as one)
+        if DOCUMENT_LABEL.match(self.label):  # (in label form, or with the document's letters)
+            return bool(re.search("[:#]", self.label) or DOCUMENT_CODE.match(self.value))
+        return self.family in NOT_JOB_FAMILIES
 
     def code_vetoed(self, value):
         """Whether the check sets this value apart as a bare code on the sheet's words: a non-job label before it, a
@@ -393,7 +404,9 @@ def make_case(i, seed):
         kind = {"form": "form", "form-row": "row", "form-col": "col"}[layout]
         first = [first[0].placed(kind=kind, over=over, row=ROW_LABELS[i % 4])]
     else:
-        first = [e.placed(ends=k == len(first) - 1 or sep.startswith(",")) for k, e in enumerate(first)]
+        items = first  # (each element with what follows it on its line: a name after a value is read as one)
+        first = [e.placed(ends=k == len(items) - 1 or sep.startswith(","),
+                          after=sep + items[k + 1].text() if k + 1 < len(items) else "") for k, e in enumerate(items)]
     neighbours = []
     pairs = {3: [Element("job", "Job No.: ", "digits", "31205"), Element("none", "", "letter-en",
                                                                         "HH–31205 Harbor Hotel")],

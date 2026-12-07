@@ -1847,13 +1847,17 @@ def collect_fonts(doc, resources, found, seen, depth=0):
 # job_value decides where a dash joins and where a range is cut)
 JOB_LABEL_RE = re.compile(r"(?i)\b(job[ -]?bag|job[ -]?ticket|job[ -]?docket|job|works[ -]?order|(?<!delivery )docket|"
                           r"druckauftrag|auftrags?|bestell(?:ung)?|order|ordine|commande|pedido|proof|"
+                          r"n[°º]\.?\s*de\s+dossier|n[°º]\.?\s*bat|commessa|opdracht(?:nummer|nr)?|trabajo|"
                           r"r[eé]f(?:[eé]rence)?|po|ticket)\.?[\s-]*(?:(?:id|no\.?|number|nummer|nr\.?|n[°º]?|#)\s*)?"
-                          r"(?:id\s*)?[#:.]+\s*([A-Z0-9][A-Z0-9._/–—-]{2,40})")
-# a job label (a job, docket, job bag, job docket, Auftrag, Druckauftrag: what the shop calls the job), then a proof
-# label; a reference, order (commande, pedido, ordine, Bestell-Nr.), PO or ticket label is 3 ("Delivery docket" is a
-# delivery note)
+                          r"(?:id\s*)?[#:.]+\s*#?([A-Z0-9][A-Z0-9._/–—-]{2,40})")
+# a job label (a job, docket, job bag, job docket, Auftrag, Druckauftrag, N° de dossier, Commessa, Opdracht, Nº de
+# trabajo: what the shop calls the job), then a proof label (N° BAT too); a reference, order (commande, pedido, ordine,
+# Bestell-Nr.), PO or ticket label is 3 ("Delivery docket" is a delivery note)
 JOB_TIERS = {"job": 1, "jobbag": 1, "jobticket": 1, "jobdocket": 1, "worksorder": 1, "docket": 1, "druckauftrag": 1,
              "auftrag": 1, "auftrags": 1, "proof": 2}
+LABEL_KINDS = {"n°dedossier": "job", "nºdedossier": "job", "commessa": "job", "opdracht": "job",
+               "opdrachtnummer": "job", "opdrachtnr": "job", "trabajo": "job", "n°bat": "proof",
+               "nºbat": "proof"}  # (a label of a known kind)
 # what v1.0.1 read, as it read it: a value under one of its labels (with their tiers), a bare code set with hyphens, the
 # dates it set aside. A candidate where v1.0.1 read one, or the very token it read a fragment of ("Job No.: 2026–0042",
 # "HH-24187–02", "CG1042–2"), ranks first; what the next reader adds ranks after every first-rank candidate: a docket,
@@ -1872,24 +1876,27 @@ CONTEXT_TIER = 9  # (no candidate: a note that a line holds another labelled num
 # reader adds (new labels, table columns, form boxes' printed labels, codes joined by an en or em dash), then a proof
 # round
 FIRST, SECOND, LAST = 0, 1, 2
-# a table's job column: its heading names a job, order, reference, PO or ticket with a number word ("JOB NO.", "Order
-# #", "Ref No.", "Auftrags-Nr.", "Auftragsnummer", "N° de commande")
-JOB_HEADER_RE = re.compile(r"(?i)(?:(?:job(?:[ -]?(?:bag|ticket|docket))?|docket|works[ -]?order|druckauftrag|"
-                           r"auftrags?|bestell|order|ordine|commande|pedido|r[eé]f(?:[eé]rence)?|po|ticket)"
-                           r"\.?[ .-]{0,2}(?:no\.?|nr\.?|number|nummer|n[°º]\.?|#)|"
-                           r"n[°º]\.? ?(?:de |del )?(?:commande|pedido|ordine))[.:]?")
+# a table's job column: its heading names the job with a number word ("JOB NO.", "Docket No.", "Auftrags-Nr.",
+# "Auftragsnummer"); a line-item or colour table's order, reference, PO or ticket column ("Bestell-Nr.", "Ref No.") is
+# no job column, and reads as its cells read
+JOB_HEADER_RE = re.compile(r"(?i)(?:job(?:[ -]?(?:bag|ticket|docket))?|docket|works[ -]?order|druckauftrag|auftrags?)"
+                           r"\.?[ .-]{0,2}(?:no\.?|nr\.?|number|nummer|n[°º]\.?|#)[.:]?")
 # the value under it: one code, a word with a digit ("24187", "HH-24187"), not a description ("5000 room key cards")
 HEADER_VALUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/–—-]{1,40}")
 # a label and a number after it, whatever the label ("Qty: 500", "Dossier: 24187"): seen, a proof round is no job
 LABELLED_NUMBER_RE = re.compile(r"(?i)(?<![\w-])[a-zà-ÿ°º.-]{2,30} ?[:#] ?([^\s\d]{0,40}\d)")
 # A bare code (or a proof label's value) is no candidate only on words on the sheet. A non-job label directly before
 # it, whatever the spaces: a Chip, IC, Material or FSC label ("Chip: NTAG213", "IC Ref.: SLE4442", "Material:
-# MR-7781"), a date, version or revision label, a tax ID label ("VAT No. GB123456789", "USt-IdNr. DE123456789", "TVA
-# intracom. : FR12345678901"), another document's label (an invoice, delivery note, credit note or packing slip:
-# "Invoice INV-24187", "Delivery note DN-118742", "Rechnung Nr. 4711", "Lieferschein LS-118742"), or an item, SKU or
-# article label in label form ("Item: KC-100", "Item No. KC-100", "Art.-Nr. 4711"; "Item HH-24187" is no label form).
-# A full stop right after the word ends a sentence, no label ("white PVC material. HH-24187 artwork"). Its first word
-# only (it ends at a space, comma, pipe, slash or semicolon, so "Material: PVC, Job No.: 24187" keeps its job). The
+# MR-7781"; no code with a name after it, "Material: HH-24187 Harbor Hotel" is the job code it is), a die's, cutter's,
+# stock's, colour's, board's or paper's Ref ("Die Ref: DL-2041", "Pantone Ref: 286C"), a date, version or revision
+# label, a tax ID label ("VAT No. GB123456789", "USt-IdNr. DE123456789", "TVA intracom. : FR12345678901", "CIF:
+# B12345678", "NIF", "NIE", "NIPC", "C.F.", "Codice Fiscale", "P.IVA", "Partita IVA"), another document's label (an
+# invoice, delivery note, credit note or packing slip) in label form or before a number with the document's letters
+# ("Invoice No.: 4711", "Invoice INV-24187", "Delivery note DN-118742"; "Invoice HH-24187 Harbor Hotel" is the job), or
+# an item, SKU or article label in label form ("Item: KC-100", "Item No. KC-100", "Art.-Nr. 4711"; "Item HH-24187" is
+# no label form). A full stop right after the word ends a sentence, no label ("white PVC material. HH-24187 artwork").
+# Its first word only (it ends at a space, comma, pipe, slash or semicolon, so "Material: PVC, Job No.: 24187" keeps
+# its job). The
 # first word of the next cell is the label's value only when the label is one: its cell holds the label alone
 # ("Chip:   NTAG213", "Material   MR-7781") or ends with it and its colon ("Our VAT No.:   GB123456789"); a
 # sentence or a description ending in the word ("...on the final material.   HH-24187", "...with NFC chip   HH-24187")
@@ -1898,16 +1905,29 @@ LABELLED_NUMBER_RE = re.compile(r"(?i)(?<![\w-])[a-zà-ÿ°º.-]{2,30} ?[:#] ?([
 # Job, Order, PO, Ticket or Ref label's value (or a new job or order label's) is the job whatever it is: none of these
 # apply to it.
 NOT_JOB_LABEL_RE = re.compile(r"(?i)\b(?P<word>chip|ic|materials?|fsc|date|version|rev(?:ision)?|vat|ust|tva|iva|btw|"
-                              r"mwst|moms|uid|tax|invoice|rechnungs?(?:nummer|nr)?|facture|factura|fattura|"
+                              r"mwst|moms|uid|tax|c\.?i\.?f\.?|n\.?i\.?f\.?|n\.?i\.?e\.?|nipc|c\.f\.|"
+                              r"codice fiscale|p\.\s?iva|partita iva|"
+                              r"(?:die|cutter|stock|pantone|board|paper)(?=[ -]?ref)|"
+                              r"invoice|rechnungs?(?:nummer|nr)?|facture|factura|fattura|"
                               r"delivery[ -]?note|lieferschein(?:nummer|nr)?|bon de livraison|albar[aá]n|ddt|"
-                              r"packing[ -]?slip|credit[ -]?note|gutschrift)\b"
+                              r"packing[ -]?slip|credit[ -]?note|gutschrift)(?:\b|(?<=\.))"
                               r"(?P<sep>(?:[ -]?(?:(?:ref(?:erence)?|model|type|id|idnr|no|nr|number|nummer|reg|"
                               r"registration|code|licen[cs]e|intracom(?:munautaire)?)\b|n[°º])\.?)+[ :#]*|"
                               r"\s*[:#][ :#]*| +|\. {3,})(?P<value>[^\s,;|/]+)")
 # what a date label holds: digits and separators, or a month's name ("06.12.2026", "DEC-2026", "6 Dec")
 DATE_WORD_RE = re.compile(r"(?i)[\d./-]*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[\d./-]*|"
                           r"[^A-Za-z]*")
-NOT_JOB_WORD_RE = re.compile(r"(?i)\b(?:chip|ic|materials?|fsc|vat|tax|item|sku|article|artikel)[ -]?$")
+# another document's label (an invoice, a delivery note, a credit note, a packing slip) and the letters that name such a
+# document in its number (INV, RE, RG an invoice; DN, LS, BL, DDT a delivery note; CN a credit note)
+DOCUMENT_WORD_RE = re.compile(r"invoice|rechnung|factur|fattura|delivery|lieferschein|bon de livraison|albar|ddt|"
+                              r"packing|credit|gutschrift")
+DOCUMENT_CODE_RE = re.compile(r"(?:INV|DN|CN|LS|RE|RG|BL|DDT)[-–—]?\d")
+INVOICE_CODE_RE = re.compile(r"INV[-–—]?\d")
+# a name after a value: a capitalised word and the words with it, up to a comma, pipe, slash, column gap or the line's
+# end, holding no colon (" Harbor Hotel"; " Job No.: 24187" is the next label)
+NAME_AFTER_RE = re.compile(r" [A-Z][a-z][^,;|/:#]*?(?= {2,}|[,;|/]|$)")
+NOT_JOB_WORD_RE = re.compile(r"(?i)\b(?:chip|ic|materials?|fsc|vat|tax|item|sku|article|artikel|die|cutter|stock|"
+                             r"pantone|board|paper)[ -]?$")
 ITEM_LABEL_RE = re.compile(r"(?i)\b(?:(?:item|sku|article|artikel)\b *(?:(?:no|nr|number|code|id)\b\.? *)?[:#]|"
                            r"(?:item|sku|article|artikel|art)\b\.?[ -]?(?:no|nr|number)\b\.?)[ :#]*([^\s,;|/]+)")
 # nor a postal code inside an address: the country's own format ("D-80331", "CH-8001", "A-1010", "PL-00-950",
@@ -2048,6 +2068,10 @@ def not_job_spans(line):
             holds = bool(DATE_WORD_RE.fullmatch(value))  # B" names the job's version, and the code is read)
         elif holds and word.startswith(("version", "rev")):
             holds = bool(VERSION_RE.match(value) or re.fullmatch(r"[\d.]+", value))
+        elif holds and DOCUMENT_WORD_RE.match(word):  # (an invoice's or delivery note's number: in label form, or with
+            holds = bool(re.search("[:#A-Za-z°º]", sep) or DOCUMENT_CODE_RE.match(value))  # the document's letters)
+        elif holds and word in ("chip", "ic", "material", "materials") and NAME_AFTER_RE.match(line, m.end()):
+            holds = False  # (a code with a name after it is the job code it is: "Material: HH-24187 Harbor Hotel")
         if holds:
             out.append(m.span("value"))
         pos = m.end() if holds else m.start("value")  # (a word that is no label here: what follows it is read)
@@ -2374,8 +2398,9 @@ class JobRanker(object):
     proof round (a number of three digits or fewer under a proof label). A Job, Order, PO, Ticket or Ref label's value
     (or a new job or order label's) is the job whatever it is, but a real calendar date. A proof label's value or a bare
     code is set aside only on words on the sheet: a non-job label right before it (Chip, IC, Material, FSC, a date,
-    version or tax label, an invoice's or delivery note's label, an item label in label form; in the next cell only
-    when the label is one), an FSC licence code, a named chip model, a version mark (a
+    version or tax label, a die's or stock's Ref, an invoice's or delivery note's label in label form or before its
+    letters, an item label in label form; in the next cell only when the label is one), an FSC licence code, a named
+    chip model, a version mark (a
     proof label's R123 too), a real calendar date, a month date, a postal code inside an address; and a code joined by
     a dash that v1.0.1 read nothing of when it is a word joined to a year. Each rank's tier keeps its first JOBS_MAX
     values, so what a file can send of them is small whatever it holds."""
@@ -2408,6 +2433,7 @@ class JobRanker(object):
             old = None
             for m in label_matches(line):
                 label = re.sub(r"[ .-]", "", m.group(1).lower())
+                label = LABEL_KINDS.get(label, label)
                 tier = JOB_TIERS.get(label, 3)
                 value = job_value(m.group(2))
                 if len(value) < 3 or not re.search(r"\d", value) or is_date(value):
@@ -2487,9 +2513,6 @@ def v101_code(value):
     return bool(re.search(r"[A-Z]", value) and re.search(r"\d{3}", value)) and not V101_DATE_RE.match(value)
 
 
-# a code whose letters name another document: an invoice (INV, RE, RG), a delivery note (DN, LS, BL, DDT), a credit
-# note (CN)
-DOCUMENT_CODE_RE = re.compile(r"(?:INV|DN|CN|LS|RE|RG|BL|DDT)[-–—]?\d")
 BOX_MARK = "\u2610"  # (where a form box stands on a line the check searches: a label's value is its box)
 
 
@@ -2500,17 +2523,26 @@ def unmarked(line):
     return "   ".join(c for c in (cell.replace(BOX_MARK, "").strip() for cell in GAP_RE.split(line)) if c)
 
 
+def longest_digits(value):
+    """A value's longest run of digits ("24187" in "INV–24187")."""
+    runs = re.findall(r"\d+", value)
+    return max(runs, key=len) if runs else ""
+
+
 def best_jobs(candidates):
-    """The job number and the other references, ranked: rank, then tier (a bare code whose letters name another
-    document, an invoice's or a delivery note's, after the other codes of its rank), then page, then place on the
+    """The job number and the other references, ranked: rank, then tier (an invoice's bare code, INV, after a code of
+    its rank and tier that holds the same digits: "INV–24187" gives way to "HH–24187"), then page, then place on the
     page; with the line and page the first is on (as the sheet shows it, no form box's mark). What the next reader
     adds (second rank) is the job only when nothing v1.0.1 read (first rank) is on the sheet. A proof round is the
     job only on a sheet with no other number under a label of any kind: else the round is listed among the references
     and where is None (no job number, no link code)."""
     jobs, where = [], None
     candidates = [list(c[:6]) + [FIRST] * (6 - len(c)) for c in candidates]  # (one without its rank ranks first)
+    codes = {(c[5], longest_digits(c[3])) for c in candidates
+             if c[0] == CODE_TIER and not INVOICE_CODE_RE.match(c[3])}  # (the codes an invoice's code gives way to)
     ranked = sorted((c for c in candidates if c[0] < CONTEXT_TIER),
-                    key=lambda c: (c[5], c[0], c[0] == CODE_TIER and bool(DOCUMENT_CODE_RE.match(c[3])), c[1], c[2]))
+                    key=lambda c: (c[5], c[0], c[0] == CODE_TIER and bool(INVOICE_CODE_RE.match(c[3]))
+                                   and (c[5], longest_digits(c[3])) in codes, c[1], c[2]))
     if ranked and ranked[0][5] == LAST and any(c[0] == CONTEXT_TIER for c in candidates):
         return [c[3] for c in ranked if c[3]][:JOBS_MAX], None
     for tier, page, k, value, line, _ in ranked:
@@ -2669,11 +2701,11 @@ def value_base(box):
 
 # (a field whose name or tooltip, or a box whose own label printed before it on its row, is one of these holds no job:
 # Chip, IC, Material, FSC, a tax ID, an item, SKU or article; a heading over a column of boxes never sets one apart)
-NOT_JOB_FIELD_RE = re.compile(r"(?i)(?:chip|ic|material|fsc|vat|ust|tva|iva|btw|mwst|moms|uid|tax|item|sku|article|"
-                              r"artikel)\b")
+NOT_JOB_FIELD_RE = re.compile(r"(?i)(?:chip|ic|material|fsc|vat|ust|tva|iva|btw|mwst|moms|uid|tax|cif|nif|nie|nipc|"
+                              r"item|sku|article|artikel)\b")
 # (a VAT, tax, chip or material label on its row sets apart any box but a job's; an item or FSC label only a box a form
 # tool named on its own, "Text1", with no tooltip)
-STRONG_FIELD_RE = re.compile(r"(?i)(?:chip|ic|material|vat|ust|tva|iva|btw|mwst|moms|uid|tax)\b")
+STRONG_FIELD_RE = re.compile(r"(?i)(?:chip|ic|material|vat|ust|tva|iva|btw|mwst|moms|uid|tax|cif|nif|nie|nipc)\b")
 # a field named or described as a job, order, PO, ticket or reference ("JobNo", "Order No", "PO", "customerPO", a
 # tooltip "Job reference"), or a box whose own label holds such a word anywhere ("Item / Job No.:", "Article / Order
 # No.:"): its value is the job, whatever else is printed near its box
