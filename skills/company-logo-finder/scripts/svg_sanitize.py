@@ -7,12 +7,12 @@ WebP pictures embedded as data: in <image>), CSS @import, url() to anything but 
 behaviors, and animation that rewrites a link or a handler are all removed. A DTD or entities make the file refused.
 Text inside the file is kept as drawing data only.
 
-The file's own style sheet styles the file's own drawing, also inlined in a page: the root <svg> gets the class
-ps-<10 hex digits> (from a hash of the clean file), every rule is scoped to that root and what it holds, :root means
-that root, and @keyframes names carry the same suffix. So `.st0`, `path` or `body` in one logo never reaches the page
-or another logo beside it, and the logo draws as it did. Declarations that would lift the logo's box out of its place
-in the page (position, its offsets, z-index) or join the page's counters, anchors or view transitions by name are
-removed; they draw nothing.
+The file's own style sheet styles the file's own drawing, also inlined in a page beside other logos: every class of
+the file is renamed with a suffix from a hash of the clean file (.st0 is .st0-ps-<10 hex digits>, in its class
+attributes and its rules alike), a rule that styles by type, id or attribute is held to the file's root and what it
+holds, :root means that root, and @keyframes names carry the same suffix. So `.st0`, `path` or `body` in one logo
+never reaches the page or another logo beside it. Declarations that would lift the logo's box out of its place in the
+page (position, its offsets, z-index) or join the page's counters, anchors or view transitions by name are removed.
 
 find_logo.py and svg_recolor.py use this module; it also runs on its own:
 
@@ -423,48 +423,36 @@ def sanitize_stylesheet(text, _depth=0):
 
 # A <style> inside an SVG inlined in a page is a style sheet of the whole page: its `.st0` reaches every other logo's
 # .st0, its `path` every path on the page, its `body` and `:root` the page itself. So every rule is scoped to the file
-# it came from: the root <svg> carries the class SCOPE (ps- and 10 hex digits of the clean file's sha256), and each
-# selector S becomes ".SCOPE S" (S inside the root) and, when S's first part can be the root itself and goes on to
-# children or descendants only, "S.SCOPE ..." (S starting at the root). Every element either form selects is the root
-# or inside it, in the file on its own and inlined alike; every rule gains the same one class of specificity, so the
-# order in which the file's own rules apply is unchanged.
+# it came from, SCOPE being ps- and 10 hex digits of the clean file's sha256:
+# - every class of the file is renamed, in its class attributes and in its rules alike: .st0 is .st0-SCOPE, which no
+#   element outside the file carries. A rule that styles elements by class stays a plain class rule, of the weight it
+#   had: the shapes a <use> draws carry the class too, and every renderer (browsers, ImageMagick, librsvg) reads it;
+# - a rule that styles elements by type, id or attribute (path, #mark, [fill]) only reaches the root and what it holds:
+#   :where(.SCOPE,.SCOPE *) is added to the part it styles, which weighs nothing;
+# - :root, :scope and a top-level & are the root <svg>, which carries the class SCOPE.
 SCOPE_RE = re.compile(r"ps-[0-9a-f]{10}")
-# a scope wherever a file carries one (a class, a selector, a keyframes name's suffix): a sprite cleaned before its
-# symbol was copied into a page's <svg>, or a file cleaned again, takes this file's scope in its place
+# a scope wherever a file carries one (a class, a class's suffix, a selector, a keyframes name's suffix): a sprite
+# cleaned before its symbol was copied into a page's <svg>, or a file cleaned again, takes this file's scope in its place
 _SCOPE_TOKEN_RE = re.compile(r"(?<!\w)ps-[0-9a-f]{10}(?![\w-])")
+_SCOPE_WHERE_RE = re.compile(r":where\(\.ps-[0-9a-f]{10},\.ps-[0-9a-f]{10} \*\)")
 ANIMATION_KEYWORDS = {"none", "initial", "inherit", "unset", "revert", "ease", "ease-in", "ease-out", "ease-in-out",
                       "linear", "step-start", "step-end", "infinite", "normal", "reverse", "alternate",
                       "alternate-reverse", "forwards", "backwards", "both", "running", "paused", "auto"}
 _SCOPE_MARK = "ps-0000000000"  # stands in for the scope while the clean file's hash is taken
-# a type selector as CSS reads it: * or a whole name (letters, digits, _ and -, and any character past ASCII)
-_TYPE_RE = re.compile(r"\*|-?(?:[A-Za-z_]|[^\x00-\x7f])(?:[\w-]|[^\x00-\x7f])*")
+# a class name as CSS reads it: letters, digits, _ and -, and any character past ASCII, not starting with a digit
+_CLASS_NAME_RE = re.compile(r"-?(?:[A-Za-z_]|[^\x00-\x7f])(?:[\w-]|[^\x00-\x7f])*")
+_PSEUDO_ELEMENTS = (":before", ":after", ":first-line", ":first-letter")
+# an attribute selector on class whose value names whole classes: [class=st0], [class~="st0"], [class$=st0 i]
+_CLASS_ATTR_RE = re.compile(r"""^(\s*class\s*)(~=|=|\$=)(\s*)(?:"([^"]*)"|'([^']*)'|([^\s"']+))(\s*(?:[iIsS]\s*)?)$""", re.I)
 
 
-def _first_compound(selector):
-    """(first compound, combinator after it: "" when there is none, " ", ">", "+", "~" or "|", the rest) of one
-    complex selector; brackets, parentheses and quotes are stepped over."""
-    depth, quote, i = 0, None, 0
-    while i < len(selector):
-        ch = selector[i]
-        if quote:
-            if ch == quote:
-                quote = None
-        elif ch in "'\"":
-            quote = ch
-        elif ch in "([":
-            depth += 1
-        elif ch in ")]":
-            depth = max(0, depth - 1)
-        elif depth == 0 and (ch in _CSS_SPACE or ch in ">+~" or selector.startswith("||", i)):
-            break
-        i += 1
-    rest = selector[i:].lstrip(_CSS_SPACE)
-    return selector[:i], (rest[0] if rest[:1] in (">", "+", "~", "|") else " ") if rest else "", rest
+def _scope_where(scope):
+    return ":where(.%s,.%s *)" % (scope, scope)
 
 
 def _root_is_scope(selector, scope):
-    """The selector with :root and :scope (outside quotes and brackets) written as .SCOPE: in the file on its own both
-    are the root <svg>, and inlined they are to stay so, never the page's <html>."""
+    """The selector with :root, :scope and & (outside quotes and brackets) written as .SCOPE: in the file on its own
+    they are the root <svg>, and inlined they are to stay so, never the page's <html>."""
     out, depth, quote, i = [], 0, None, 0
     while i < len(selector):
         ch = selector[i]
@@ -477,6 +465,10 @@ def _root_is_scope(selector, scope):
             depth += 1
         elif ch == "]":
             depth = max(0, depth - 1)
+        elif ch == "&" and not depth:
+            out.append("." + scope)
+            i += 1
+            continue
         elif ch == ":" and not depth and selector[i - 1:i] != ":":
             word = selector[i:i + 6].lower()
             size = 5 if word[:5] == ":root" else 6 if word == ":scope" else 0
@@ -489,11 +481,64 @@ def _root_is_scope(selector, scope):
     return "".join(out)
 
 
-def _has_class(compound, name):
-    """The compound itself carries the class selector .name (not .name-more, and not one inside :is(), :not() or any
-    other brackets, quotes or parentheses)."""
-    depth, quote = 0, None
-    for i, ch in enumerate(compound):
+def _renamed(name, scope):
+    return name if name == scope or name.endswith("-" + scope) else "%s-%s" % (name, scope)
+
+
+def _class_attr(inside, scope):
+    """An attribute selector's inside with the classes its value names renamed ([class~=st0] is [class~=st0-SCOPE]);
+    any other attribute selector as it is."""
+    m = _CLASS_ATTR_RE.match(inside)
+    if not m:
+        return inside
+    value = next(v for v in m.group(4, 5, 6) if v is not None)
+    value = " ".join(_renamed(c, scope) for c in value.split()) if m.group(2) != "$=" else value + "-" + scope
+    return '%s%s%s"%s"%s' % (m.group(1), m.group(2), m.group(3), value, m.group(7))
+
+
+def _rename_classes(selector, scope):
+    """The selector with every class selector (outside quotes and attribute brackets) renamed as the file's classes
+    are: .st0 is .st0-SCOPE; an attribute selector on class follows (_class_attr)."""
+    out, depth, quote, i = [], 0, None, 0
+    while i < len(selector):
+        ch = selector[i]
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "[" and not depth:
+            # (the whole attribute selector at once: its closing bracket is the first one outside quotes)
+            end, q = i + 1, None
+            while end < len(selector) and (q or selector[end] != "]"):
+                if q:
+                    q = None if selector[end] == q else q
+                elif selector[end] in "'\"":
+                    q = selector[end]
+                end += 1
+            out.append("[" + _class_attr(selector[i + 1:end], scope) + selector[end:end + 1])
+            i = end + 1
+            continue
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth = max(0, depth - 1)
+        elif ch == "." and not depth:
+            m = _CLASS_NAME_RE.match(selector, i + 1)
+            if m:
+                out.append("." + _renamed(m.group(), scope))
+                i = m.end()
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _subject_at(selector):
+    """Where the selector's last compound (the elements the rule styles) starts: after its last combinator outside
+    brackets, parentheses and quotes."""
+    depth, quote, start = 0, None, 0
+    for i, ch in enumerate(selector):
         if quote:
             if ch == quote:
                 quote = None
@@ -503,30 +548,60 @@ def _has_class(compound, name):
             depth += 1
         elif ch in ")]":
             depth = max(0, depth - 1)
-        elif ch == "." and not depth and compound.startswith(name, i + 1):
-            end = i + 1 + len(name)
-            if end == len(compound) or not (compound[end].isalnum() or compound[end] in "_-"):
-                return True
+        elif not depth and (ch in _CSS_SPACE or ch in ">+~"):
+            start = i + 1
+    return start
+
+
+def _top_level(compound):
+    """(index, character) of each character of a compound outside brackets, parentheses and quotes."""
+    depth, quote = 0, None
+    for i, ch in enumerate(compound):
+        if quote:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        elif not depth:
+            yield i, ch
+
+
+def _kept_inside(compound, scope):
+    """The compound selects only elements of this file: it carries one of the file's classes (every class is renamed)
+    or the scope's :where() itself, at its own level (never inside :has(), :not() or other parentheses)."""
+    where = _scope_where(scope)
+    for i, ch in _top_level(compound):
+        if ch == "." and _CLASS_NAME_RE.match(compound, i + 1):
+            return True
+        if ch == ":" and compound.startswith(where, i):
+            return True
     return False
 
 
 def scope_selector(selector, scope):
-    """The selectors that select, inlined, exactly what one selector selects in the file on its own: nothing outside
-    the root <svg>, which carries the class `scope`. A selector already kept inside (its first part holds the class and
-    goes on to children or descendants only) stays as it is, so cleaning a clean file changes nothing."""
-    selector = _root_is_scope(selector.strip(), scope)
-    first, comb, rest = _first_compound(selector)
-    if not first:
+    """The selector, written to select, inlined, exactly what it selects in the file on its own and nothing outside
+    the file: classes renamed, :root the root, and a part styled by type, id or attribute held to the root and what it
+    holds. [] for a selector that ends in a combinator (no selector at all). Cleaning a clean file changes nothing."""
+    selector = _rename_classes(_root_is_scope(selector.strip(), scope), scope)
+    if selector[:1] in (">", "+", "~"):
+        return []  # (a selector that starts with a combinator is no selector of a style sheet's own)
+    at = _subject_at(selector)
+    subject = selector[at:]
+    if not subject:
         return []
-    if _has_class(first, scope) and comb in ("", " ", ">"):
+    if _kept_inside(subject, scope):
         return [selector]
-    out = [".%s %s" % (scope, selector)]
-    kind = _TYPE_RE.match(first)
-    at = kind.end() if kind else 0
-    can_be_root = kind.group().lower() in ("*", "svg") if kind else first[:1] in (".", "#", "[", ":")
-    if comb in ("", " ", ">") and "|" not in first and can_be_root:
-        out.append(first[:at] + "." + scope + first[at:] + (" " + rest if rest else ""))
-    return out
+    cut = len(subject)
+    for i, ch in _top_level(subject):
+        if ch == ":" and (subject.startswith("::", i) or subject[i:].lower().startswith(_PSEUDO_ELEMENTS)):
+            cut = i
+            break
+    return [selector[:at] + subject[:cut] + _scope_where(scope) + subject[cut:]]
 
 
 def _keyframe_names(css, scope):
@@ -586,15 +661,15 @@ def scope_stylesheet(css, scope, names, deadline=None):
 
 
 def unscoped(selector):
-    """One selector of a scoped sheet as the file wrote it, for readers that look a rule up by its plain class or id:
-    ".ps-<hash> .st0" and ".ps-<hash>.st0" are ".st0" again."""
-    return re.sub(r"^\.ps-[0-9a-f]{10}(?:\s+|(?=[.#:\[]))", "", selector.strip())
+    """One selector of a scoped sheet without the scope's :where(), for readers that look a rule up by its class or
+    id (.st0-ps-<hash> is the class the elements carry)."""
+    return _SCOPE_WHERE_RE.sub("", selector.strip())
 
 
 def scope_styles(root, deadline=None):
-    """Scope the clean SVG's style sheets to it (see SCOPE_RE): the root gets the class ps-<hash>, the hash of the clean
-    file written with a stand-in scope, so the same drawing always gets the same scope and a file cleaned again keeps
-    it. A file with no style sheet is left as it is."""
+    """Scope the clean SVG's style sheets to it (see SCOPE_RE): the root gets the class ps-<hash> and every class is
+    renamed to end with it, the hash taken of the clean file written with a stand-in scope, so the same drawing
+    always gets the same scope and a file cleaned again keeps it. A file with no style sheet is left as it is."""
     sheets = [el for el in root.iter() if local_name(el) == "style" and (el.text or "").strip()]
     if not sheets:
         return root
@@ -604,8 +679,8 @@ def scope_styles(root, deadline=None):
         return _SCOPE_TOKEN_RE.sub(_SCOPE_MARK, text)
 
     for el in root.iter():
-        if el.get("class") and _SCOPE_TOKEN_RE.search(el.get("class")):
-            el.set("class", " ".join(dict.fromkeys(marked(el.get("class")).split())))
+        if el.get("class"):
+            el.set("class", " ".join(dict.fromkeys(_renamed(c, _SCOPE_MARK) for c in marked(el.get("class")).split())))
     for el in sheets:
         el.text = marked(el.text)
     names = {}
@@ -858,8 +933,11 @@ class Styles:
                 continue
             for selector_list, body, when in style_rules(el.text):
                 normal, important = declarations(body, False), declarations(body, True)
-                for selector in selector_list.split(","):
-                    comps = parse_selector(selector)
+                for selector in _split_top(selector_list, ","):
+                    # (the scope's :where() is read as what it says: the element is the scope's root or inside it)
+                    inside = _SCOPE_WHERE_RE.search(selector)
+                    inside = inside.group()[8:21] if inside else None
+                    comps = parse_selector(_SCOPE_WHERE_RE.sub("", selector))
                     if comps is None:
                         self.unmatched.append(dict(normal, **important))
                         continue
@@ -867,7 +945,7 @@ class Styles:
                     key = ("#", next(iter(ids))) if ids else (".", next(iter(classes))) if classes else ("", tag)
                     spec = (sum(len(c[0][2]) for c in comps), sum(len(c[0][1]) for c in comps),
                             sum(c[0][0] != "*" for c in comps))
-                    self.by_key.setdefault(key, []).append((spec, order, comps, normal, important, when))
+                    self.by_key.setdefault(key, []).append((spec, order, comps, normal, important, when, inside))
                     order += 1
 
     def _class_set(self, el):
@@ -903,6 +981,14 @@ class Styles:
             parent = self.parents.get(parent)
         return False
 
+    def _inside(self, el, scope):
+        """The element is the one carrying the class scope or inside it."""
+        while el is not None:
+            if scope in self._class_set(el):
+                return True
+            el = self.parents.get(el)
+        return False
+
     def declared(self, el, conditional=True):
         """{property: value} the element declares after the cascade (inherited values are not included); without the
         rules inside @media and @supports that apply only on some screens when conditional is False."""
@@ -915,7 +1001,8 @@ class Styles:
         found = []
         for key in keys:
             for rule in self.by_key.get(key, ()):
-                if (conditional or rule[5] == ALWAYS) and self._matches(el, rule[2], len(rule[2]) - 1):
+                if ((conditional or rule[5] == ALWAYS) and (rule[6] is None or self._inside(el, rule[6]))
+                        and self._matches(el, rule[2], len(rule[2]) - 1)):
                     found.append(rule)
         found.sort(key=lambda r: (r[0], r[1]))
         style = el.get("style")

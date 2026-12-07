@@ -140,7 +140,7 @@ password, `check.asks_password`. Give the person the link and, when set, tell th
 | 415 | Wrong file type (`not_pdf`) | 13 |
 | 422 | Unprocessable: the address gave no file (`url_unreachable`, `url_timeout`) | 13 |
 | 429 | 60 proofs per 10 minutes | 7 |
-| 502 | Upstream error: send again in a minute | 14 |
+| 502 | Upstream error: send again in a minute; `password_untried`: run its `next`, the same command, again later | 14 |
 
 The script's `message` says each one in plain words; pass it on. Never retry a `send` blindly after a timeout:
 use `list` or a reserved `--proof-id` so the proof is not sent twice. An answer that is not what the API sends exits

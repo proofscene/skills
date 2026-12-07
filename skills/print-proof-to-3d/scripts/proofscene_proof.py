@@ -73,7 +73,8 @@ EPILOG = """exit codes:
       leaves out ("differs" and "fix")
   12  404 not found
   13  400, 411, 415 or 422 refused (the message says why)
-  14  502 or 503: try again in a minute
+  14  502 or 503: try again in a minute; or a password that could not be tried on the live link just then
+      (password_untried): run the "next" command, the same command, again in a few minutes
 
 examples:
   python3 proofscene_proof.py me
@@ -122,8 +123,8 @@ MESSAGES = {
                           "settings you want (publish <job> --proof-id <prf_...> with them; it updates the live link), "
                           "or change them in the 3D Proof Studio.",
     "password_untried": "The live link has a password, and this one could not be tried on it just now (no answer "
-                        "from the link, or a pause after many tries), so it is not taken for the link's own: "
-                        "run this again in a few minutes.",
+                        "from the link, or a pause after many tries).",
+    "password_untried_next": "Nothing was changed: run the next command, the same one, again in a few minutes.",
     "link_attached_unread":"A proof sent earlier is already on this reserved link, and the link could not be read to "
                             "see whether it is live. Read it with get %s; when it is not live, finish the earlier proof "
                             "with the next command its first send printed, or delete it in the 3D Proof Studio "
@@ -806,6 +807,18 @@ def api_file_name(name):
     return re.sub(r"[^\w.() -]+", "_", name[:160], flags=re.ASCII)
 
 
+RUN_ARGV = []  # this run's own arguments, for a "next" that runs the same command again
+
+
+def untried(proof):
+    """A password given for a live link with a password that could not be tried on it just then (the link did not
+    answer, or asked to wait after many tries): exit 14 with "next", this same command to run again. Nothing differs
+    yet, so nothing is reused, sent or changed."""
+    return emit(dict({"error": "password_untried", "password_opens": None, "proof": proof,
+                      "message": MESSAGES["password_untried"] + " " + MESSAGES["password_untried_next"]},
+                     **next_step(RUN_ARGV)), "server")
+
+
 def link_taken(c, args, sent_name, sent_size, sent_sha256):
     """send --proof-id answered link_attached: an earlier proof holds the reserved link (the API says so whatever that
     proof's state). Success (exit 0) only when the link is live with this same PDF and these same settings: the API
@@ -829,11 +842,13 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
             opens = False
             if proof.get("protected") is not False:
                 opens = password_opens(proof.get("url"), args.password, c.timeout, c.base)
-            if opens is not True:
+            if opens is False:
                 differs.append("password")
         for name, field in (("title", "title"), ("client", "client_name")):
             if vars(args).get(name) and not _same_text(vars(args)[name], proof.get(field), 120):
                 differs.append(name)
+        if not differs and args.password and opens is None:
+            return untried(proof_out(proof))
         if not differs:
             out = {"already_attached": True, "published": True, "proof": proof_out(proof),
                    "message": MESSAGES["link_attached"]}
@@ -843,9 +858,7 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
         message = []
         if "pdf" in differs:
             message.append(MESSAGES["link_live"] + ("" if sent_sha256 else MESSAGES["link_live_by_address"]))
-        # (a password that could not be tried is said to be so, never to differ)
-        names = [{"password": "password", "title": "title", "client": "client name"}[d] for d in differs
-                 if d != "pdf" and not (d == "password" and opens is None)]
+        names = [{"password": "password", "title": "title", "client": "client name"}[d] for d in differs if d != "pdf"]
         if names:
             listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
             message.append(MESSAGES["link_live_settings"] % (listed, "does" if len(names) == 1 else "do"))
@@ -972,7 +985,11 @@ def reuse(args, proof, live=False, c=None):
             differs.append("password")
         elif args.password:
             opens = password_opens(proof.get("url"), args.password, c.timeout if c else 60.0, c.base if c else None)
-            if opens is not True:
+            if opens is None:
+                # (the order's own link, its password not tried just now: run the same reserve again, never another
+                # link code)
+                return untried(proof)
+            if opens is False:
                 differs.append("password")
     elif args.password:
         differs.append("password")
@@ -987,7 +1004,7 @@ def reuse(args, proof, live=False, c=None):
         return emit(out)
     out = {"reserved": False, "reused": False, "proof": proof, "error": "link_differs", "differs": differs}
     if protected and live and args.password and differs == ["password"]:
-        out["password_opens"] = opens  # (tried on the link: False, or None when it could not be tried)
+        out["password_opens"] = opens  # (tried on the link: it does not open it)
     names = [{"title": "title", "client": "client name", "product_type": "product type", "password": "password"}[d]
              for d in differs]
     listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
@@ -996,9 +1013,7 @@ def reuse(args, proof, live=False, c=None):
         out.update({"message": "A link with this code already exists and has a password. A link with a password is "
                                "reused only when it is already live and this request gives its title and client name "
                                "(and, when given, its product type), matching, and a password given opens it. So "
-                               "nothing was reused and nothing was changed." +
-                               (" " + MESSAGES["password_untried"] if args.password and live and opens is None
-                                and differs == ["password"] else ""),
+                               "nothing was reused and nothing was changed.",
                     "fix": "Reserve with another --slug, or read the existing link as it is with get: " + get_line,
                     "fix_args": get_args})
     elif "product_type" in differs:
@@ -1131,6 +1146,7 @@ COMMANDS = {"me": cmd_me, "send": cmd_send, "wait": cmd_wait, "publish": cmd_pub
 
 def main(argv=None):
     ANSWER_EXTRA.clear()  # (each run's answers carry only its own PDF's sha256, even when main() runs twice)
+    RUN_ARGV[:] = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
     key = use_key(load_key())
     if not key:

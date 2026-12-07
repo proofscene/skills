@@ -284,6 +284,18 @@ SPRITE_CSS_FILE = (b'<svg xmlns="http://www.w3.org/2000/svg"><style>.st0{fill:#e
                    b'viewBox="0 0 12 12"><path d="M0 0h12v12H0z"/></symbol><symbol id="logo" viewBox="0 0 80 24">'
                    b'<style>.st1{fill:#1d3f8a}</style><path class="st0" d="M0 0h40v24H0z"/><path class="st1" '
                    b'd="M40 0h40v24H40z"/></symbol></svg>')
+# a sprite whose style sheet paints the symbol with a gradient defined beside it (review107 #5)
+EXT_SPRITE_GRAD = EXT_SPRITE.replace(b"/files/sprite.svg#logo", b"/files/sprite-grad.svg#logo")
+SPRITE_GRAD_FILE = (b'<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g1" x1="0" x2="1"><stop '
+                    b'offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>'
+                    b'<style>.st0{fill:url(#g1)} .st1{fill:#00aa00}</style><symbol id="logo" viewBox="0 0 80 24"><rect '
+                    b'class="st0" width="40" height="24"/><rect class="st1" x="40" width="40" height="24"/></symbol>'
+                    b'</svg>')
+# a header logo drawn twice from one path by <use>, its color set by a class (review107 #1)
+USE_CLASS = b"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Acme Rockets</title></head><body>
+<header><a href="/" aria-label="Acme Rockets home"><svg viewBox="0 0 120 40" class="logo" role="img"><title>Acme
+Rockets</title><style>.a{fill:#e4572e}.b{fill:#1d3557}</style><defs><path id="l" class="a" d="M0 0h40v40H0z"/></defs>
+<use href="#l"/><use href="#l" x="80"/><rect class="b" x="40" width="40" height="40"/></svg></a></header></body></html>"""
 # wise.com, miro.com: the logo's color is a CSS variable or a class the page's style sheet fills
 CSS_PAINT = b"""<!doctype html><html><head><title>Acme Rockets</title><style>:root{--brand:#0a7d32}</style></head><body>
 <header><a href="/" aria-label="Acme Rockets home"><svg viewBox="0 0 120 40" fill="none" class="mark"><path
@@ -375,7 +387,8 @@ PAGES = {"/acme": ACME, "/hostile": HOSTILE, "/sprite": SPRITE, "/sprite-offset"
          "/split": SPLIT, "/class-name": CLASS_NAME, "/menu-logo": MENU_LOGO, "/own-variants": OWN_VARIANTS,
          "/cards-home": CARDS_HOME, "/lazy-src": LAZY_SRC, "/promo": PROMO, "/sister": SISTER,
          "/white-first": WHITE_FIRST, **OWN_LABEL_PAGES,
-         "/late-sprite": LATE_SPRITE, "/ext-sprite": EXT_SPRITE, "/ext-sprite-css": EXT_SPRITE_CSS,
+         "/late-sprite": LATE_SPRITE, "/ext-sprite": EXT_SPRITE, "/ext-sprite-css": EXT_SPRITE_CSS, "/ext-sprite-grad": EXT_SPRITE_GRAD,
+         "/use-class": USE_CLASS,
          "/css-paint": CSS_PAINT, "/body-class": BODY_CLASS,
          "/script-logo": SCRIPT_LOGO, "/structured": STRUCTURED, "/anchor-links": ANCHOR_LINKS,
          "/icon-sizes": ICON_SIZES, "/badges": BADGES, "/tagline-word": TAGLINE_WORD, "/site-name": SITE_NAME,
@@ -400,6 +413,7 @@ FILES = {
     "/files/acme-logo-nav-black.png": ("image/png", wordmark_png(240, 60, b"\x1d\x1c\x1d")),
     "/files/sprite.svg": ("image/svg+xml", SPRITE_FILE),
     "/files/sprite-css.svg": ("image/svg+xml", SPRITE_CSS_FILE),
+    "/files/sprite-grad.svg": ("image/svg+xml", SPRITE_GRAD_FILE),
     "/files/logo-2x.png": ("image/png", wordmark_png(240, 60, bytes([228, 87, 46]))),
     "/files/logo-dark-2x.png": ("image/png", wordmark_png(240, 60, bytes([29, 28, 29]))),
     "/files/logo-white-2x.png": ("image/png", wordmark_png(240, 60, bytes([255, 255, 255]))),

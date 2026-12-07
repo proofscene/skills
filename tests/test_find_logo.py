@@ -1019,7 +1019,9 @@ def test_clean_svg_keeps_safe_links_paint_and_harmless_animation():
     clean, info = fl.clean_svg(svg.encode("utf-8"))
     assert info["removed_unsafe"] == 0, info
     text = clean.decode("utf-8")
-    for keep in ('href="#p"', 'xlink:href="#p"', "data:image/png;base64", "<animate", ".a{fill:#123456}",
+    # (.a is .a-ps-<hash> now, in the rule and the class attribute alike)
+    assert re.search(r"\.a-ps-[0-9a-f]{10}\{fill:#123456\}", text) and re.search(r'class="a-ps-[0-9a-f]{10}"', text)
+    for keep in ('href="#p"', 'xlink:href="#p"', "data:image/png;base64", "<animate", "{fill:#123456}",
                  "prefers-color-scheme", "@keyframes spin", 'fill="url(#g)"', "stroke:url( '#g' )", 'data-name="Layer 1"'):
         assert keep in text, keep
 
@@ -1051,6 +1053,23 @@ def top_level(compound):
     return "".join(out)
 
 
+def last_compound(selector):
+    """The selector's last compound: after its last space, >, + or ~ outside brackets, parentheses and quotes."""
+    depth, quote, start = 0, None, 0
+    for i, ch in enumerate(selector):
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif not depth and ch in " >+~":
+            start = i + 1
+    return selector[start:]
+
+
 def scoped_rules(clean):
     """(scope class, [(selector, body)]) of a clean SVG's style sheets, @media and @supports opened."""
     root = ET.fromstring(clean)
@@ -1071,10 +1090,11 @@ def test_every_rule_of_a_clean_svg_selects_only_inside_its_own_root(css):
     scope, rules = scoped_rules(clean)
     assert len(scope) == 1 and rules, (clean, scope)
     for selector, _ in rules:
-        # the first part carries the root's own class and the rest goes down into it: nothing it selects is outside
-        first, comb, _ = SS._first_compound(selector)
-        assert re.search(r"\.%s(?![\w-])" % scope[0], top_level(first)) and comb in ("", " ", ">"), (css, selector)
-        assert ":root" not in selector.lower(), selector
+        # the part the rule styles carries one of the file's own (renamed) classes, or the scope's :where(), at its
+        # own level: nothing outside the file can be what it styles
+        subject = last_compound(selector).replace(":where(.%s,.%s *)" % (scope[0], scope[0]), "\x00")
+        assert re.search(r"\.[\w-]*%s(?![\w-])|\x00" % scope[0], top_level(subject)), (css, selector)
+        assert ":root" not in selector.lower() and "&" not in selector, selector
 
 
 def host_page(*logos):
@@ -1258,9 +1278,22 @@ def test_cleaning_a_file_sized_by_width_and_height_twice_keeps_its_scope():
 def test_scoping_reads_selectors_as_a_browser_does():
     scope = "ps-0123456789"
     # a no-break space is part of a name in CSS, not a space between two
-    assert SS.scope_selector("svg path", scope) == [".ps-0123456789 svg path"]
-    # :scope in a style sheet is the root, as :root
-    assert SS.scope_selector(":scope > g", scope) == [".ps-0123456789 > g"]
+    where = ":where(.ps-0123456789,.ps-0123456789 *)"
+    assert SS.scope_selector("svg\u00a0path", scope) == ["svg\u00a0path" + where]
+    # :scope, :root and a top-level & are the root (review107 #3: `& rect` drew black)
+    assert SS.scope_selector(":scope > g", scope) == [".ps-0123456789 > g" + where]
+    assert SS.scope_selector("& rect", scope) == [".ps-0123456789 rect" + where]
+    # classes are renamed, inside :not() and :is() too, never inside an attribute selector or quotes
+    assert SS.scope_selector('.a:not(.b) [title=".c"]', scope) == \
+        ['.a-ps-0123456789:not(.b-ps-0123456789) [title=".c"]' + where]
+    # a pseudo-element stays last
+    assert SS.scope_selector("path::before", scope) == ["path" + where + "::before"]
+    # an attribute selector that names whole classes names the renamed ones; a prefix or a substring still matches
+    assert SS.scope_selector("[class~=st0]", scope) == ['[class~="st0-ps-0123456789"]' + where]
+    assert SS.scope_selector("[class='a b' i]", scope) == ['[class="a-ps-0123456789 b-ps-0123456789" i]' + where]
+    assert SS.scope_selector("[class^=st]", scope) == ["[class^=st]" + where]
+    # a selector that starts with a combinator is none
+    assert SS.scope_selector("> g", scope) == []
     # a keyword of the animation shorthand stays a keyword, a name takes the scope
     assert SS._rename_animations("animation:linear 2s linear infinite", {"linear": "linear-x"}) == \
         "animation:linear 2s linear infinite"
@@ -1440,6 +1473,80 @@ def test_no_key_a_symbol_colored_by_its_sprite_s_style_sheet_keeps_its_colors(ru
     styles = fl.svg_sanitize.Styles(root)
     paths = [el for el in root.iter() if el.tag.endswith("}path")]
     assert [styles.declared(p).get("fill") for p in paths] == ["#e31837", "#1d3f8a"], ET.tostring(root)
+
+
+def test_no_key_a_sprite_style_sheet_s_gradient_comes_with_its_symbol(run, site, tmp_path):
+    """review107 #5: the sprite's style sheets went in after its references were copied, so url(#g1) pointed at
+    nothing and the shape painted no fill at all."""
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, env_extra=on_page(site, "/ext-sprite-grad"))
+    assert r.code == 0, r.out + r.err
+    root = ET.fromstring((out / "acme-rockets.com.svg").read_text(encoding="utf-8"))
+    grads = [el for el in root.iter() if el.tag.endswith("}linearGradient")]
+    assert [g.get("id") for g in grads] == ["g1"], ET.tostring(root)
+    styles = fl.svg_sanitize.Styles(root)
+    rects = [el for el in root.iter() if el.tag.endswith("}rect")]
+    assert [styles.declared(e).get("fill") for e in rects] == ["url(#g1)", "#00aa00"], ET.tostring(root)
+
+
+def plain_rule_selectors(svg_text):
+    """Every selector of a clean SVG's style sheets."""
+    root = ET.fromstring(svg_text)
+    return [s.strip() for el in root.iter() if el.tag.endswith("}style")
+            for sels, _, _ in SS.style_rules(el.text or "") for s in SS._split_top(sels, ",")]
+
+
+USE_CASES = {
+    "use_symbol": '<style>.st0{fill:#ee0000}.st1{fill:#00aa00}</style><defs><symbol id="s" viewBox="0 0 100 50"><rect '
+                  'class="st0" width="50" height="50"/><rect class="st1" x="50" width="50" height="50"/></symbol></defs>'
+                  '<use href="#s" width="100" height="50"/>',
+    "use_path_twice": '<style>.st0{fill:#ee0000}</style><defs><rect id="r" class="st0" width="50" height="50"/></defs>'
+                      '<use href="#r"/><use href="#r" x="50"/>',
+    "illustrator_symbol": '<style type="text/css">.st0{fill:#E30613;}.st1{fill:#1D1D1B;}</style><symbol id="N" '
+                          'viewBox="0 0 50 50"><circle class="st0" cx="25" cy="25" r="25"/><rect class="st1" x="20" '
+                          'y="20" width="10" height="10"/></symbol><use xlink:href="#N" width="50" height="50"/>',
+}
+
+
+@pytest.mark.parametrize("case", sorted(USE_CASES))
+def test_a_class_rule_reaches_the_shapes_a_use_draws_in_every_renderer(case):
+    """review107 #1 and #2: ".ps-x .st0" matched no shape a <use> draws (Chromium, Firefox: black where the file
+    is red) and no shape at all in ImageMagick (MSVG, librsvg). A class rule stays a plain class rule, the class
+    renamed in the rule and on the shapes alike, so the clones a <use> draws carry it."""
+    clean = fl.clean_svg((SVG_HEAD.replace('viewBox="0 0 10 10"', 'viewBox="0 0 100 50"') + USE_CASES[case] + "</svg>")
+                         .encode())[0].decode()
+    root = ET.fromstring(clean)
+    classes = {c for el in root.iter() for c in (el.get("class") or "").split()}
+    for selector in plain_rule_selectors(clean):
+        assert re.fullmatch(r"\.[\w-]+", selector), (case, selector)  # one class, no ancestor, nothing more
+        assert selector[1:] in classes and selector[1:].rsplit("-ps-", 1)[0] in ("st0", "st1"), (case, selector)
+
+
+def test_no_key_a_logo_drawn_by_use_keeps_its_class_colors(run, site, tmp_path):
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, env_extra=on_page(site, "/use-class"))
+    assert r.code == 0, r.out + r.err
+    text = (out / "acme-rockets.com.svg").read_text(encoding="utf-8")
+    for selector in plain_rule_selectors(text):
+        assert re.fullmatch(r"\.[\w-]+", selector), selector
+
+
+@pytest.mark.parametrize("css,want", [
+    (":root .a{fill:#ff0000} .a{fill:#0000ff}", "#ff0000"),
+    (":root rect{fill:#ff0000} .a{fill:#0000ff}", "#ff0000"),
+    (".a{fill:#0000ff} rect{fill:#ff0000}", "#0000ff"),
+    ("g rect{fill:#ff0000} .a{fill:#0000ff}", "#0000ff"),
+    ("&amp; rect{fill:#ff0000}", "#ff0000"),
+    ("#m{fill:#ff0000} .a{fill:#0000ff}", "#ff0000"),
+], ids=["root-class", "root-type", "class-over-type", "type-chain-under-class", "top-level-amp", "id-over-class"])
+def test_scoping_keeps_which_of_the_file_s_rules_wins(css, want):
+    """review107 #3: every rule had gained the same class, so `:root .a` and `.a` tied and the later won; now classes
+    keep their weight, a type rule gains none (:where), :root weighs what it weighed."""
+    clean = fl.clean_svg((SVG_HEAD + "<style>%s</style><g><rect id=\"m\" class=\"a\" width=\"10\" height=\"10\"/></g>"
+                                     "</svg>" % css).encode())[0]
+    root = ET.fromstring(clean)
+    rect = next(el for el in root.iter() if el.tag.endswith("}rect"))
+    assert SS.Styles(root).declared(rect).get("fill") == want, clean
 
 
 def test_no_key_colors_from_the_pages_css(run, site, tmp_path):

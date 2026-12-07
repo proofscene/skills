@@ -2,15 +2,17 @@
 
 ## 1.0.3 (2026-12-07)
 
-- **company-logo-finder**: every logo is ready to inline beside any other. A logo's own style sheet styles only that
-  logo, so logos that share class names such as `.st0` keep their own colors side by side on one page, and the
-  page's own elements keep their own styles. Each logo draws as before: the 371 SVG files of the test corpus render
-  pixel for pixel the same in Chromium, in light and dark mode. A logo drawn from a sprite file keeps the colors the
-  sprite's own style sheet gives it.
+- **company-logo-finder**: every logo is ready to inline beside any other. A logo's own classes are renamed for it, so
+  logos that share class names such as `.st0` keep their own colors side by side, and its other rules reach only its
+  own drawing, so the page's own elements keep their styles. On its own, each of the 371 SVG files of the test corpus
+  draws exactly as in 1.0.2 in Chromium, Firefox, WebKit and ImageMagick. Inlined, a logo keeps its place in the
+  page: its own position, offsets and z-index are left to the page. A logo drawn from a sprite file keeps the colors
+  and gradients the sprite's own style sheet gives it.
 - **print-proof-to-3d**: a retry onto a live link with a password tries that password on the link itself, so
-  `already_attached` and `reused` mean the client's password opens the proof (`"password_opens": true`). Every
-  request the script makes speaks HTTP and HTTPS only.
-- NVIDIA SkillSpector 2.13.7 and 2.12.0, as skill directories run them, score company-logo-finder 35,
+  `already_attached` and `reused` mean the client's password opens the proof (`"password_opens": true`); when the
+  link cannot be asked just then, the answer is exit 14 with the same command to run again. Every request the script
+  makes speaks HTTP and HTTPS only.
+- NVIDIA SkillSpector 2.12.0 and 2.13.7 (static analysis, as skill directories run it) score company-logo-finder 35,
   3d-logo-animation 16 and print-proof-to-3d 35, each under the directories' gate of 50.
 
 ## 1.0.2 (2026-12-07)

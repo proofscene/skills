@@ -909,17 +909,36 @@ def test_a_reserve_retry_with_another_password_does_not_reuse_the_live_link(run,
     assert len(api.state.proofs) == 1
 
 
-def test_a_password_that_could_not_be_tried_is_not_taken_for_the_link_s_own(run, api, PDF):
+def test_a_password_that_could_not_be_tried_is_run_again_never_a_difference(run, api, PDF):
+    """review107 #4: with the viewer not answering, the RIGHT password was a difference (exit 11), and reserve's fix
+    was "Reserve with another --slug", which an order system follows into a second link for one order. A password
+    that cannot be tried just then is exit 14: nothing differs, next is the same command to run again."""
     pid = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url).json["proof"]["id"]
     s = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
             key="k_ok", base=api.url)
     api.state.viewer_down = True
-    again = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor",
-                "--expect-sha256", s.json["sha256"], *FAST, key="k_ok", base=api.url)
-    assert again.code == 11 and again.json["differs"] == ["password"] and again.json["password_opens"] is None
-    assert "could not be tried" in again.json["message"] and "not match" not in again.json["message"], again.out
-    r = run("proofscene_proof", "reserve", *ORDER, "--password", "harbor", key="k_ok", base=api.url)
-    assert r.code == 11 and r.json["differs"] == ["password"] and "could not be tried" in r.json["message"], r.out
+    send_again = ["send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor",
+                  "--expect-sha256", s.json["sha256"], *FAST]
+    again = run("proofscene_proof", *send_again, key="k_ok", base=api.url)
+    assert again.code == 14 and again.json["error"] == "password_untried", again.out
+    assert "differs" not in again.json and again.json["password_opens"] is None and "fix" not in again.json
+    assert is_command(again.json["next_args"], *send_again), again.json["next_args"]
+    assert "not match" not in again.json["message"] and "slug" not in again.json["message"], again.out
+    reserve_again = [*ORDER, "--password", "harbor"]
+    r = run("proofscene_proof", "reserve", *reserve_again, key="k_ok", base=api.url)
+    assert r.code == 14 and r.json["error"] == "password_untried" and "fix" not in r.json, r.out
+    assert "differs" not in r.json and is_command(r.json["next_args"], "reserve", *reserve_again), r.out
+    # the same commands, the viewer back: the order's own link, as before
+    api.state.viewer_down = False
+    assert run_command(again.json["next_args"], "k_ok", api.url, ".").code == 0
+    done = run_command(r.json["next_args"], "k_ok", api.url, ".")
+    assert done.code == 0 and done.json["reused"] is True and done.json["password_opens"] is True, done.out
+    # a wrong password beside another difference: both said, the untried one never
+    api.state.viewer_down = True
+    other = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor",
+                "--title", "Another title", "--expect-sha256", s.json["sha256"], *FAST, key="k_ok", base=api.url)
+    assert other.code == 11 and other.json["differs"] == ["title"] and other.json["password_opens"] is None, other.out
+    assert len(api.state.proofs) == 1 and len(api.state.jobs) == 1
 
 
 def test_the_help_says_which_links_with_a_password_a_reserve_reuses(run):

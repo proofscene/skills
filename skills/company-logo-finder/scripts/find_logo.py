@@ -1227,7 +1227,7 @@ def _style_rules(root):
                 k, _, v = decl.partition(":")
                 if v.strip():
                     decls[k.strip().lower()] = v.strip()
-            for sel in selectors.split(","):
+            for sel in svg_sanitize._split_top(selectors, ","):
                 sel = svg_sanitize.unscoped(sel)
                 if re.fullmatch(r"[.#][\w-]+", sel):
                     by_selector.setdefault(sel, {}).update(decls)
@@ -3140,9 +3140,10 @@ def _load_sprites(cands, args, budget):
                 ids = dict(ids, **{frag: target})
                 if not svg_sanitize.parse_viewbox(_view_box(root)) and _view_box(target):
                     root.set("viewBox", _view_box(target))
-            root = _resolve_refs(root, ids)
+            # (the style sheets go in first, so what they use by #id, such as a gradient, is copied too)
             for at, style in enumerate(styles):
                 root.insert(at, copy.deepcopy(style))
+            root = _resolve_refs(root, ids)
             _fix_paint(root, {})
             cand["inline"] = svg_sanitize.serialize(root).encode("utf-8")
         except Exception:  # a sprite that cannot be read is left out, never a crash
