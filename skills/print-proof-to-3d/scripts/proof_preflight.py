@@ -2190,10 +2190,15 @@ FIELD_HIDDEN = 2 | 32  # a widget's /F flags Hidden and NoView (ToggleNoView or 
 FIELD_PASSWORD = 1 << 13  # a text field's /Ff flag Password (bit 14): what is typed is not shown
 
 
+def number(value):
+    """Whether a resolved PDF value is a number (a null, a missing object or a boolean is not)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def flag(doc, value):
     """An integer of flags (a field's /F or /Ff), 0 when it is missing or not a number."""
     value = doc.get(value)
-    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+    return int(value) if number(value) else 0
 
 
 def text_string(value):
@@ -2229,9 +2234,11 @@ def form_fields(doc, page):
             if value is None and "V" in node:
                 value = doc.get(node.get("V"))
             name = name or text_string(doc.get(node.get("TU"))) or text_string(doc.get(node.get("T")))
-            if ff is None and "Ff" in node:
+            if ff is None and number(doc.get(node.get("Ff"))):  # (a null or other non-number is no flag)
                 ff = flag(doc, node.get("Ff"))
             node = doc.get(node.get("Parent"))
+        if ff is None and isinstance(node, dict):  # (a tree deeper than the walk: a Password flag may lie above)
+            continue
         if kind not in ("Tx", "Ch") or (kind == "Tx" and (ff or 0) & FIELD_PASSWORD):
             continue
         if isinstance(value, list):  # (a choice field with several chosen)

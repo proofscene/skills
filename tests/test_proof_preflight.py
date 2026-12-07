@@ -2191,7 +2191,8 @@ SECRET = "ZQ-90411"  # (a value shaped like a job code, so v1.0.1 read it as a r
 PRIVATE_FIELDS = {
     # what keeps a field's value private: the widget's /F flags Hidden (2) or NoView (32, with or without
     # ToggleNoView 256), as a number or an indirect one, on a text or a choice field; a text field's /Ff Password
-    # (8192), its own or its parent's, the nearest one holding /Ff deciding
+    # (8192), its own or its parent's, the nearest one holding a number in /Ff deciding (a null /Ff, direct, an
+    # indirect null or a missing object, is no flag), and a tree deeper than the walk kept private
     "hidden": {21: b"/FT /Tx /T (Internal ref) /V (%s) /F 2" % SECRET.encode()},
     "hidden-print": {21: b"/FT /Tx /T (Internal ref) /V (%s) /F 6" % SECRET.encode()},
     "noview": {21: b"/FT /Tx /T (Internal ref) /V (%s) /F 36" % SECRET.encode()},
@@ -2203,6 +2204,18 @@ PRIVATE_FIELDS = {
                         22: b"<< /FT /Tx /T (Portal password) /V (%s) /Ff 8192 /Kids [21 0 R] >>" % SECRET.encode()},
     "password-kid": {21: b"/F 4 /Ff 8192 /Parent 22 0 R",  # (the kid's own flags win over its parent's /Ff 0)
                      22: b"<< /FT /Tx /T (Portal password) /V (%s) /Ff 0 /Kids [21 0 R] >>" % SECRET.encode()},
+    "password-kid-ff-null": {21: b"/F 4 /Ff null /Parent 22 0 R",
+                             22: b"<< /FT /Tx /T (Portal password) /V (%s) /Ff 8192 /Kids [21 0 R] >>" % SECRET.encode()},
+    "password-kid-ff-ref-null": {21: b"/F 4 /Ff 23 0 R /Parent 22 0 R", 23: b"null",
+                                 22: b"<< /FT /Tx /T (Portal password) /V (%s) /Ff 8192 /Kids [21 0 R] >>"
+                                 % SECRET.encode()},
+    "password-kid-ff-missing": {21: b"/F 4 /Ff 99 0 R /Parent 22 0 R",
+                                22: b"<< /FT /Tx /T (Portal password) /V (%s) /Ff 8192 /Kids [21 0 R] >>"
+                                % SECRET.encode()},
+    # (the value and type on the widget, the Password flag 17 levels up, past the 16-step walk)
+    "password-deep": dict([(21, b"/FT /Tx /V (%s) /F 4 /Parent 40 0 R" % SECRET.encode())] + [
+        (40 + k, b"<< /Kids [%d 0 R]%s >>" % (21 if k == 0 else 39 + k, b" /Parent %d 0 R" % (41 + k) if k < 16
+                                               else b" /T (Portal password) /Ff 8192")) for k in range(17)]),
 }
 
 
@@ -2342,7 +2355,7 @@ def test_the_job_number_link_code_and_references_are_v1_0_1s(tmp_path, v101_and_
     and the next reader's tools/proof_corpus_next.py), every cell of both job-number matrices and the differential's
     2,400 sheets (tools/proof_differential.py), the job number, link code and other references are v1.0.1's exactly.
     The one exception is a sheet where v1.0.1 printed a hidden or password field's value: there 1.0.2 prints none of
-    it (the 18 private-field forms, each such a sheet, show the exception is taken only there)."""
+    it (the private-field forms, each such a sheet, show the exception is taken only there)."""
     old_mod, now_mod = v101_and_now
     path = tmp_path / "sheet.pdf"
     differ, private_sheets, count, jobs = [], 0, 0, 0
@@ -2361,9 +2374,9 @@ def test_the_job_number_link_code_and_references_are_v1_0_1s(tmp_path, v101_and_
             differ.append((name, old, now))
     path.unlink()
     assert not differ, (len(differ), differ[:10])
-    assert count >= {"corpus": 20, "matrix": 1400, "private": 18}.get(source, 400), count
+    assert count >= {"corpus": 20, "matrix": 1400, "private": 2 * len(PRIVATE_FIELDS)}.get(source, 400), count
     assert jobs * 4 >= count * 3, (jobs, count)  # (most sheets have a job number to compare)
-    assert private_sheets == (18 if source == "private" else 0), private_sheets
+    assert private_sheets == (2 * len(PRIVATE_FIELDS) if source == "private" else 0), private_sheets
 
 
 def test_the_shipped_checks_gate_tests_the_shipped_check():
