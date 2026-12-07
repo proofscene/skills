@@ -52,7 +52,8 @@
   - A job number keeps its en dash or em dash as the sheet shows it (`HH–24187`, `2026–4471`, `PS–2610–ALD–01`,
     `HH–KC–24187`), with a plain link code (`HH-24187`, `2026-4471`, `PS-2610-ALD-01`, `HH-KC-24187`); a dash before a
     word ends the number (`24187–Harbor` and `24187—HARBOR HOTEL` read as 24187), a range such as `4471–4480` reads as
-    its first number, and a short suffix stays (`24187–1`).
+    its first number, a short suffix stays (`24187–1`), and a year after the number is its date (`24187–2026` reads
+    as 24187).
 - Codex shows the Proofscene icon, logo and brand color; the README installs the plugin in GitHub Copilot CLI and VS
   Code.
 - The proof check's regression gate keeps each generated proof's facts in a file of its own
