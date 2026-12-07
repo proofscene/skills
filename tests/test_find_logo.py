@@ -1163,6 +1163,20 @@ def test_a_logo_cannot_lift_itself_over_the_page():
     assert "fill:#123456" in text and info["removed_unsafe"] == 10 and info["draws"]
 
 
+def test_a_logo_never_joins_the_page_s_counters_anchors_or_view_transitions():
+    """Final review of 1.0.3: svg{counter-increment:sec 40} renumbered the page's next heading and svg{anchor-name}
+    took the page's tooltip anchor, by name, whatever selected the logo."""
+    names = ("counter-increment:sec 40", "counter-reset:list-item 7", "counter-set:sec 3", "anchor-name:--tip",
+             "anchor-scope:all", "view-transition-name:hero", "view-transition-class:card")
+    svg = (SVG_HEAD + "<style>svg{%s;fill:#123456}</style><path d=\"M0 0h9v9H0z\" style=\"%s\"/></svg>"
+           % (";".join(names), ";".join(names)))
+    clean, info = fl.clean_svg(svg.encode())
+    text = clean.decode()
+    for name in names:
+        assert name.split(":")[0] not in text, (name, text)
+    assert "fill:#123456" in text and info["removed_unsafe"] == 2 * len(names) and info["draws"]
+
+
 def test_a_rule_a_browser_drops_for_an_empty_selector_stays_dropped():
     svg = (SVG_HEAD + "<style>> g, .st0{fill:#111111}.st0,{fill:#222222}.st0{stroke:#333333}</style>"
            "<path class=\"st0\" d=\"M0 0h9v9H0z\"/></svg>")

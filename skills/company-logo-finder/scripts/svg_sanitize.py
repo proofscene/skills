@@ -11,7 +11,8 @@ The file's own style sheet styles the file's own drawing, also inlined in a page
 ps-<10 hex digits> (from a hash of the clean file), every rule is scoped to that root and what it holds, :root means
 that root, and @keyframes names carry the same suffix. So `.st0`, `path` or `body` in one logo never reaches the page
 or another logo beside it, and the logo draws as it did. Declarations that would lift the logo's box out of its place
-in the page (position, its offsets, z-index) are removed; they draw nothing.
+in the page (position, its offsets, z-index) or join the page's counters, anchors or view transitions by name are
+removed; they draw nothing.
 
 find_logo.py and svg_recolor.py use this module; it also runs on its own:
 
@@ -118,9 +119,11 @@ CSS_FUNCTIONS = {"rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "ok
                  "drop-shadow", "grayscale", "hue-rotate", "invert", "opacity", "saturate", "sepia"}
 CSS_KEEP_AT = {"media", "supports"}
 CSS_KEYFRAMES = {"keyframes", "-webkit-keyframes"}
-# what would lift an inlined logo's box out of its place in the page, over the page's own text and controls; no SVG
-# shape is drawn by them (inset-* too)
-PAGE_LAYOUT = {"position", "top", "right", "bottom", "left", "inset", "z-index"}
+# what would lift an inlined logo's box out of its place in the page, over the page's own text and controls (inset-*
+# too), and the page-wide names an element takes part in by name, whatever selected it: counters (the page's numbered
+# headings and lists), anchors and view transitions. No SVG shape is drawn by any of them.
+PAGE_LAYOUT = {"position", "top", "right", "bottom", "left", "inset", "z-index", "counter-reset", "counter-increment",
+               "counter-set", "anchor-name", "anchor-scope", "view-transition-name", "view-transition-class"}
 _INVISIBLE_RE = re.compile("[\\x00-\\x20\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u2028\\u2029\\u2060\\ufeff]+")
 _SCRIPTY_RE = re.compile(r"(?:java|vb|live)script:|data:(?!image/(?:png|jpe?g|gif|webp)[;,])|expression\(|@import|"
                          r"-moz-binding|behavior:|binding:")
