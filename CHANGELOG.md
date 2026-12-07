@@ -28,6 +28,8 @@
     `HH–KC–24187`), with a plain link code (`HH-24187`, `2026-4471`, `PS-2610-ALD-01`, `HH-KC-24187`); a dash before a
     word ends the number (`24187–Harbor` and `24187—HARBOR HOTEL` read as 24187), and a range such as `4471–4480` reads
     as its first number.
+- Codex shows the Proofscene icon, logo and brand color; the README installs the plugin in GitHub Copilot CLI and VS
+  Code.
 - The proof check's regression gate keeps each generated proof's facts in a file of its own
   (`tools/proof_corpus_expected/`), and its layout matrix now holds 1,247 cells. A differential check
   (`tools/proof_differential.py`) reads 2,400 generated sheets with 1.0.0 and with this release and holds every
