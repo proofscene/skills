@@ -95,6 +95,7 @@ JOB_FAMILIES = ("job", "docket", "auftrag", "jobcol")  # (a job label or a table
 V101_FAMILIES = ("job", "order", "po", "ticket", "ref", "proof")  # (the labels v1.0.1 read: what they give ranks first)
 LABELLED = ("job", "docket", "auftrag") + V101_FAMILIES[1:]  # (the labels the check reads values under)
 NOT_JOB_FAMILIES = ("chip", "ic", "material", "vat", "item", "fsc")  # (a label the sheet sets its value apart by)
+DOCUMENT_LABEL = re.compile(r"(?i)(?:invoice|rechnung|delivery note|lieferschein)\b")  # (another document's number)
 BARE = ("size", "customer", "dossier", "none", "fsc", "chip", "ic", "material", "vat", "item")  # (read as a bare code)
 CHIP_SHAPES = ("chip", "chip2")
 WORD_YEAR_SHAPES = ("word-year-en", "word-year-em")  # (a word joined to a year by an en or em dash, v1.0.1 read none)
@@ -120,14 +121,16 @@ RULES = {
     "dates": "a code shaped like a date that cannot be one (26.11.0042) is read where v1.0.0 read nothing, ranked "
              "after what v1.0.1 read",
     "rounds": "a proof number of three digits or fewer, which v1.0.0 dropped, is read as a proof round, last",
-    "not-jobs": "a value after a Chip, IC, Material, FSC, VAT or tax label (in its cell or the next), an item label in "
-                "label form, a named chip model on its own or under a proof label, a postal code inside an address, a "
-                "box or field so named or labelled on its row: v1.0.0's reading of it is dropped",
+    "not-jobs": "a value after a Chip, IC, Material, FSC, VAT or tax label (in its cell, or in the next when the label "
+                "is one), an invoice's or delivery note's label, an item label in label form, a named chip model on "
+                "its own or under a proof label, a postal code inside an address, a box or field so named or labelled "
+                "on its row: v1.0.0's reading of it is dropped",
     "codes": "a bare code that is part of a month date (06-DEC-2026), or a word joined to a year by an en or em dash "
              "(FEST–2026): v1.0.0's reading of it is dropped",
     "versions": "a version mark under a proof label (R482, v2.1), or a bare code marked as one (REV-04, Rev.3): "
                 "v1.0.0's reading of it is dropped",
-    "dashes": "a value with an en or em dash, which v1.0.0 cut at the dash, is read whole by the dash rules",
+    "dashes": "a value with an en or em dash, which v1.0.0 cut at the dash, is read whole by the dash rules (a word "
+              "joined by another dash, or a code of letters and a digit after the number's digits, no part of it)",
     "forms": "a form box's value is read under the label printed before or over the box, or its field's name",
     "labels": "a Docket or Auftrag label's value, which v1.0.0 did not read, is read, ranked after what v1.0.1 read",
     "tables": "a table's job column (a heading with a number word in a row of headings, over one code) is read, "
@@ -137,12 +140,16 @@ RULES = {
 
 def reads_as(value):
     """A value as the documented dash rules read it: its first word; a dash joins a code-like part (capitals and
-    digits) that holds a digit or leads on to another dash or hyphen; rising numbers of as many digits, the first no
-    year, read as the first."""
+    digits) that holds a digit or leads on to another dash or hyphen, but after the number's digits only a number of
+    three digits at most or a year's sequence (no code of letters and a digit, no longer number: one of its own);
+    rising numbers of as many digits, the first no year, read as the first."""
     parts = re.split("([" + DASHES + "])", value.split(" ")[0].rstrip(","))
     out = parts[0]
     for i in range(1, len(parts) - 1, 2):
         part = parts[i + 1]
+        if any(ch.isdigit() for ch in out) and any(ch.isdigit() for ch in part) and (
+                any(ch.isalpha() for ch in part) or (len(part) > 3 and not re.fullmatch(r"199\d|20\d\d", out))):
+            break  # (after the number's digits: a code of letters and a digit, or a number of four digits or more)
         if not (part[:1].isalnum() and part == part.upper() and all(ch.isalnum() or ch == "-" for ch in part)
                 and (any(ch.isdigit() for ch in part) or "-" in part or i + 2 < len(parts))):
             break
@@ -239,8 +246,8 @@ class Element(object):
 
     def masked(self):
         """Whether a non-job label stands right before this value on its line: a Chip, IC, Material, FSC or VAT
-        label with any spaces, an Item label in label form."""
-        return self.kind == "line" and self.family in NOT_JOB_FAMILIES
+        label with any spaces, an Item label in label form, an invoice's or a delivery note's label."""
+        return self.kind == "line" and (self.family in NOT_JOB_FAMILIES or bool(DOCUMENT_LABEL.match(self.label)))
 
     def code_vetoed(self, value):
         """Whether the check sets this value apart as a bare code on the sheet's words: a non-job label before it, a
@@ -682,9 +689,9 @@ MUTANTS = {
          '                if (tier == 1 and value.isdigit() and len(value) >= 5) or len(value) < 3 or '
          'not re.search(r"\\d", value) or is_date(value):')],
     "m5 a chip or material label masks the rest of its line": [
-        ('\\. {3,})([^\\s,;|/]+)")', '\\. {3,})(\\S(?:[^ ]| (?! ))*)")')],
+        ('\\. {3,})(?P<value>[^\\s,;|/]+)")', '\\. {3,})(?P<value>\\S(?:[^ ]| (?! ))*)")')],
     "m6 what the next reader adds ranks with what v1.0.1 read": [
-        ("key=lambda c: (c[5], c[0], c[1], c[2]))", "key=lambda c: (c[5] == LAST, c[0], c[1], c[2]))")],
+        ("key=lambda c: (c[5], c[0], c[0] == CODE_TIER", "key=lambda c: (c[5] == LAST, c[0], c[0] == CODE_TIER")],
     "m7 a lone heading makes a job line": [
         ("            continue  # (a heading alone: no table's header row)", "            pass")],
     "m8 a code under any street line is a postal code": [
