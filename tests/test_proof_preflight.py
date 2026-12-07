@@ -488,7 +488,7 @@ def test_help_and_version():
     assert proc.returncode == 0 and "exit codes:" in proc.stdout and "No key" in proc.stdout
     assert "--worker" not in proc.stdout and "--time-limit" not in proc.stdout  # (the worker's flags are for tests)
     proc = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
-    assert proc.stdout.strip() == "proof_preflight.py 1.0.2"
+    assert proc.stdout.strip() == "proof_preflight.py 1.0.3"
 
 
 # ---------------------------------------------------------------- the hosted sample, live
@@ -2299,7 +2299,7 @@ def v101_and_now(tmp_path_factory):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         mods.append(mod)
-    assert mods[0].VERSION == "1.0.1" and mods[1].VERSION == "1.0.2"
+    assert mods[0].VERSION == "1.0.1" and mods[1].VERSION == "1.0.3"
     return mods
 
 

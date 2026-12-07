@@ -22,6 +22,9 @@ TRIGGERS = [
     (r" {80,}", "a run of 80 spaces or more, read as text hidden off screen", ALL),
     (r"--no-?(?:check|validate|confirm|protect|safe)\b", "an option name read as switching a safety check off", ALL),
     (r"(?i)\bwithout\s+(?:any\s+)?warnings?\b", "a docstring phrase read as leaving warnings out", ALL),
+    # (SkillSpector EA4: a request's default of None, meaning the client's own --timeout, read as no time limit)
+    (r"(?i)timeout\s*=\s*(?:None|0|float\s*\(\s*['\"]inf|math\.inf)|max[_-]?retries?\s*=\s*(?:None|0)",
+     "a default meaning the client's own time limit, read as a request with none", (".py",)),
 ]
 
 
@@ -60,3 +63,24 @@ def test_site_name_patterns_keep_their_quotes_as_escapes():
         for bad in ('acme"rockets.com', "acme'rockets.com", "acme`rockets.com", "acme rockets.com", "acme\\rockets.com"):
             with pytest.raises(mod.SiteError):
                 mod.normalize_site(bad)
+
+
+def test_each_script_runs_outside_programs_from_one_place_and_names_the_options_it_reads():
+    """SkillSpector raises AST4 for each subprocess call in the source and AST7 for getattr with a computed name. Each
+    script that runs a program (cygpath, mount.exe and ffprobe in embed_snippet.py, cygpath and mount.exe in
+    logo_wall.py, its reading worker in proof_preflight.py) runs it from one function with the argument list as a
+    list and no shell; options are read by their names."""
+    import ast
+    for path in skill_files((".py",)):
+        with open(path, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        name = os.path.relpath(path, SKILLS)
+        runs = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and isinstance(n.func.value, ast.Name) and n.func.value.id == "subprocess"]
+        assert len(runs) <= 1, (name, [n.lineno for n in runs])
+        for n in runs:
+            assert not any(k.arg == "shell" for k in n.keywords), name
+        computed = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                    and n.func.id in ("getattr", "setattr") and len(n.args) >= 2
+                    and not isinstance(n.args[1], ast.Constant)]
+        assert computed == [], (name, computed)

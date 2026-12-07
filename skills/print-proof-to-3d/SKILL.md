@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Publishing needs network access to proofscene.com and a Proofscene API key in PROOFSCENE_API_KEY (Settings > API keys); the proof check runs on the computer with neither. Python 3.9+ for the bundled scripts."
 metadata:
   author: Proofscene
-  version: "1.0.2"
+  version: "1.0.3"
   homepage: "https://proofscene.com/developers/"
 ---
 
@@ -90,8 +90,8 @@ the proof is being prepared until the 3D proof lands on it. A retry never makes 
   (`"reused": true`). Give the password when the proof is published onto the link (`send --proof-id prf_...
   --publish --password ...`). A link with a password is reused once it is live and the retry gives its title and
   client name, matching (and its product type, when given): `"published": true`, the earlier run's own result. A
-  retry that leaves the title or client out, or a link not live yet, is kept for its own order (exit 11), since its
-  password cannot be compared.
+  password the retry gives is tried on the link itself (`"password_opens": true`). A retry that leaves the title or
+  client out, or a link not live yet, is kept for its own order (exit 11).
 - Anything else stops with exit 11, nothing reused or changed, `differs` naming what does not match and `fix` saying
   what to do: for a link with a password, reserve another `--slug` or read that link as it is with `get`; for another
   product type, reserve another `--slug`; for the same order with another title, client name or password, the `fix`
@@ -99,7 +99,7 @@ the proof is being prepared until the 3D proof lands on it. A retry never makes 
 - Every `send --file` answer carries the PDF's `sha256`; keep it with the order. Once the link is live, a retry
   answers `"already_attached": true, "published": true` (exit 0, nothing sent) only with `--expect-sha256` set to
   that stored hash, the same bytes (under any file name), and no `--password`, `--title` or `--client` that
-  differs from the live link's.
+  differs from the live link's (the password is tried on the link itself: `"password_opens"`).
   Anything else exits 11 with `link_live` and `differs`: `pdf` (no hash, another hash, another file, or a PDF sent by
   `--url`: for the same order there is nothing to do, the link already shows its proof; for a corrected proof,
   delete the live proof in the 3D Proof Studio (`studio_url`) and send it again with the same `--proof-id`, or send

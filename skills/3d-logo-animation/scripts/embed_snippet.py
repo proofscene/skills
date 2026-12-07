@@ -12,7 +12,9 @@ with a sample description and frames in its media data (a WebM: Tracks and a Clu
 its trailer, a PNG every chunk to its end chunk and image data that inflates to its size, a GLB a glTF 2.0 asset with
 a mesh, a USDZ an uncompressed, 64-byte-aligned ZIP whose first file is a USD scene.
 
-Python 3.9+ standard library only. Reads local files only; ffprobe is optional.
+Python 3.9+ standard library only. Reads local files only and makes no network requests. It runs ffprobe for a
+video's size when ffprobe is installed, and on Windows Git Bash's own cygpath and mount.exe to read a web path
+(--poster, --src-prefix) as it was typed.
 """
 import argparse
 import base64
@@ -33,7 +35,7 @@ import urllib.parse
 import zipfile
 import zlib
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 MODEL_VIEWER = "https://cdn.jsdelivr.net/npm/@google/model-viewer@4.4.0/dist/model-viewer.min.js"
 EMAIL_MAX_WIDTH = 320
 EMAIL_BUDGET_BYTES = 50 * 1024
@@ -60,16 +62,23 @@ GIT_BASH_REWRITES = os.name == "nt"  # Git Bash rewrites arguments only on Windo
 WEB_PATH_EXAMPLES = {"--poster": "/media/acme-logo.png", "--src-prefix": "/logos"}
 
 
+def tool_output(argv, timeout=10):
+    """What a program prints when run with this argument list (no shell), within timeout seconds; "" when it cannot
+    run or does not finish in time. Every program this script runs goes through here: Git Bash's own cygpath and
+    mount.exe, and ffprobe for a video's size."""
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False).stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _msys_roots():
     """Where Git Bash (MSYS) puts / on this computer, most certain first: what cygpath says, the folder above $EXEPATH
     (Git Bash sets it to <Git>\\bin), then the usual Git for Windows installs."""
     roots = []
     cygpath = shutil.which("cygpath")
     if cygpath:
-        try:
-            said = subprocess.run([cygpath, "-m", "/"], capture_output=True, text=True, timeout=10).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            said = ""
+        said = tool_output([cygpath, "-m", "/"]).strip()
         if said:
             roots.append(said)
     # these are Windows paths whatever reads them, so they are taken apart with / and \\ alike, never os.path
@@ -91,10 +100,7 @@ def _msys_mounts():
     mount = os.path.join(os.path.dirname(cygpath), "mount.exe") if cygpath else None
     if not mount or not os.path.isfile(mount):
         return []
-    try:
-        table = subprocess.run([mount], capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
+    table = tool_output([mount])
     out = []
     for line in table.splitlines():
         folder, sep, rest = line.partition(" on ")
@@ -213,10 +219,9 @@ def ffprobe_info(path):
     if not exe:
         return None
     try:
-        res = subprocess.run([exe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration",
-                              "-of", "json", path], capture_output=True, text=True, timeout=30, check=False)
-        data = json.loads(res.stdout or "{}")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        data = json.loads(tool_output([exe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                       "stream=width,height:format=duration", "-of", "json", path], 30) or "{}")
+    except ValueError:
         return None
     stream = (data.get("streams") or [{}])[0]
     out = {}
@@ -1302,16 +1307,16 @@ def main(argv=None):
     p.add_argument("--src-prefix", help="the web path the file is served from (default: the path without public/ or static/)")
     p.add_argument("--version", action="version", version="%(prog)s " + VERSION)
     args = p.parse_args(argv)
-    for option in ("--poster", "--src-prefix"):
-        attr = option[2:].replace("-", "_")
+    written = {}
+    for option, value in (("--poster", args.poster), ("--src-prefix", args.src_prefix)):
         try:
-            value, note = web_path_arg(getattr(args, attr), option)
+            written[option], note = web_path_arg(value, option)
         except ValueError as e:
             sys.stderr.write("%s: %s\n" % (p.prog, e))
             return 2
-        setattr(args, attr, value)
         if note:
             sys.stderr.write("%s: %s\n" % (p.prog, note))
+    args.poster, args.src_prefix = written["--poster"], written["--src-prefix"]
 
     path = args.file
     if not os.path.isfile(path):

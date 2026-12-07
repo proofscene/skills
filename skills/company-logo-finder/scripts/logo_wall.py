@@ -6,7 +6,8 @@ width = height * sqrt(ratio) and height = height / sqrt(ratio), where `--height`
 Reads the true size of SVG (viewBox), PNG, JPG, GIF and WebP files from the files themselves, after checking that
 each file is whole (a damaged or cut-off file is named and refused, never sized from a bare header).
 
-Python 3.9+ standard library only. Reads local files only; makes no network requests.
+Python 3.9+ standard library only. Reads local files only and makes no network requests. On Windows it runs Git
+Bash's own cygpath and mount.exe to read --src-prefix as it was typed.
 """
 import argparse
 import glob
@@ -24,7 +25,7 @@ import sys
 import xml.etree.ElementTree as ET
 import zlib
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 
 EPILOG = """exit codes:
   0  the wall was printed
@@ -525,16 +526,23 @@ GIT_BASH_REWRITES = os.name == "nt"  # Git Bash rewrites arguments only on Windo
 WEB_PATH_EXAMPLES = {"--poster": "/media/acme-logo.png", "--src-prefix": "/logos"}
 
 
+def tool_output(argv, timeout=10):
+    """What a program prints when run with this argument list (no shell), within timeout seconds; "" when it cannot
+    run or does not finish in time. Every program this script runs goes through here: Git Bash's own cygpath and
+    mount.exe."""
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False).stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _msys_roots():
     """Where Git Bash (MSYS) puts / on this computer, most certain first: what cygpath says, the folder above $EXEPATH
     (Git Bash sets it to <Git>\\bin), then the usual Git for Windows installs."""
     roots = []
     cygpath = shutil.which("cygpath")
     if cygpath:
-        try:
-            said = subprocess.run([cygpath, "-m", "/"], capture_output=True, text=True, timeout=10).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            said = ""
+        said = tool_output([cygpath, "-m", "/"]).strip()
         if said:
             roots.append(said)
     # these are Windows paths whatever reads them, so they are taken apart with / and \\ alike, never os.path
@@ -556,10 +564,7 @@ def _msys_mounts():
     mount = os.path.join(os.path.dirname(cygpath), "mount.exe") if cygpath else None
     if not mount or not os.path.isfile(mount):
         return []
-    try:
-        table = subprocess.run([mount], capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
+    table = tool_output([mount])
     out = []
     for line in table.splitlines():
         folder, sep, rest = line.partition(" on ")

@@ -867,6 +867,107 @@ def test_a_retry_of_the_password_flow_reuses_its_live_link(run, api, PDF):
     assert len(api.state.proofs) == 1 and len(api.state.jobs) == 1
 
 
+# ---------------------------------------------------------------- a password is tried on the live link before a retry
+# counts as done (SkillSpector's LLM pass on v1.0.2: a protected live link was taken for any password given)
+
+def password_tries(api):
+    """The password forms sent to links: (path, the form, whether an Authorization header went with it)."""
+    return [(p, b.decode(), any(k.lower() == "authorization" for k in h)) for m, p, h, b in api.state.requests
+            if m == "POST" and p.startswith("/p/")]
+
+
+def test_a_send_retry_with_another_password_is_not_taken_for_the_live_link(run, api, PDF):
+    pid = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url).json["proof"]["id"]
+    s = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
+            key="k_ok", base=api.url)
+    assert s.code == 0 and s.json["proof"]["protected"] is True
+    other = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "other-pass",
+                "--expect-sha256", s.json["sha256"], *FAST, key="k_ok", base=api.url)
+    assert other.code == 11 and other.json["error"] == "link_live" and other.json["differs"] == ["password"], other.out
+    assert other.json["password_opens"] is False and "already_attached" not in other.json
+    same = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor",
+               "--expect-sha256", s.json["sha256"], *FAST, key="k_ok", base=api.url)
+    assert same.code == 0 and same.json["already_attached"] is True and same.json["password_opens"] is True, same.out
+    # each password went to the link's own form, never with the key
+    tries = password_tries(api)
+    assert [t[1] for t in tries] == ["password=other-pass", "password=harbor"], tries
+    assert not any(t[2] for t in tries) and len(api.state.jobs) == 1
+
+
+def test_a_reserve_retry_with_another_password_does_not_reuse_the_live_link(run, api, PDF):
+    pid = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url).json["proof"]["id"]
+    assert run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
+               key="k_ok", base=api.url).code == 0
+    other = run("proofscene_proof", "reserve", *ORDER, "--password", "other-pass", key="k_ok", base=api.url)
+    assert other.code == 11 and other.json["reused"] is False and other.json["differs"] == ["password"], other.out
+    same = run("proofscene_proof", "reserve", *ORDER, "--password", "harbor", key="k_ok", base=api.url)
+    assert same.code == 0 and same.json["reused"] is True and same.json["password_opens"] is True, same.out
+    # the retry the docs describe (no password at reserve) still reuses it, and says nothing about a password
+    bare = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url)
+    assert bare.code == 0 and bare.json["reused"] is True and "password_opens" not in bare.json, bare.out
+    assert len(api.state.proofs) == 1
+
+
+def test_a_password_that_could_not_be_tried_is_not_taken_for_the_link_s_own(run, api, PDF):
+    pid = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url).json["proof"]["id"]
+    s = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
+            key="k_ok", base=api.url)
+    api.state.viewer_down = True
+    again = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor",
+                "--expect-sha256", s.json["sha256"], *FAST, key="k_ok", base=api.url)
+    assert again.code == 11 and again.json["differs"] == ["password"] and again.json["password_opens"] is None
+    assert "could not be tried" in again.json["message"]
+    r = run("proofscene_proof", "reserve", *ORDER, "--password", "harbor", key="k_ok", base=api.url)
+    assert r.code == 11 and r.json["differs"] == ["password"] and "could not be tried" in r.json["message"], r.out
+
+
+def test_the_help_says_which_links_with_a_password_a_reserve_reuses(run):
+    """--help said a link with a password was never reused while reserve reuses one once it is live with the request's
+    title and client name (round 8, as SKILL.md says): the help now says what the script does."""
+    r = run("proofscene_proof", "--help")
+    assert r.code == 0 and "never reused" not in r.out
+    for said in ("not live yet", "title and client name", "tried on the link itself"):
+        assert said in " ".join(r.out.split()), said
+    with open(SCRIPT, encoding="utf-8") as fh:
+        head = fh.read().split('"""')[1]
+    assert "reuses a link without a password)" not in head and "password given, if any, opens it" in " ".join(head.split())
+
+
+def test_the_api_and_link_openers_speak_http_and_https_only(tmp_path):
+    from conftest import load
+    import urllib.error
+
+    pp = load("proofscene_proof")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("not for the network", encoding="utf-8")
+    for opener in (pp.API_OPENER, pp.VIEWER_OPENER):
+        for url in (secret.as_uri(), "data:text/plain,hello", "ftp://127.0.0.1/x"):
+            with pytest.raises(urllib.error.URLError):
+                opener.open(url, timeout=2).read()
+
+
+def test_a_request_ends_by_the_wait_s_deadline_and_by_the_client_s_timeout(monkeypatch):
+    from conftest import load
+    import io
+
+    pp = load("proofscene_proof")
+    seen = []
+
+    class Answer(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(pp.API_OPENER, "open", lambda req, timeout: seen.append(timeout) or Answer(b"{}"))
+    c = pp.Client("k_test", 60.0)
+    c.call("GET", "/api/v1/me")
+    c.call("GET", "/api/v1/me", deadline=time.monotonic() + 5)
+    c.call("GET", "/api/v1/me", deadline=time.monotonic() - 1)
+    assert seen[0] == 60.0 and 4.0 < seen[1] <= 5.0 and seen[2] == 0.1, seen
+
+
 def test_a_live_link_keeps_the_values_the_api_fills_in(run, api, PDF):
     # (production publishes a reserved link with the proof sheet's name when it has no title, keeps its product type,
     # and records the PDF's name and size: the stand-in does the same)

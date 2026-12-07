@@ -7,6 +7,12 @@ WebP pictures embedded as data: in <image>), CSS @import, url() to anything but 
 behaviors, and animation that rewrites a link or a handler are all removed. A DTD or entities make the file refused.
 Text inside the file is kept as drawing data only.
 
+The file's own style sheet styles the file's own drawing, also inlined in a page: the root <svg> gets the class
+ps-<10 hex digits> (from a hash of the clean file), every rule is scoped to that root and what it holds, :root means
+that root, and @keyframes names carry the same suffix. So `.st0`, `path` or `body` in one logo never reaches the page
+or another logo beside it, and the logo draws as it did. Declarations that would lift the logo's box out of its place
+in the page (position, its offsets, z-index) are removed; they draw nothing.
+
 find_logo.py and svg_recolor.py use this module; it also runs on its own:
 
   python3 svg_sanitize.py logo.svg logo.clean.svg
@@ -17,6 +23,7 @@ import argparse
 import base64
 import collections
 import functools
+import hashlib
 import html
 import math
 import re
@@ -24,7 +31,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 SVG_NS = "http://www.w3.org/2000/svg"
 XLINK_NS = "http://www.w3.org/1999/xlink"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
@@ -111,6 +118,9 @@ CSS_FUNCTIONS = {"rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "ok
                  "drop-shadow", "grayscale", "hue-rotate", "invert", "opacity", "saturate", "sepia"}
 CSS_KEEP_AT = {"media", "supports"}
 CSS_KEYFRAMES = {"keyframes", "-webkit-keyframes"}
+# what would lift an inlined logo's box out of its place in the page, over the page's own text and controls; no SVG
+# shape is drawn by them (inset-* too)
+PAGE_LAYOUT = {"position", "top", "right", "bottom", "left", "inset", "z-index"}
 _INVISIBLE_RE = re.compile("[\\x00-\\x20\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u2028\\u2029\\u2060\\ufeff]+")
 _SCRIPTY_RE = re.compile(r"(?:java|vb|live)script:|data:(?!image/(?:png|jpe?g|gif|webp)[;,])|expression\(|@import|"
                          r"-moz-binding|behavior:|binding:")
@@ -236,7 +246,7 @@ def sanitize_declarations(text):
         prop = prop.strip().lower()
         value = value.strip()
         if (not re.fullmatch(r"-?[a-z][a-z0-9-]*", prop) or prop in ("behavior", "-moz-binding", "binding", "src")
-                or not value or not _safe_css_value(value)):
+                or prop in PAGE_LAYOUT or prop.startswith("inset-") or not value or not _safe_css_value(value)):
             removed += 1
             continue
         kept.append("%s:%s" % (prop, value))
@@ -343,6 +353,182 @@ def sanitize_stylesheet(text, _depth=0):
         if clean:
             out.append("%s{%s}" % (prelude, clean))
     return "".join(out), removed
+
+
+# ---------------------------------------------------------------- the style sheet keeps to its own drawing
+
+# A <style> inside an SVG inlined in a page is a style sheet of the whole page: its `.st0` reaches every other logo's
+# .st0, its `path` every path on the page, its `body` and `:root` the page itself. So every rule is scoped to the file
+# it came from: the root <svg> carries the class SCOPE (ps- and 10 hex digits of the clean file's sha256), and each
+# selector S becomes ".SCOPE S" (S inside the root) and, when S's first part can be the root itself and goes on to
+# children or descendants only, "S.SCOPE ..." (S starting at the root). Every element either form selects is the root
+# or inside it, in the file on its own and inlined alike; every rule gains the same one class of specificity, so the
+# order in which the file's own rules apply is unchanged.
+SCOPE_RE = re.compile(r"ps-[0-9a-f]{10}")
+_SCOPE_MARK = "ps-0000000000"  # stands in for the scope while the clean file's hash is taken
+_TYPE_RE = re.compile(r"\*|[A-Za-z][\w-]*")
+
+
+def _first_compound(selector):
+    """(first compound, combinator after it: "" when there is none, " ", ">", "+", "~" or "|", the rest) of one
+    complex selector; brackets, parentheses and quotes are stepped over."""
+    depth, quote, i = 0, None, 0
+    while i < len(selector):
+        ch = selector[i]
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        elif depth == 0 and (ch.isspace() or ch in ">+~" or selector.startswith("||", i)):
+            break
+        i += 1
+    rest = selector[i:].lstrip()
+    return selector[:i], (rest[0] if rest[:1] in (">", "+", "~", "|") else " ") if rest else "", rest
+
+
+def _root_is_scope(selector, scope):
+    """The selector with :root (outside quotes and brackets) written as .SCOPE: in the file on its own :root is the
+    root <svg>, and inlined it is to stay so, never the page's <html>."""
+    out, depth, quote, i = [], 0, None, 0
+    while i < len(selector):
+        ch = selector[i]
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth = max(0, depth - 1)
+        elif (ch == ":" and not depth and selector[i:i + 5].lower() == ":root"
+              and not re.match(r"[\w-]", selector[i + 5:i + 6]) and selector[i - 1:i] != ":"):
+            out.append("." + scope)
+            i += 5
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _has_class(compound, name):
+    return re.search(r"\.%s(?![\w-])" % re.escape(name), compound) is not None
+
+
+def scope_selector(selector, scope):
+    """The selectors that select, inlined, exactly what one selector selects in the file on its own: nothing outside
+    the root <svg>, which carries the class `scope`. A selector already kept inside (its first part holds the class and
+    goes on to children or descendants only) stays as it is, so cleaning a clean file changes nothing."""
+    selector = _root_is_scope(selector.strip(), scope)
+    first, comb, rest = _first_compound(selector)
+    if not first:
+        return []
+    if _has_class(first, scope) and comb in ("", " ", ">"):
+        return [selector]
+    out = [".%s %s" % (scope, selector)]
+    kind = _TYPE_RE.match(first)
+    if comb in ("", " ", ">") and "|" not in first and (not kind or kind.group().lower() in ("*", "svg")):
+        at = kind.end() if kind else 0
+        out.append(first[:at] + "." + scope + first[at:] + (" " + rest if rest else ""))
+    return out
+
+
+def _keyframe_names(css, scope):
+    """{name: scoped name} for each @keyframes of a clean style sheet (inside @media and @supports too) whose name does
+    not end with the scope yet."""
+    names = {}
+    for prelude, body in _css_blocks(css or ""):
+        m = re.match(r"@(-webkit-)?keyframes\s+([A-Za-z0-9_-]+)\s*$", prelude.strip(), re.I)
+        if m and not m.group(2).endswith("-" + scope):
+            names[m.group(2)] = "%s-%s" % (m.group(2), scope)
+        elif prelude.startswith("@") and body is not None:
+            names.update(_keyframe_names(body, scope))
+    return names
+
+
+def _rename_animations(decls, names):
+    """A declaration block with the animation names it uses renamed (animation and animation-name)."""
+    if not names or "animation" not in decls.lower():
+        return decls
+    pattern = re.compile(r"(?<![\w-])(%s)(?![\w-])" % "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)))
+    out = []
+    for decl in _split_top(decls, ";"):
+        prop, sep, value = decl.partition(":")
+        if sep and prop.strip().lower() in ("animation", "animation-name", "-webkit-animation", "-webkit-animation-name"):
+            decl = prop + sep + pattern.sub(lambda m: names[m.group(1)], value)
+        out.append(decl)
+    return ";".join(out)
+
+
+def scope_stylesheet(css, scope, names, deadline=None):
+    """A clean style sheet with every rule scoped (scope_selector), inside @media and @supports too, its @keyframes
+    named with names ({name: scoped name}) and the animations that use them renamed to match. A rule whose selector
+    list holds an empty selector stays out, as a browser drops the whole rule for it."""
+    out = []
+    for n, (prelude, body) in enumerate(_css_blocks(css or "")):
+        if n % TIME_CHECK_EVERY == 0:
+            _in_time(deadline)
+        if body is None:
+            continue
+        if prelude.startswith("@"):
+            m = re.match(r"(@(?:-webkit-)?keyframes\s+)([A-Za-z0-9_-]+)\s*$", prelude.strip(), re.I)
+            if m:
+                out.append("%s%s{%s}" % (m.group(1), names.get(m.group(2), m.group(2)), body))
+            else:
+                inner = scope_stylesheet(body, scope, names, deadline)
+                if inner:
+                    out.append("%s{%s}" % (prelude, inner))
+            continue
+        scoped = [scope_selector(part, scope) for part in _split_top(prelude, ",")]
+        if scoped and all(scoped):
+            out.append("%s{%s}" % (",".join(s for each in scoped for s in each), _rename_animations(body, names)))
+    return "".join(out)
+
+
+def unscoped(selector):
+    """One selector of a scoped sheet as the file wrote it, for readers that look a rule up by its plain class or id:
+    ".ps-<hash> .st0" and ".ps-<hash>.st0" are ".st0" again."""
+    return re.sub(r"^\.ps-[0-9a-f]{10}(?:\s+|(?=[.#:\[]))", "", selector.strip())
+
+
+def scope_styles(root, deadline=None):
+    """Scope the clean SVG's style sheets to it (see SCOPE_RE): the root gets the class ps-<hash>, the hash of the clean
+    file written with a stand-in scope, so the same drawing always gets the same scope and a file cleaned again keeps
+    it. A file with no style sheet is left as it is."""
+    sheets = [el for el in root.iter() if local_name(el) == "style" and (el.text or "").strip()]
+    if not sheets:
+        return root
+    classes = (root.get("class") or "").split()
+    old = [c for c in classes if SCOPE_RE.fullmatch(c)]
+    styled = [el for el in root.iter() if el.get("style")]
+
+    def marked(text):
+        for token in old:
+            text = text.replace(token, _SCOPE_MARK)
+        return text
+
+    for el in sheets:
+        el.text = marked(el.text)
+    names = {}
+    for el in sheets:
+        names.update(_keyframe_names(el.text, _SCOPE_MARK))
+    for el in sheets:
+        el.text = scope_stylesheet(el.text, _SCOPE_MARK, names, deadline)
+    for el in styled:
+        el.set("style", _rename_animations(marked(el.get("style")), names))
+    root.set("class", " ".join([c for c in classes if c not in old] + [_SCOPE_MARK]))
+    scope = "ps-" + hashlib.sha256(serialize(root).encode("utf-8")).hexdigest()[:10]
+    for el in sheets:
+        el.text = el.text.replace(_SCOPE_MARK, scope)
+    for el in styled:
+        el.set("style", el.get("style").replace(_SCOPE_MARK, scope))
+    root.set("class", root.get("class").replace(_SCOPE_MARK, scope))
+    return root
 
 
 # ---------------------------------------------------------------- sizes
@@ -1543,7 +1729,7 @@ def serialize(root):
 def sanitize_tree(root, deadline=None):
     """Return (clean root, info) for a parsed SVG root; SvgTimeLimit past the deadline (time.monotonic())."""
     count = _Counter(deadline)
-    clean = _copy(root, count)
+    clean = scope_styles(_copy(root, count), deadline)
     box = parse_viewbox(clean.attrib.get("viewBox"))
     if box is None:
         if "viewBox" in clean.attrib:

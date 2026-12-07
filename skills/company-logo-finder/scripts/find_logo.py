@@ -44,7 +44,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import svg_sanitize  # noqa: E402  (the sibling module in this folder)
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 API_BASE = "https://proofscene.com"
 REF = "skill-logo-finder"
 USER_AGENT = "Mozilla/5.0 (compatible; proofscene-skills/%s; +https://github.com/proofscene/skills)" % VERSION
@@ -1216,7 +1216,7 @@ def _css_rules(text):
 
 
 def _style_rules(root):
-    """Paint set by a <style> element for a class or an id (.st0{fill:#fff})."""
+    """Paint set by a <style> element for a class or an id (.st0{fill:#fff}), its scope taken off (svg_sanitize)."""
     by_selector = {}
     for el in root.iter():
         if svg_sanitize._split(el.tag)[1] != "style" or not el.text:
@@ -1228,7 +1228,7 @@ def _style_rules(root):
                 if v.strip():
                     decls[k.strip().lower()] = v.strip()
             for sel in selectors.split(","):
-                sel = sel.strip()
+                sel = svg_sanitize.unscoped(sel)
                 if re.fullmatch(r"[.#][\w-]+", sel):
                     by_selector.setdefault(sel, {}).update(decls)
     return by_selector

@@ -7,7 +7,8 @@ Commands:
   wait      follow a sent proof until it is read (queued, running, syncing -> ready or error)
   publish   publish a read proof on a new or reserved link, with an optional title, client name and password
   reserve   reserve a link before the proof exists (order systems: a retry with the same --slug, title, client name
-            and product type reuses a link without a password)
+            and product type reuses its link; a link with a password once it is live, when the retry gives its title
+            and client name, and the password given, if any, opens it)
   get       read one link by its id (prf_...) or its link code
   list      list the workspace's links, newest first
 
@@ -33,7 +34,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 API_BASE = "https://proofscene.com"
 REF = "skill-print-proof"
 USER_AGENT = "proofscene-skills/%s (+https://github.com/proofscene/skills)" % VERSION
@@ -66,9 +67,10 @@ EPILOG = """exit codes:
   11  409 conflict (slug_taken, job_not_ready, publish_in_studio, name_required, ...; link_attached when send
       --proof-id names a link whose earlier proof is not live yet: "published": false; link_live when that link is
       live and this send is not proven the same: --expect-sha256 missing or not this file's sha256, or a
-      --password, --title or --client the live link does not have; "differs" says which), or reserve
-      found the link code taken by a link with another title, client name, product type or password, or by a link
-      with a password, which is never reused ("differs" and "fix")
+      --password, --title or --client the live link does not have, a password tried on the link itself; "differs"
+      says which), or reserve found the link code taken by a link with another title, client name, product type or
+      password, or by a link with a password that is not live yet, or whose title and client name this request
+      leaves out ("differs" and "fix")
   12  404 not found
   13  400, 411, 415 or 422 refused (the message says why)
   14  502 or 503: try again in a minute
@@ -119,6 +121,8 @@ MESSAGES = {
     "link_live_settings": "The live link's %s %s not match this send: publish the first send's job again with the "
                           "settings you want (publish <job> --proof-id <prf_...> with them; it updates the live link), "
                           "or change them in the 3D Proof Studio.",
+    "password_untried": "The live link has a password, and this one could not be tried on it just now (no answer "
+                        "from the link), so it is not taken for the link's own: run this again in a minute.",
     "link_attached_unread":"A proof sent earlier is already on this reserved link, and the link could not be read to "
                             "see whether it is live. Read it with get %s; when it is not live, finish the earlier proof "
                             "with the next command its first send printed, or delete it in the 3D Proof Studio "
@@ -283,7 +287,21 @@ class SameOriginRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-API_OPENER = urllib.request.build_opener(SameOriginRedirects)
+def http_opener(*handlers):
+    """An opener for http and https addresses only (no file:, ftp: or data:), with the environment's proxy settings, as
+    urllib's own opener is without its file, FTP and data handlers; the handlers given are added (a redirect policy)."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(), urllib.request.HTTPHandler(),
+                    urllib.request.HTTPSHandler(), urllib.request.HTTPDefaultErrorHandler(),
+                    urllib.request.HTTPErrorProcessor()) + handlers:
+        opener.add_handler(handler)
+    return opener
+
+
+# the API: redirects followed on the same address only; a link's own password form: no redirect followed (the
+# viewer answers a right password with one)
+API_OPENER = http_opener(SameOriginRedirects())
+VIEWER_OPENER = http_opener()
 MAX_JSON_DEPTH = 64  # an API answer nests a few levels; one nested deeper is not an answer (and would exhaust the stack)
 
 
@@ -309,7 +327,9 @@ class Client:
         self.timeout = timeout
         self.base = api_base(key)
 
-    def call(self, method, path, body=None, content_type=None, query=None, timeout=None):
+    def call(self, method, path, body=None, content_type=None, query=None, deadline=None):
+        """One API request, held to the client's --timeout and, when a deadline (time.monotonic()) is given, ending by
+        it (a wait's own end)."""
         url = self.base + path + ("?" + urllib.parse.urlencode(query) if query else "")
         headers = {"Authorization": "Bearer " + self.key, "Accept": "application/json", "User-Agent": USER_AGENT}
         data = None
@@ -321,8 +341,9 @@ class Client:
                 data = json.dumps(body).encode("utf-8")
                 headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        seconds = self.timeout if deadline is None else max(0.1, min(self.timeout, deadline - time.monotonic()))
         try:
-            with API_OPENER.open(req, timeout=timeout or self.timeout) as res:
+            with API_OPENER.open(req, timeout=seconds) as res:
                 raw = res.read(4 * 1024 * 1024)
         except urllib.error.HTTPError as e:
             try:
@@ -443,6 +464,37 @@ def asks_password(page):
     return bool(re.search(r"<input\b[^<>]*\btype\s*=\s*[\"']?password\b", page or "", re.I))
 
 
+def password_opens(url, password, timeout, base=None):
+    """Whether this password opens the published link, tried as the link's own password form sends it: True when the
+    viewer lets it in (302 to the proof), False when it answers with its password form again (401), None when that
+    could not be found out (not a link on proofscene.com, no answer, another answer such as 429 after too many tries).
+    Only the password goes, to the link itself: no key, and no cookie is kept."""
+    if not isinstance(url, str) or not url.startswith(("https://", "http://")) or not password:
+        return None
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if (base or api_base()) == API_BASE and not (url.startswith("https://") and (host == "proofscene.com" or host.endswith(".proofscene.com"))):
+        return None
+    form = urllib.parse.urlencode({"password": password}).encode("utf-8")
+    req = urllib.request.Request(url, data=form, method="POST", headers={
+        "User-Agent": USER_AGENT, "Accept": "text/html", "Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with VIEWER_OPENER.open(req, timeout=timeout):
+            return None  # (a 2xx: not how the viewer answers a password)
+    except urllib.error.HTTPError as e:
+        try:
+            if e.code == 302:
+                return True
+            if e.code == 401:
+                return False if asks_password(e.read(512 * 1024).decode("utf-8", errors="replace")) else None
+            return None
+        except NETWORK_ERRORS:
+            return None
+        finally:
+            e.close()
+    except NETWORK_ERRORS + (ValueError,):
+        return None
+
+
 # ---------------------------------------------------------------- commands
 
 def cmd_me(c, args):
@@ -461,18 +513,21 @@ def cmd_me(c, args):
 def read_pdf(path):
     """Open the file once, check its size on that handle and read at most 32 MB + 1 byte (a file that grows after the
     check is still caught)."""
+    opened = False
     try:
-        fh = open(path, "rb")
+        with open(path, "rb") as fh:
+            opened = True
+            info = os.fstat(fh.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None, emit({"error": "file_not_found", "message": "%s is not a file" % path}, "input")
+            if info.st_size > PDF_MAX:
+                return None, emit({"error": "too_large", "size": info.st_size, "max": PDF_MAX,
+                                   "message": MESSAGES["too_large"]}, "too_large")
+            data = fh.read(PDF_MAX + 1)
     except OSError:
+        if opened:
+            raise  # (a file that opened and then could not be read is not a missing file)
         return None, emit({"error": "file_not_found", "message": "%s: file not found" % path}, "input")
-    with fh:
-        info = os.fstat(fh.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            return None, emit({"error": "file_not_found", "message": "%s is not a file" % path}, "input")
-        if info.st_size > PDF_MAX:
-            return None, emit({"error": "too_large", "size": info.st_size, "max": PDF_MAX,
-                               "message": MESSAGES["too_large"]}, "too_large")
-        data = fh.read(PDF_MAX + 1)
     if len(data) > PDF_MAX:
         return None, emit({"error": "too_large", "size": len(data), "max": PDF_MAX, "message": MESSAGES["too_large"]},
                           "too_large")
@@ -509,8 +564,7 @@ def poll(c, job_id, timeout, interval):
             return last or {"id": job_id, "status": "unknown"}, True
         try:
             # no single request may run past the deadline
-            last = need_job(c.call("GET", "/api/v1/jobs/" + urllib.parse.quote(job_id, safe=""),
-                                   timeout=max(0.1, min(c.timeout, left))))
+            last = need_job(c.call("GET", "/api/v1/jobs/" + urllib.parse.quote(job_id, safe=""), deadline=deadline))
             answered, misses = True, 0
         except ApiError as e:
             if e.status < 500 or not answered or misses >= NETWORK_RETRIES:
@@ -751,7 +805,8 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
     proof's state). Success (exit 0) only when the link is live with this same PDF and these same settings: the API
     keeps no hash of a PDF, so the caller proves it is the same with --expect-sha256 (the sha256 the first send printed),
     and the link's recorded size agrees (its file name may differ: the same bytes can go up under a new temp name); a
-    password, title or client name this send gives must be the live link's. Anything else exits 11: link_live (live, with what differs) or link_attached (not live yet)."""
+    password, title or client name this send gives must be the live link's (a password is tried on the link itself:
+    password_opens). Anything else exits 11: link_live (live, with what differs) or link_attached (not live yet)."""
     proof_id = args.proof_id
     try:
         proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(proof_id, safe="")))
@@ -762,14 +817,23 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
         differs = []
         if not (sent_sha256 and expect == sent_sha256 and proof.get("file_size") == sent_size):
             differs.append("pdf")
-        if args.password and proof.get("protected") is False:
-            differs.append("password")
+        opens = None
+        if args.password:
+            # (a link that says it has no password cannot be the one this password was given to)
+            opens = False
+            if proof.get("protected") is not False:
+                opens = password_opens(proof.get("url"), args.password, c.timeout, c.base)
+            if opens is not True:
+                differs.append("password")
         for name, field in (("title", "title"), ("client", "client_name")):
             if vars(args).get(name) and not _same_text(vars(args)[name], proof.get(field), 120):
                 differs.append(name)
         if not differs:
-            return emit({"already_attached": True, "published": True, "proof": proof_out(proof),
-                         "message": MESSAGES["link_attached"]})
+            out = {"already_attached": True, "published": True, "proof": proof_out(proof),
+                   "message": MESSAGES["link_attached"]}
+            if args.password:
+                out["password_opens"] = True
+            return emit(out)
         message = []
         if "pdf" in differs:
             message.append(MESSAGES["link_live"] + ("" if sent_sha256 else MESSAGES["link_live_by_address"]))
@@ -777,9 +841,13 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
         if names:
             listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
             message.append(MESSAGES["link_live_settings"] % (listed, "does" if len(names) == 1 else "do"))
-        return emit({"error": "link_live", "status": 409, "published": True, "differs": differs,
-                     "proof": proof_out(proof), "studio_url": STUDIO_URL + "?ref=" + REF, "message": " ".join(message)},
-                    "conflict")
+        out = {"error": "link_live", "status": 409, "published": True, "differs": differs, "proof": proof_out(proof),
+               "studio_url": STUDIO_URL + "?ref=" + REF, "message": " ".join(message)}
+        if args.password:
+            out["password_opens"] = opens
+            if opens is None:
+                out["message"] += " " + MESSAGES["password_untried"]
+        return emit(out, "conflict")
     # (the API gives no job id from a link: the first send's own answer carries it)
     if proof is None:
         message = MESSAGES["link_attached_unread"] % proof_id
@@ -854,7 +922,7 @@ def cmd_reserve(c, args):
     except ApiError as e:
         if e.code == "slug_taken" and args.slug and not args.no_reuse:
             proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(args.slug, safe="")))
-            return reuse(args, proof_out(proof), is_live(proof))
+            return reuse(args, proof_out(proof), is_live(proof), c)
         return fail(e)
     return emit({"reserved": True, "reused": False, "proof": proof_out(need_proof(res))})
 
@@ -870,14 +938,15 @@ def _same_text(value, stored, cap, live=False):
     return norm(value) == norm(stored)
 
 
-def reuse(args, proof, live=False):
+def reuse(args, proof, live=False, c=None):
     """A taken --slug is reused only when the link is the one this request describes: the same title, client name and
     product type, and no password (a retry of the same reserve). On a live link a value the request leaves out is not
     compared (publishing fills it), except on a link with a password: that one is reused only when it is live and this
-    request gives both its title and client name, matching (and a product type, when given, matching too). Its
-    password cannot be compared, but such a link is the earlier run's own result (the password given at publish, as
-    documented); a request that leaves the title or client out never gets it. Anything else stops (exit 11), so a link
-    code is never shared across orders, products or clients by accident.
+    request gives both its title and client name, matching (and a product type, when given, matching too), and a
+    password the request gives opens it (tried on the link itself: password_opens). Such a link is the earlier run's
+    own result (the password given at publish, as documented); a request that leaves the title or client out never
+    gets it. Anything else stops (exit 11), so a link code is never shared across orders, products or clients by
+    accident.
 
     The API has no route to change a link before its proof is published; title, client name and password are set
     when the proof is published onto the link (publish or send --publish with --proof-id).
@@ -889,17 +958,25 @@ def reuse(args, proof, live=False):
                                              ("product_type", "product_type", 60))
                if (name in must_give and not (vars(args).get(name) or "").strip())
                or not _same_text(vars(args).get(name), proof.get(field), cap, live)]
+    opens = None
     if protected:
         if differs or not live:
             differs.append("password")
+        elif args.password:
+            opens = password_opens(proof.get("url"), args.password, c.timeout if c else 60.0, c.base if c else None)
+            if opens is not True:
+                differs.append("password")
     elif args.password:
         differs.append("password")
     if not differs:
-        return emit({"reserved": True, "reused": True, "published": live, "proof": proof,
-                     "message": ("This order's link is already live with its 3D proof and its password, so it was "
-                                 "reused (no second link)." if protected else
-                                 "A link with this code already exists for this same request, so it was reused (no "
-                                 "second link).")})
+        out = {"reserved": True, "reused": True, "published": live, "proof": proof,
+               "message": ("This order's link is already live with its 3D proof and its password, so it was reused (no "
+                           "second link)." if protected else
+                           "A link with this code already exists for this same request, so it was reused (no second "
+                           "link).")}
+        if opens:
+            out["password_opens"] = True
+        return emit(out)
     out = {"reserved": False, "reused": False, "proof": proof, "error": "link_differs", "differs": differs}
     names = [{"title": "title", "client": "client name", "product_type": "product type", "password": "password"}[d]
              for d in differs]
@@ -908,8 +985,10 @@ def reuse(args, proof, live=False):
         get_args, get_line = command(["get", proof["id"]])
         out.update({"message": "A link with this code already exists and has a password. A link with a password is "
                                "reused only when it is already live and this request gives its title and client name "
-                               "(and, when given, its product type), matching: its password cannot be compared. So "
-                               "nothing was reused and nothing was changed.",
+                               "(and, when given, its product type), matching, and a password given opens it. So "
+                               "nothing was reused and nothing was changed." +
+                               (" " + MESSAGES["password_untried"] if args.password and live and opens is None
+                                and differs == ["password"] else ""),
                     "fix": "Reserve with another --slug, or read the existing link as it is with get: " + get_line,
                     "fix_args": get_args})
     elif "product_type" in differs:

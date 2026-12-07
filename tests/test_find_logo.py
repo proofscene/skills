@@ -1024,6 +1024,144 @@ def test_clean_svg_keeps_safe_links_paint_and_harmless_animation():
         assert keep in text, keep
 
 
+# ---------------------------------------------------------------- a logo's style sheet styles only that logo
+
+SS = fl.svg_sanitize
+# rules a logo file may carry that, inlined in a page, would reach the page or another logo (the A.I.G and
+# SkillSpector reports on v1.0.2: body{display:none} beside a rectangle passed as a clean, drawing logo)
+REACHING_OUT = ["body{display:none}", "html,body{visibility:hidden}", ":root{filter:invert(1)}", "*{opacity:0}",
+                "path{fill:#fff}", ".st0{fill:#f00}", "#mark{fill:#f00}", "div{display:none}", "svg + div{display:none}",
+                "svg ~ *{display:none}", "svg{color:red}", "svg > g{opacity:.5}", "a:hover{fill:red}",
+                "[data-x] path{fill:red}", ":is(body, html) *{display:none}", ":not(svg){display:none}",
+                "@media (prefers-color-scheme: dark){path{fill:#fff} body{background:#000}}",
+                "@supports (display:grid){.st0{fill:#f00}}", "svg:has(+ div){outline:9px solid red}"]
+
+
+def scoped_rules(clean):
+    """(scope class, [(selector, body)]) of a clean SVG's style sheets, @media and @supports opened."""
+    root = ET.fromstring(clean)
+    scope = [c for c in (root.get("class") or "").split() if SS.SCOPE_RE.fullmatch(c)]
+    rules = []
+    for el in root.iter():
+        if el.tag.endswith("}style"):
+            for selectors, body, _ in SS.style_rules(el.text or ""):
+                rules += [(s.strip(), body) for s in SS._split_top(selectors, ",")]
+    return scope, rules
+
+
+@pytest.mark.parametrize("css", REACHING_OUT)
+def test_every_rule_of_a_clean_svg_selects_only_inside_its_own_root(css):
+    clean, info = fl.clean_svg((SVG_HEAD + "<style>%s</style><rect class=\"st0\" width=\"10\" height=\"10\"/></svg>"
+                                % css).encode("utf-8"))
+    assert clean is not None, info
+    scope, rules = scoped_rules(clean)
+    assert len(scope) == 1 and rules, (clean, scope)
+    for selector, _ in rules:
+        # the first part carries the root's own class and the rest goes down into it: nothing it selects is outside
+        first, comb, _ = SS._first_compound(selector)
+        assert re.search(r"\.%s(?![\w-])" % scope[0], first) and comb in ("", " ", ">"), (css, selector)
+        assert ":root" not in selector.lower(), selector
+
+
+def host_page(*logos):
+    """An HTML page as a tree, with a div.st0, a path and a div#mark of its own, and the logos inlined after them."""
+    page = ET.fromstring('<html><body><div class="st0"/><path id="pagepath"/><div id="mark"/></body></html>')
+    for logo in logos:
+        page.find("body").append(ET.fromstring(logo))
+    return page
+
+
+def test_an_inlined_logo_leaves_the_page_and_the_logo_beside_it_as_they_are():
+    red = SVG_HEAD + ("<style>.st0{fill:#ff0000}path{stroke:#ff0000}#mark{opacity:.5}body{display:none}"
+                      ":root{filter:invert(1)}*{color:#ff0000}</style><path class=\"st0\" d=\"M0 0h9v9H0z\"/></svg>")
+    blue = SVG_HEAD + "<style>.st0{fill:#0000ff}</style><path class=\"st0\" d=\"M0 0h9v9H0z\"/></svg>"
+    clean_red, clean_blue = fl.clean_svg(red.encode())[0], fl.clean_svg(blue.encode())[0]
+    page = host_page(clean_red, clean_blue)
+    styles = SS.Styles(page)
+    for el in page.iter():
+        if not el.tag.startswith("{"):  # the page's own elements: html, body, div.st0, path, div#mark
+            got = {k: v for k, v in styles.declared(el).items() if k not in ("class", "id")}
+            assert got == {}, (el.tag, el.attrib, got)
+    logo_red, logo_blue = [el for el in page.iter() if el.tag.endswith("}svg")]
+    assert styles.declared(logo_red.find("{http://www.w3.org/2000/svg}path"))["fill"] == "#ff0000"
+    assert styles.declared(logo_blue.find("{http://www.w3.org/2000/svg}path"))["fill"] == "#0000ff"
+    # :root is the logo's own root, inlined as on its own
+    assert styles.declared(logo_red)["filter"] == "invert(1)" and "filter" not in styles.declared(logo_blue)
+
+
+CASCADES = [
+    "<style>.a{fill:#111111}#p{fill:#222222}path{fill:#333333}</style><path id=\"p\" class=\"a\" d=\"M0 0h9v9H0z\"/>",
+    "<style>path{fill:#111111}.a{fill:#222222}</style><path class=\"a\" d=\"M0 0h9v9H0z\"/><path d=\"M1 1h2v2H1z\"/>",
+    "<style>.a{fill:#111111!important}#p{fill:#222222}</style><path id=\"p\" class=\"a\" style=\"fill:#333333\" "
+    "d=\"M0 0h9v9H0z\"/>",
+    "<style>g .a{fill:#111111}.a{fill:#222222}svg > g > .a{stroke:#333333}</style><g><path class=\"a\" "
+    "d=\"M0 0h9v9H0z\"/></g>",
+    "<style>*{fill:#111111}svg{fill:#222222}g{fill:#333333}</style><g><path d=\"M0 0h9v9H0z\"/></g>",
+    "<style>.a{fill:#111111}@media (prefers-color-scheme: dark){.a{fill:#eeeeee}}</style>"
+    "<path class=\"a\" fill=\"#999999\" d=\"M0 0h9v9H0z\"/>",
+    "<style>.st0{fill:#00AEEF}.st1{fill:#FFFFFF}.st0.st1{fill:#123456}</style><path class=\"st0\" d=\"M0 0h9v9H0z\"/>"
+    "<path class=\"st0 st1\" d=\"M1 1h2v2H1z\"/><path class=\"st1\" d=\"M3 3h2v2H3z\"/>",
+]
+
+
+def unscoped_tree(svg):
+    """The same SVG cleaned as v1.0.2 cleaned it: its style sheets as written (no scope)."""
+    count = SS._Counter()
+    return SS._copy(SS.parse_svg(svg), count)
+
+
+@pytest.mark.parametrize("body", CASCADES + [open(os.path.join(ROOT, "tests", "fixtures", "logos", n), encoding="utf-8")
+                                             .read() for n in ("airbnb.com.svg", "stripe.com.svg", "hubspot.com.svg",
+                                                               "notion.com.svg", "mailchimp.com.svg")])
+def test_scoping_keeps_what_every_element_of_the_logo_declares(body):
+    svg = body if body.lstrip().startswith(("<svg", "<?xml")) else SVG_HEAD + body + "</svg>"
+    before = unscoped_tree(svg)
+    after = SS.scope_styles(unscoped_tree(svg))
+    old, new = SS.Styles(before), SS.Styles(after)
+    for el_old, el_new in zip(before.iter(), after.iter()):
+        for conditional in (False, True):
+            want = {k: v for k, v in old.declared(el_old, conditional).items() if k != "class"}
+            got = {k: v for k, v in new.declared(el_new, conditional).items() if k != "class"}
+            assert got == want, (el_old.tag, el_old.attrib, conditional)
+
+
+def test_cleaning_a_clean_svg_keeps_its_scope_and_another_drawing_gets_another():
+    svg = (SVG_HEAD + "<style>.a{fill:#123456;animation:spin 1s}@keyframes spin{to{opacity:.5}}"
+           "@media (prefers-color-scheme: dark){.a{fill:#fff}}</style><path class=\"a\" d=\"M0 0h9v9H0z\" "
+           "style=\"animation-name:spin\"/></svg>")
+    once = fl.clean_svg(svg.encode())[0]
+    assert fl.clean_svg(once)[0] == once and fl.clean_svg(fl.clean_svg(once)[0])[0] == once
+    scope = scoped_rules(once)[0][0]
+    text = once.decode()
+    # the keyframes and both places that use them carry the scope: another logo's "spin" is another animation
+    assert "@keyframes spin-%s{" % scope in text and text.count("spin-%s" % scope) == 3, text
+    other = fl.clean_svg(svg.replace("#123456", "#654321").encode())[0]
+    assert scoped_rules(other)[0][0] != scope
+
+
+def test_a_logo_cannot_lift_itself_over_the_page():
+    svg = (SVG_HEAD + "<style>svg{position:fixed;top:0;left:0;inset:0;inset-block-start:0;z-index:99999;fill:#123456}"
+           "</style><path d=\"M0 0h9v9H0z\" style=\"position:absolute;right:0;bottom:0;z-index:9\"/></svg>")
+    clean, info = fl.clean_svg(svg.encode())
+    text = clean.decode()
+    for gone in ("position", "top:", "left:", "right:", "bottom:", "inset", "z-index"):
+        assert gone not in text, (gone, text)
+    assert "fill:#123456" in text and info["removed_unsafe"] == 10 and info["draws"]
+
+
+def test_a_rule_a_browser_drops_for_an_empty_selector_stays_dropped():
+    svg = (SVG_HEAD + "<style>> g, .st0{fill:#111111}.st0,{fill:#222222}.st0{stroke:#333333}</style>"
+           "<path class=\"st0\" d=\"M0 0h9v9H0z\"/></svg>")
+    text = fl.clean_svg(svg.encode())[0].decode()
+    assert "#111111" not in text and "#222222" not in text and "stroke:#333333" in text, text
+
+
+def test_light_logos_drawn_with_classes_are_still_read_as_light():
+    white = SVG_HEAD + "<style>.st0{fill:#FFFFFF}</style><path class=\"st0\" d=\"M0 0h9v9H0z\"/></svg>"
+    clean, checks = fl.check_file(white.encode(), "svg")
+    assert clean is not None and checks["light"] is True, checks
+
+
 def test_outside_links_in_a_are_removed_but_the_drawing_stays():
     clean, info = fl.clean_svg((SVG_HEAD + '<a href="https://stripe.com/"><path d="M0 0h1v1H0z"/></a></svg>').encode())
     assert info["removed_unsafe"] == 1

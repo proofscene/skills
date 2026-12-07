@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Needs network access to the company's website and proofscene.com. Works on its own, with the Proofscene MCP server (https://proofscene.com/api/mcp, no sign-in) or with a Proofscene API key in PROOFSCENE_API_KEY. Python 3.9+ for the bundled scripts."
 metadata:
   author: Proofscene
-  version: "1.0.2"
+  version: "1.0.3"
   homepage: "https://proofscene.com/tools/logo-finder/"
 ---
 
@@ -88,7 +88,8 @@ in one step, so a project never holds half a logo.
   brand's mark, a photo or a social share picture.
 - The script saves only files that pass: an SVG that parses, has a usable `viewBox` (`checks.has_viewbox`) and draws
   inside it, and a complete PNG whose logo shows on a transparent background (`checks.png_alpha`). Each SVG is rebuilt
-  from an allowlist, so it is safe to inline: no scripts, event handlers, links to other files or CSS imports.
+  from an allowlist, so it is safe to inline: no scripts, event handlers, links to other files or CSS imports, and its
+  own style rules style its own drawing only, so logos side by side on one page each keep their colors.
 - `checks.current_color: true` means the SVG paints with `currentColor` and takes the text color around it.
 - To inline any other SVG, clean it first: `python3 scripts/svg_sanitize.py in.svg out.svg`.
 

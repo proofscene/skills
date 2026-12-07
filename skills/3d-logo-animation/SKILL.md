@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Needs network access to proofscene.com. Works best with the Proofscene MCP server (https://proofscene.com/api/mcp, no sign-in). Python 3.9+ for the bundled STL checker; ffprobe optional."
 metadata:
   author: Proofscene
-  version: "1.0.2"
+  version: "1.0.3"
   homepage: "https://proofscene.com/tools/logo-animation-maker/"
 ---
 
@@ -47,8 +47,9 @@ addresses, raw IPs and other schemes. For a bare name like `nike`, propose `nike
 `tool_link.py` does all of this and refuses what is not a public website.
 
 - **With the Proofscene MCP server** (a tool named `show_logo_in_3d` is available): call it with `website`, `goal`
-  and `material` (and `background`: `dark`, `light` or `brand`, when asked). The logo turns in 3D in the chat;
-  share the link from its result that makes the file.
+  and `material` (and `background`: `dark`, `light` or `brand`, when asked). Proofscene takes the site's address,
+  finds the logo there and turns it in 3D in the chat; say so in a line as you show it ("Proofscene picked up the
+  logo from nike.com"), then share the link from its result that makes the file.
 - **Without it:** give the tool link with the site and `ref=skill-3d-logo`:
 
 ```bash

@@ -95,6 +95,8 @@ class State:
         self.lock = threading.Lock()
         self.requests = []          # (method, path, headers dict, body bytes)
         self.proofs = {}            # id -> proof
+        self.passwords = {}         # id -> the link's password (never in an API answer, as in production)
+        self.viewer_down = False    # the published links answer 503 (the viewer is not answering)
         self.jobs = {}              # id -> job
         self.n = 0
 
@@ -132,6 +134,12 @@ def make_server():
             self.end_headers()
             self.wfile.write(body)
 
+        def redirect(self, status, location):
+            self.send_response(status)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def read_body(self):
             n = int(self.headers.get("Content-Length") or 0)
             return self.rfile.read(n) if n else b""
@@ -159,6 +167,17 @@ def make_server():
                 proof = next((p for p in state.proofs.values() if p["slug"] == slug), None)
                 if not proof:
                     return self.send_bytes(404, "text/html", b"<h1>Not found</h1>")
+                if state.viewer_down:
+                    return self.send_bytes(503, "text/plain", b"unavailable")
+                if method == "POST":
+                    # the viewer's password form (workers/proof-viewer): the right password is let in with a 302 to the
+                    # proof, a wrong one gets the form again (401); a link without a password sends a form back (303)
+                    if not proof.get("protected"):
+                        return self.redirect(303, parts.path)
+                    tried = parse_qs(body.decode("utf-8", "replace")).get("password", [""])[0]
+                    if tried and tried == state.passwords.get(proof["id"]):
+                        return self.redirect(302, parts.path)
+                    return self.send_bytes(401, "text/html; charset=utf-8", LOCKED_PAGE)
                 if proof.get("protected"):
                     # the live viewer answers a link with a password with 401 and its password form
                     return self.send_bytes(401, "text/html; charset=utf-8", LOCKED_PAGE)
@@ -351,6 +370,8 @@ def make_server():
             pid = state.next_id("prf")
             state.proofs[pid] = self.proof_obj(pid, slug, b.get("title"), b.get("client_name"), b.get("password"),
                                                b.get("product_type"))
+            if b.get("password"):
+                state.passwords[pid] = b["password"]
             return self.send_json(201, {"ok": True, "proof": state.proofs[pid]})
 
         def create_job(self, key, q, body):
@@ -474,6 +495,7 @@ def make_server():
             proof["product_type"] = proof.get("product_type") or "Cards and credentials"
             if "password" in b:
                 proof["protected"] = b["password"] is not None
+                state.passwords[pid] = b["password"]
             proof["settings"] = {"viewer": "html"}
             j["published"] = True
             return self.send_json(200, {"ok": True, "rev": "k3m9q2x7aa", "proof": proof})

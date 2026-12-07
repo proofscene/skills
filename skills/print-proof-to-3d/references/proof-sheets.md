@@ -64,6 +64,10 @@ The job number becomes the link's code: `--slug` with the same reference keeps t
 
 ## 4. After the reading
 
+Each send puts the sheet, with the artwork and the job and client details it prints, in the shop's own Proofscene
+workspace, where Proofscene reads it into the 3D proof; the client sees the published link, with the password,
+title and client name the shop gives it.
+
 The reading lists `name`, `product` (type, material, size, finishes), `faces` and `warnings`. Compare them with the
 sheet before publishing:
 
