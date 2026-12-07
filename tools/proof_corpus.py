@@ -518,17 +518,19 @@ def m_table(reference):
     return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
 
 
-# The ranking every cell holds to, from strong to weak: a Proof Kit panel's Proof value (tier 0); a job label (1: Job,
-# Docket, Job bag, Job ticket, Works order, Auftrag); a proof label (2); a reference, order, PO or ticket label (3: also
-# commande, pedido, ordine); a bare code (4); a proof round, a number of three digits or fewer under a proof label (5:
-# "Proof: 003", the job only on a sheet with no other labelled number and no bare code). Within a tier the first in the
-# page's reading order. The first word after a Chip, IC, Material or FSC label (whatever word follows the label: "Chip
-# Ref:"), an FSC licence code, a tax ID, an item's, SKU's or article's number, a postal code before its town and a chip
-# model named whole (NTAG213, T5577, EM4100, EM-4100; but under a Job or Order label) are no candidate at all. A real
-# calendar date is no job number at all; nor is a version or revision mark under a proof label or unlabelled ("v2.1",
-# "R02", "REV-04" with any dash), or shaped like one under a Ref or PO label; under a Job, Order or Ticket label a value
-# is never taken for a version ("Job No.: R482"). A code shaped like a date that cannot be one ("26.11.0042") is a job
-# number. An en or em dash after letters or digits joins a code-like part (capitals and digits) holding a digit or
+# The ranking every cell holds to, from strong to weak. First, every kind v1.0.1 read: a Proof Kit panel's Proof value
+# (tier 0); a job label (1); a proof label (2); a reference, order, PO or ticket label (3); a bare code set with
+# hyphens (4), on the page's lines, its rows with form values in place, and a form field's name, tooltip or the label
+# printed before its box. Then what 1.0.2 adds (10 + its tier): a docket, job bag or Auftrag label (11), a commande,
+# pedido or ordine label (13), a table's job column (11), a heading printed over a form box (its tier + 10), a bare code
+# joined by an en or em dash (14). Last, a proof round (25: a number of three digits or fewer under a proof label, the
+# job only on a sheet with no other labelled number). Within a tier the first in the page's reading order. A code
+# joined by dashes holding the first-rank job as a piece is that job kept whole. No candidate at all: the first word
+# after a Chip, IC, Material or FSC label, an FSC licence code, a tax ID, an item's, SKU's or article's number, a postal
+# code in an address, a chip model named whole (but under a Job or Order label), a real calendar date, a version or
+# revision mark under a proof label or unlabelled (or shaped like one under a Ref or PO label), a bare word joined to a
+# year or a month date ("FEST-2026", "06-DEC-2026"). A code shaped like a date that cannot be one ("26.11.0042") is a
+# job number. An en or em dash after letters or digits joins a code-like part (capitals and digits) holding a digit or
 # leading on to another dash ("PS-2610-ALD-01", "HH-KC-24187" whole), else it ends the value ("24187-Harbor",
 # "24187-HARBOR HOTEL", "2610-ALD" end at the digits). Rising numbers of as many digits are a range read as its first
 # number ("4471-4480"), unless the first is a year ("2026-4471" stays whole).
@@ -559,19 +561,19 @@ MATRIX_LAYOUTS = [
     # with its labels printed over the boxes; a page whose own text fits but runs past the rows kept with its artifacts
     ("footer-order", lambda ref: case_header("libreoffice", ref, TITLE_HEADERS["order"]), "2026-0511",
      TITLE_HEADERS["order"], 3, False),
-    ("form-over", m_form_over, "HH-24187", "Job number: HH-24187", 1, False),
+    ("form-over", m_form_over, "HH-24187", "Job number   HH-24187", 4, True),
     ("form-over-named", lambda ref: m_form_over(ref, names="named"), "HH-24187", "job number: HH-24187", 1, False),
     ("dense590-art40", lambda ref: case_dense_art(590, 40, ref), "HH-24187", HEADER, 1, False),
     # round 22: one box with a grid's labels, a value row over it, a heading at its edge, a two-line label
-    ("form-grid", lambda ref: m_form_grid(ref, "grid"), "HH-24187", "Job number: HH-24187", 1, False),
+    ("form-grid", lambda ref: m_form_grid(ref, "grid"), "HH-24187", "Front:   HH-24187", 4, True),
     ("form-value-over", lambda ref: m_form_grid(ref, "value-over"), "HH-24187", "Job number: HH-24187", 1, False),
     ("form-heading-edge", lambda ref: m_form_grid(ref, "heading-edge"), "HH-24187", "Job number: HH-24187", 1, False),
     ("form-two-line", lambda ref: m_form_grid(ref, "two-line"), "HH-24187", "Job number: HH-24187", 1, False),
     # round 23: a label over a hint, and over its second language, before a taller box
     ("form-hint", lambda ref: m_form_grid(ref, "hint"), "HH-24187", "Job No.: HH-24187", 1, False),
-    ("form-bilingual", lambda ref: m_form_grid(ref, "bilingual"), "HH-24187", "Auftrags-Nr.: HH-24187", 1, True),
+    ("form-bilingual", lambda ref: m_form_grid(ref, "bilingual"), "HH-24187", "Job No.: HH-24187", 1, False),
     # round 25: a table's job column (its header over its value, read after the page's own lines)
-    ("table-header", m_table, "31192", "JOB NO: 31192", 1, False),
+    ("table-header", m_table, "31192", "JOB NO: 31192", 11, False),
 ]
 MATRIX_REFERENCES = [
     # (name, the reference's line in the body, the value it gives, its tier; None: no job number at all)
@@ -584,13 +586,13 @@ MATRIX_REFERENCES = [
     ("vip", "Room VIP-00123", "VIP-00123", 4),
     ("proof-id", "Proof ID: PR-5521", "PR-5521", 2),
     ("date", "Proof: 30.11.2026", None, None),
-    ("proof-no", "Proof No.: 482", "482", 5),
+    ("proof-no", "Proof No.: 482", "482", 25),
     ("version", "Proof: v2.1", None, None),
     ("revision", "Proof: R02", None, None),
     ("order-coded", "Order No.: 26.11.0042", "26.11.0042", 3),
     # round 21: a short job code under a Job label (no version), a proof round, a range, an en-dash code
     ("job-short", "Job No.: R482", "R482", 1),
-    ("proof-round", "Proof: 003", "003", 5),
+    ("proof-round", "Proof: 003", "003", 25),
     ("order-range", "Order No.: 4471\u20134480", "4471", 3),
     ("ref-endash", "Ref: AB\u201377812", "AB\u201377812", 3),
     # round 22: a chip, an FSC licence code, a bare chip model (none a job); a year-sequence job with an en dash; an em
@@ -620,8 +622,8 @@ MATRIX_REFERENCES = [
     ("proof-four", "Proof No.: 4471", "4471", 2),
     ("rev-dash", "Proof: REV\u201304", None, None),
     ("letters-dash", "Job No.: HH\u2013KC\u201331193", "HH\u2013KC\u201331193", 1),
-    ("docket", "Docket No.: 31190", "31190", 1),
-    ("auftrag", "Auftrags-Nr.: 31191", "31191", 1),
+    ("docket", "Docket No.: 31190", "31190", 11),
+    ("auftrag", "Auftrags-Nr.: 31191", "31191", 11),
     ("vat", "VAT No. GB123456789", None, None),
     ("postal", "D-80331 Muenchen", None, None),
     ("item", "Item: KC-100", None, None),
