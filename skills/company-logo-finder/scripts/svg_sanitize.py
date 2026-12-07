@@ -223,6 +223,12 @@ def _split_top(text, sep):
 _CSS_SPACE = " \t\n\r\f"
 
 
+def class_tokens(value):
+    """The classes of a class attribute as browsers read it: split at ASCII whitespace only (a no-break space, U+0085 or
+    an ideographic space is part of a class)."""
+    return [c for c in re.split("[ \t\n\r\f]+", value or "") if c]
+
+
 def _plain_urls(value):
     """Every url( in the value, as written, is a quoted string or a plain address up to its ")": a quote, a bracket or
     a brace inside an unquoted url(), or a space before more of it, makes a browser read the rest of the sheet another
@@ -430,20 +436,24 @@ def sanitize_stylesheet(text, _depth=0):
 #   had: the shapes a <use> draws carry the class too, and every renderer (browsers, ImageMagick, librsvg) reads it;
 # - a rule that styles elements by type, id or attribute (path, #mark, [fill]) only reaches the file's own elements:
 #   :where(.SCOPE *,[class*="SCOPE"]) is added to the part it styles, which weighs nothing, and every element of the
-#   file without a class then carries the class -SCOPE, so the shapes a <use> draws (copies, outside the root) are
-#   reached as well;
-# - an attribute selector on class ([class~=st0], [class^=st]) is read on the file's own class values: it becomes the
-#   exact values it matched, renamed ([class="st0-SCOPE"]), of the same weight;
-# - :root, :scope and a top-level & are the root <svg>, which carries the class SCOPE.
-# A rule that lists class selectors beside others (.a, circle) is written as two rules of the same declarations, one
-# after the other, so a renderer that cannot read :where() (ImageMagick's MSVG, librsvg 2.40) still reads the classes.
-# For the same renderers, a rule by type alone (path{fill:#1a1a1a}) that no other rule of the file competes with is
-# written path.<a class of each path>: one class heavier, which changes nothing when nothing else sets what it sets.
+#   file without a class (or with none a selector can name) then carries the class -SCOPE, so the shapes a <use>
+#   draws (copies, outside the root) are reached as well;
+# - an attribute selector on class ([class~=st0], [class^=st]) is read on the file's own class values: [class~=st0] is
+#   [class~="st0-SCOPE"], any other becomes the exact values it matched, renamed ([class="st0-SCOPE"]), of the same
+#   weight;
+# - :root, :scope and a top-level & are the root <svg>, which carries the class SCOPE (& as :where(.SCOPE): it
+#   weighs nothing, as browsers read it).
+# A rule that lists plain class selectors beside other plain selectors (.a, circle) is written as two rules of the same
+# declarations, one after the other, so a renderer that cannot read :where() (ImageMagick's MSVG and librsvg 2.40) still
+# reads the classes. For librsvg 2.40, a rule by type alone (path{fill:#1a1a1a}) that no other rule of the file
+# competes with is written path.<a class of each path>: one class heavier, which changes nothing when nothing else sets
+# what it sets.
 SCOPE_RE = re.compile(r"ps-[0-9a-f]{10}")
 # a scope wherever a file carries one (a class, a class's suffix, a selector, a keyframes name's suffix): a sprite
 # cleaned before its symbol was copied into a page's <svg>, or a file cleaned again, takes this file's scope in its place
 _SCOPE_TOKEN_RE = re.compile(r"(?<!\w)ps-[0-9a-f]{10}(?![\w-])")
 _SCOPE_WHERE_RE = re.compile(r':where\(\.(ps-[0-9a-f]{10}) \*,\[class\*="\1"\]\)')
+_ROOT_WHERE_RE = re.compile(r":where\(\.(ps-[0-9a-f]{10})\)")  # a top-level & (_root_is_scope)
 ANIMATION_KEYWORDS = {"none", "initial", "inherit", "unset", "revert", "ease", "ease-in", "ease-out", "ease-in-out",
                       "linear", "step-start", "step-end", "infinite", "normal", "reverse", "alternate",
                       "alternate-reverse", "forwards", "backwards", "both", "running", "paused", "auto"}
@@ -455,8 +465,30 @@ _PSEUDO_ELEMENTS = (":before", ":after", ":first-line", ":first-letter")
 # an attribute selector on the class attribute (no namespace, or any): [class], [class~=st0], [*|class^="st" i]
 _CLASS_ATTR_RE = re.compile(r"""^\s*(?:\*?\|)?class\s*(?:([~|^$*]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))\s*(?:([iIsS])\s*)?)?$""")
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
-# a class value written back into a selector: the renamed classes, one space between them
-_PLAIN_CLASS_VALUE_RE = re.compile(r"[\w\x80-\U0010ffff-]+(?: [\w\x80-\U0010ffff-]+)*")
+# what no style sheet keeps as written (sanitize_stylesheet), so no class value holding it is written into one
+_UNWRITABLE_RE = re.compile(r"[\\<{};\x00-\x1f\x7f]|url\(|/\*|\*/", re.I)
+MAX_CLASS_ATTR_TEXT = 262144  # characters one file's attribute selectors on class may be written as, in all
+
+
+class _ClassValues(list):
+    """[(class value before renaming, after)] of a file's elements, with the room left for what its attribute selectors
+    on class are written as (MAX_CLASS_ATTR_TEXT) and the file's deadline."""
+
+    def __init__(self, pairs, deadline=None):
+        list.__init__(self, pairs)
+        self.room, self.deadline = MAX_CLASS_ATTR_TEXT, deadline
+
+
+def _attr_text(value, op="=", flag=""):
+    """[class OP "value" FLAG] as a style sheet keeps it, quoted with the quote the value does not hold; None when no
+    sheet keeps it as written (a backslash, <, a brace, a semicolon, a control character, url(, a comment mark, a
+    colon read as a pseudo-class, both quotes)."""
+    if _UNWRITABLE_RE.search(value) or ('"' in value and "'" in value):
+        return None
+    if ":" in re.sub(r"::?[a-z-]+(\([^()]*\))?", "", norm_text(value)):
+        return None
+    quote = "'" if '"' in value else '"'
+    return "[class%s%s%s%s%s]" % (op, quote, value, quote, " " + flag if flag else "")
 
 
 def _scope_where(scope):
@@ -464,8 +496,9 @@ def _scope_where(scope):
 
 
 def _root_is_scope(selector, scope):
-    """The selector with :root, :scope and & (outside quotes and brackets) written as .SCOPE: in the file on its own
-    they are the root <svg>, and inlined they are to stay so, never the page's <html>."""
+    """The selector with :root and :scope (outside quotes and brackets) written as .SCOPE, and & as :where(.SCOPE): in
+    the file on its own they are the root <svg>, and inlined they are to stay so, never the page's <html>. A top-level
+    & weighs nothing in every browser (& rect loses to .a), :root and :scope a class."""
     out, depth, quote, i = [], 0, None, 0
     while i < len(selector):
         ch = selector[i]
@@ -479,7 +512,7 @@ def _root_is_scope(selector, scope):
         elif ch == "]":
             depth = max(0, depth - 1)
         elif ch == "&" and not depth:
-            out.append("." + scope)
+            out.append(":where(.%s)" % scope)
             i += 1
             continue
         elif ch == ":" and not depth and selector[i - 1:i] != ":":
@@ -513,27 +546,36 @@ def _attr_matches(value, op, want, flag):
     if not want:
         return False  # (~=, ^=, $= and *= with an empty value match nothing)
     if op == "~=":
-        return not any(c in want for c in _CSS_SPACE) and want in re.split("[ \t\n\r\f]+", value)
+        return not any(c in want for c in _CSS_SPACE) and want in class_tokens(value)
     return value.startswith(want) if op == "^=" else value.endswith(want) if op == "$=" else want in value
 
 
 def _class_attr(inside, scope, classes):
     """An attribute selector (its inside) read on the file's own class values when it is one on class: classes is
-    [(value before renaming, value after)] of every element with a class attribute, and the selector becomes the
-    values after of the elements it matched ([class="st0-SCOPE"], or :is() of several, of the same weight), or one no
-    element has ([class="SCOPE SCOPE"]) when it matched none. Any other attribute selector stays as it is."""
+    [(value before renaming, value after)] of every element with a class attribute (a _ClassValues keeps count of the
+    room they take). [class~=st0] is [class~="st0-SCOPE"]; any other becomes the values after of the elements it
+    matched ([class="st0-SCOPE"], or :is() of several, of the same weight), or one no element has
+    ([class="SCOPE SCOPE"]) when it matched none. Any other attribute selector stays as it is."""
     m = _CLASS_ATTR_RE.match(inside)
     if not m:
         return "[" + inside + "]"
+    op, flag = m.group(1), m.group(5) or ""
     want = next((v for v in m.group(2, 3, 4) if v is not None), "")
-    found = [after for after in dict.fromkeys(after for before, after in classes
-                                              if _attr_matches(before, m.group(1), want, m.group(5) or ""))
-             if _PLAIN_CLASS_VALUE_RE.fullmatch(after)]
-    if not found:
-        return '[class="%s %s"]' % (scope, scope)
-    if len(found) == 1:
-        return '[class="%s"]' % found[0]
-    return ":is(%s)" % ",".join('[class="%s"]' % v for v in found)
+    text = None
+    if op == "~=" and want and not any(c in want for c in _CSS_SPACE):
+        # (a whole class: the same class renamed, read the same way on every element)
+        text = _attr_text(_renamed(want, scope), "~=", flag)
+    if text is None:
+        found = [t for t in (_attr_text(after) for after in dict.fromkeys(
+            after for before, after in classes if _attr_matches(before, op, want, flag))) if t]
+        text = (found[0] if len(found) == 1 else ":is(%s)" % ",".join(found) if found
+                else '[class="%s %s"]' % (scope, scope))
+    if isinstance(classes, _ClassValues):
+        _in_time(classes.deadline)
+        classes.room -= len(text)
+        if classes.room < 0:
+            raise SvgError("has style rules too many or too complex to check")
+    return text
 
 
 def _rename_classes(selector, scope, classes=()):
@@ -708,7 +750,7 @@ def scope_stylesheet(css, scope, names, deadline=None, classes=(), types=None):
         listed = [s for each in scoped for s in each]
         held = [s for s in listed if where in s]
         own = [s for s in listed if where not in s]
-        if held and own and not any(ch == ":" for s in listed for _, ch in _top_level(s.replace(where, ""))):
+        if held and own and all(_plain_selector(s.replace(where, "")) for s in listed):
             # (the classes as a rule of their own, then the rest: the same declarations at the same place in the
             # cascade, and a renderer that drops a list for the :where() it cannot read still reads the classes)
             out.append("%s{%s}%s{%s}" % (",".join(own), body, ",".join(held), body))
@@ -718,22 +760,52 @@ def scope_stylesheet(css, scope, names, deadline=None, classes=(), types=None):
 
 
 _TYPE_NAME_RE = re.compile(r"[A-Za-z][\w-]*")
-# shorthands that set a property whose name does not start with theirs
-_SHORTHAND_SETS = {"font": ("line-height",), "gap": ("row-gap", "column-gap"), "columns": ("column-width", "column-count"),
-                   "place-items": ("align-items", "justify-items"), "place-content": ("align-content", "justify-content"),
-                   "place-self": ("align-self", "justify-self")}
+_SIMPLE_FIRST_RE = re.compile(r"[A-Za-z][\w-]*|\*")
+_SIMPLE_MORE_RE = re.compile(r"""[.#](?:--|-?[A-Za-z_\x80-\U0010ffff])[\w\x80-\U0010ffff-]*|\[[ \t\n\r\f]*[A-Za-z_][\w-]*[ \t\n\r\f]*(?:[~|^$*]?=[ \t\n\r\f]*(?:"[^"]*"|'[^']*'|(?:--|-?[A-Za-z_\x80-\U0010ffff])[\w\x80-\U0010ffff-]*)[ \t\n\r\f]*(?:[iIsS][ \t\n\r\f]*)?)?\]""")
+_COMBINATOR_RE = re.compile(r"[ \t\n\r\f]*[>+~][ \t\n\r\f]*|[ \t\n\r\f]+")
+
+
+def _plain_selector(selector):
+    """Whether the selector is only types, *, classes, ids and plain attribute selectors joined by combinators, each
+    written as every renderer reads it: nothing in it a browser could drop as unknown (a pseudo-class, a namespace, an
+    id or class that is no name, an attribute value that is neither a name nor a string)."""
+    i, end = 0, len(selector)
+    while True:
+        start = i
+        m = _SIMPLE_FIRST_RE.match(selector, i)
+        if m:
+            i = m.end()
+        m = _SIMPLE_MORE_RE.match(selector, i)
+        while m:
+            i = m.end()
+            m = _SIMPLE_MORE_RE.match(selector, i)
+        if i == start:
+            return False
+        if i == end:
+            return True
+        m = _COMBINATOR_RE.match(selector, i)
+        if not m or m.end() == end:
+            return False
+        i = m.end()
+# shorthands that set a property of another family (a family: the name up to its first hyphen)
+_SHORTHAND_SETS = {"font": ("line",), "gap": ("row", "column"), "place": ("align", "justify")}
 MAX_RULES_WEIGHED = 400  # rules one file's type rules are weighed against; past it they stay :where()
+MAX_SELECTORS_WEIGHED = 4000  # selectors in those rules, in all
 
 
 def _property(name):
     return re.sub(r"^-(?:webkit|moz|ms|o)-", "", name.strip().lower())
 
 
-def _properties_meet(a, b):
-    """Whether declaring property a and property b can set the same thing (the same, all, a longhand of the other)."""
-    if a == b or "all" in (a, b) or a.startswith(b + "-") or b.startswith(a + "-"):
-        return True
-    return b in _SHORTHAND_SETS.get(a, ()) or a in _SHORTHAND_SETS.get(b, ())
+def _families(props):
+    """The property families the declarations of props may set (fill for fill-opacity, border for border-top-color,
+    line for font, a custom property by its whole name), "all" for all of them."""
+    out = set()
+    for prop in props:
+        family = prop if prop.startswith("--") else prop.split("-")[0]
+        out.add(family)
+        out.update(_SHORTHAND_SETS.get(family, ()))
+    return out
 
 
 def _sheet_rules(css):
@@ -752,43 +824,51 @@ def _sheet_rules(css):
     return out
 
 
-def _may_select(selector, name):
-    """Whether the selector may style an element of type name: its last compound names that type, or no type (the root's
-    class alone is the root, an <svg>)."""
+def _subject_kind(selector):
+    """What the selector may style: None for * alone (it weighs nothing, so it never wins over a type, heavier or
+    not), the type its last compound names (lowercase), or "*" for any type."""
+    if selector == "*":
+        return None
     subject = selector[_subject_at(selector):]
-    if subject == "*":
-        return False  # (weighs nothing: never wins over a type, heavier or not)
-    root = "." + _SCOPE_MARK
-    if subject.startswith(root) and subject[len(root):len(root) + 1] in ("", ".", "#", ":", "["):
-        return name.lower() == "svg"
     m = _TYPE_NAME_RE.match(subject)
     if not m or subject[m.end():m.end() + 1] == "|":
-        return True
-    return m.group().lower() == name.lower()
+        return "*"
+    return m.group().lower()
 
 
-def _uncontested_types(sheets, elements):
+def _uncontested_types(sheets, elements, deadline=None):
     """{type: [a class of each element of that type]} for each type a rule names alone (path{fill:#1a1a1a}) that may be
-    written type.class (one class heavier, read by renderers that cannot read :where()): no other rule sets a property
-    such a rule sets on an element that could be of that type, so no rule wins or loses by the weight. Every element of
-    the type needs a class a selector can name (one without a class carries -SCOPE once scoped)."""
+    written type.class (one class heavier, read by librsvg 2.40, which cannot read :where()): no other selector that
+    may style an element of that type sits in a rule that sets a property of a family such a rule sets, so no rule wins
+    or loses by the weight. Every element of the type needs a class a selector can name."""
     rules = [rule for el in sheets for rule in _sheet_rules(el.text)]
-    if len(rules) > MAX_RULES_WEIGHED:
+    if len(rules) > MAX_RULES_WEIGHED or sum(len(parts) for parts, _ in rules) > MAX_SELECTORS_WEIGHED:
         return {}
+    families = [_families(props) for _, props in rules]
+    plain, kinds = {}, {}
+    for j, (parts, _) in enumerate(rules):
+        for part in parts:
+            if _TYPE_NAME_RE.fullmatch(part):
+                plain.setdefault(part, set()).add(j)
+            else:
+                kinds.setdefault(_subject_kind(part), set()).add(j)
     out = {}
-    for name in {part for parts, _ in rules for part in parts if _TYPE_NAME_RE.fullmatch(part)}:
-        contested = any(_properties_meet(a, b)
-                        for i, (parts, props) in enumerate(rules) if name in parts
-                        for j, (others, theirs) in enumerate(rules)
-                        if j != i and any(o != name and _may_select(o, name) for o in others)
-                        for a in props for b in theirs)
+    for name in sorted(plain):
+        _in_time(deadline)
+        theirs = kinds.get("*", set()) | kinds.get(name.lower(), set())
+        for other, rows in plain.items():
+            if other != name and other.lower() == name.lower():
+                theirs |= rows
+        if any(i != j and ("all" in families[i] or "all" in families[j] or families[i] & families[j])
+               for i in plain[name] for j in theirs):
+            continue
         named = []
         for el in elements:
-            if contested or local_name(el) != name:
+            if local_name(el) != name:
                 continue
             value = el.get("class")
             first = "-" + _SCOPE_MARK if value is None else next(
-                (c for c in value.split() if _CLASS_NAME_RE.fullmatch(c)), None)
+                (c for c in class_tokens(value) if _CLASS_NAME_RE.fullmatch(c)), None)
             if first is None:
                 named = []
                 break
@@ -820,17 +900,21 @@ def scope_styles(root, deadline=None):
 
     before = [(marked(el.get("class")), el) for el in elements if el.get("class") is not None]
     for el in elements:
-        if el.get("class"):
-            el.set("class", " ".join(dict.fromkeys(_renamed(c, _SCOPE_MARK) for c in marked(el.get("class")).split())))
-    kept = (root.get("class") or "").split()
+        tokens = class_tokens(marked(el.get("class") or ""))
+        if tokens:
+            renamed = list(dict.fromkeys(_renamed(c, _SCOPE_MARK) for c in tokens))
+            if el is not root and not any(_CLASS_NAME_RE.fullmatch(c) for c in renamed):
+                renamed.append("-" + _SCOPE_MARK)  # (classes no selector can name: one it can, for its type's rules)
+            el.set("class", " ".join(renamed))
+    kept = class_tokens(root.get("class"))
     root.set("class", " ".join([c for c in kept if c != _SCOPE_MARK] + [_SCOPE_MARK]))
-    classes = [(value, el.get("class")) for value, el in before]
+    classes = _ClassValues([(value, el.get("class")) for value, el in before], deadline)
     for el in sheets:
         el.text = marked(el.text)
     names = {}
     for el in sheets:
         names.update(_keyframe_names(el.text, _SCOPE_MARK))
-    types = _uncontested_types(sheets, elements)
+    types = _uncontested_types(sheets, elements, deadline)
     for el in sheets:
         el.text = scope_stylesheet(el.text, _SCOPE_MARK, names, deadline, classes, types)
     for el in styled:
@@ -976,7 +1060,7 @@ def _copy(el, count):
 
 # ---------------------------------------------------------------- the cascade, for what is drawn and how it is painted
 
-_COMPOUND_RE = re.compile(r"^(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)$")
+_COMPOUND_RE = re.compile(r"^(\*|[A-Za-z][\w-]*)?((?:[.#][\w\x80-\U0010ffff-]+)*)$")
 MAX_STYLE_WORK = 2000000  # selector steps one file may take; a logo needs a tiny fraction of this
 ALWAYS, CONDITIONAL, NEVER = 0, 1, 2  # when a rule applies on a screen
 
@@ -1042,7 +1126,7 @@ def declarations(text, important=None):
 def parse_selector(selector):
     """[((tag, classes, ids), combinator)] for a selector made of tag, .class, #id and * joined by spaces or >; None
     for anything more complex (pseudo-classes, attributes, sibling combinators)."""
-    tokens = re.findall(r"[^\s>]+|>", selector.strip())
+    tokens = re.findall(r"[^ \t\n\r\f>]+|>", selector.strip(_CSS_SPACE))
     comps, comb = [], " "
     for tok in tokens:
         if tok == ">":
@@ -1054,8 +1138,8 @@ def parse_selector(selector):
         if not m or not tok:
             return None
         tag = (m.group(1) or "*").lower()
-        classes = frozenset(re.findall(r"\.([\w-]+)", m.group(2)))
-        ids = frozenset(re.findall(r"#([\w-]+)", m.group(2)))
+        classes = frozenset(re.findall(r"\.([\w\x80-\U0010ffff-]+)", m.group(2)))
+        ids = frozenset(re.findall(r"#([\w\x80-\U0010ffff-]+)", m.group(2)))
         comps.append(((tag, classes, ids), comb))
         comb = " "
     return comps or None
@@ -1086,13 +1170,15 @@ class Styles:
                     # (the scope's :where() is read as what it says: the element is the scope's root or inside it)
                     inside = _SCOPE_WHERE_RE.search(selector)
                     inside = inside.group(1) if inside else None
-                    comps = parse_selector(_SCOPE_WHERE_RE.sub("", selector))
+                    plain = _SCOPE_WHERE_RE.sub("", selector)
+                    light = len(_ROOT_WHERE_RE.findall(plain))  # (& is the root, and weighs nothing)
+                    comps = parse_selector(_ROOT_WHERE_RE.sub(r".\1", plain))
                     if comps is None:
                         self.unmatched.append(dict(normal, **important))
                         continue
                     tag, classes, ids = comps[-1][0]
                     key = ("#", next(iter(ids))) if ids else (".", next(iter(classes))) if classes else ("", tag)
-                    spec = (sum(len(c[0][2]) for c in comps), sum(len(c[0][1]) for c in comps),
+                    spec = (sum(len(c[0][2]) for c in comps), sum(len(c[0][1]) for c in comps) - light,
                             sum(c[0][0] != "*" for c in comps))
                     self.by_key.setdefault(key, []).append((spec, order, comps, normal, important, when, inside))
                     order += 1
@@ -1100,7 +1186,7 @@ class Styles:
     def _class_set(self, el):
         found = self.classes.get(el)
         if found is None:
-            found = self.classes[el] = frozenset((el.attrib.get("class") or "").split())
+            found = self.classes[el] = frozenset(class_tokens(el.attrib.get("class")))
         return found
 
     def _compound_ok(self, el, compound):

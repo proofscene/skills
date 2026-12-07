@@ -1343,7 +1343,7 @@ def _read_paints(root):
     def props(el):
         d = {k: el.get(k).strip() for k in ("fill", "stroke", "color", "fill-opacity", "opacity", "display",
                                               "visibility") if el.get(k) is not None}
-        for name in (el.get("class") or "").split():
+        for name in svg_sanitize.class_tokens(el.get("class")):
             d.update(rules.get("." + name, {}))
         if el.get("id"):
             d.update(rules.get("#" + el.get("id"), {}))
@@ -2818,7 +2818,7 @@ def _paint_unpainted(root):
     def own(el, prop):
         if el.get(prop) is not None or prop in (el.get("style") or ""):
             return True
-        styled = [rules.get("." + n, {}) for n in (el.get("class") or "").split()]
+        styled = [rules.get("." + n, {}) for n in svg_sanitize.class_tokens(el.get("class"))]
         return any(prop in r for r in styled + [rules.get("#" + (el.get("id") or ""), {})])
 
     def walk(el, fill_none, stroked):

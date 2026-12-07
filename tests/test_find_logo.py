@@ -1138,6 +1138,17 @@ CASCADES = [
 ]
 
 
+# (review109 #1: a type rule written one class heavier won over these, which weigh more than their last part shows)
+CASCADES += [
+    "<style>.g *{fill:#0000ee} rect{fill:#ee0000}</style><g class=\"g\"><rect width=\"9\" height=\"9\"/></g>",
+    "<style>rect{fill:#ee0000} svg *{fill:#0000ee}</style><rect width=\"9\" height=\"9\"/>",
+    "<style>rect{fill:#ee0000} g > *{fill:#0000ee}</style><g><rect width=\"9\" height=\"9\"/></g>",
+    "<style>rect{stroke-width:2} .a{stroke:#0000ee} path{fill:#111111}</style><rect class=\"a\" width=\"9\" "
+    "height=\"9\"/><path d=\"M0 0h9v9H0z\"/>",
+    "<style>text{line-height:2} .a{font:12px serif}</style><text class=\"a\">A</text>",
+]
+
+
 def unscoped_tree(svg):
     """The same SVG cleaned as v1.0.2 cleaned it: its style sheets as written (no scope)."""
     count = SS._Counter()
@@ -1286,7 +1297,7 @@ def test_scoping_reads_selectors_as_a_browser_does():
     assert SS.scope_selector("svg\u00a0path", scope) == ["svg\u00a0path" + where]
     # :scope, :root and a top-level & are the root (review107 #3: `& rect` drew black)
     assert SS.scope_selector(":scope > g", scope) == [".ps-0123456789 > g" + where]
-    assert SS.scope_selector("& rect", scope) == [".ps-0123456789 rect" + where]
+    assert SS.scope_selector("& rect", scope) == [":where(.ps-0123456789) rect" + where]
     # classes are renamed, inside :not() and :is() too, never inside an attribute selector or quotes
     assert SS.scope_selector('.a:not(.b) [title=".c"]', scope) == \
         ['.a-ps-0123456789:not(.b-ps-0123456789) [title=".c"]' + where]
@@ -1296,8 +1307,7 @@ def test_scoping_reads_selectors_as_a_browser_does():
     # it matched, or one no element has (review108 #3: [class$=a] gained a suffix each time it was cleaned)
     classes = [("st0", "st0-ps-0123456789"), ("st0 st1", "st0-ps-0123456789 st1-ps-0123456789"),
                ("A B", "A-ps-0123456789 B-ps-0123456789")]
-    assert SS.scope_selector("[class~=st0]", scope, classes) == \
-        [':is([class="st0-ps-0123456789"],[class="st0-ps-0123456789 st1-ps-0123456789"])' + where]
+    assert SS.scope_selector("[class~=st0]", scope, classes) == ['[class~="st0-ps-0123456789"]' + where]
     assert SS.scope_selector("[class='a b' i]", scope, classes) == ['[class="A-ps-0123456789 B-ps-0123456789"]' + where]
     assert SS.scope_selector('[class^="st0 s"] path', scope, classes) == \
         ['[class="st0-ps-0123456789 st1-ps-0123456789"] path' + where]
@@ -1553,7 +1563,11 @@ def test_no_key_a_logo_drawn_by_use_keeps_its_class_colors(run, site, tmp_path):
     ("g rect{fill:#ff0000} .a{fill:#0000ff}", "#0000ff"),
     ("&amp; rect{fill:#ff0000}", "#ff0000"),
     ("#m{fill:#ff0000} .a{fill:#0000ff}", "#ff0000"),
-], ids=["root-class", "root-type", "class-over-type", "type-chain-under-class", "top-level-amp", "id-over-class"])
+    # (review109: a top-level & weighs nothing in every browser, so .a wins over "& rect", and "& *" loses to rect)
+    ("&amp; rect{fill:#ff0000} .a{fill:#0000ff}", "#0000ff"),
+    ("&amp; *{fill:#0000ff} rect{fill:#ff0000}", "#ff0000"),
+], ids=["root-class", "root-type", "class-over-type", "type-chain-under-class", "top-level-amp", "id-over-class",
+        "amp-under-class", "amp-star-under-type"])
 def test_scoping_keeps_which_of_the_file_s_rules_wins(css, want):
     """review107 #3: every rule had gained the same class, so `:root .a` and `.a` tied and the later won; now classes
     keep their weight, a type rule gains none (:where), :root weighs what it weighed."""
@@ -1638,8 +1652,11 @@ def test_a_logo_s_class_rules_beside_others_are_read_where_where_is_not():
     ('<style>[class*="b c"]{fill:#ee0000}</style><rect class="a b" width="9" height="9"/>', False),
     ('<style>rect:not([class]){fill:#ee0000}</style><rect width="9" height="9"/><rect class="a" width="1" height="1"/>',
      True),
+    # (review109 #4: values a plain name could not hold matched nothing)
+    ('<style>[class~="a:b"]{fill:#ee0000}</style><rect class="a:b" width="9" height="9"/>', True),
+    ("<style>[class^=a]{fill:#ee0000}</style><rect class='a\"b' width=\"9\" height=\"9\"/>", True),
 ], ids=["ends-with", "ends-with-the-last", "not-starting-with", "ends-with-nothing", "starts-with-two",
-        "not-a-substring", "no-class"])
+        "not-a-substring", "no-class", "colon", "quote"])
 def test_a_class_attribute_selector_matches_the_same_once_cleaned_and_cleaned_again(body, selects):
     """review108 #3: [class$=a] became [class$="a-ps-X"], then [class$="a-ps-Y-ps-Y"] when cleaned again (as
     svg_recolor does) and matched nothing, and [class$=""] matched every class. Read on the file's own class values, it
@@ -1649,10 +1666,94 @@ def test_a_class_attribute_selector_matches_the_same_once_cleaned_and_cleaned_ag
     root = ET.fromstring(once)
     rect = next(el for el in root.iter() if el.tag.endswith("}rect"))
     selector = next(s for s in plain_rule_selectors(once))
-    named = re.findall(r'\[class="([^"]*)"\]', selector)
-    hit = (rect.get("class") in named) != (":not(" in selector)
-    assert named and hit == selects, (once, rect.get("class"))
-    assert not re.search(r'\[class[~^$*|]?=(?!")', selector), selector
+    exact = [a or b for a, b in re.findall(r"""\[class=(?:"([^"]*)"|'([^']*)')\]""", selector)]
+    whole = re.findall(r'\[class~="([^"]*)"\]', selector)
+    hit = (rect.get("class") in exact or any(w in rect.get("class").split(" ") for w in whole)) != (":not(" in selector)
+    assert (exact or whole) and hit == selects, (once, rect.get("class"))
+    assert not re.search(r"""\[class[~^$*|]?=(?!["'])""", selector), selector
+
+
+@pytest.mark.parametrize("extra", [".a, #1x", ".a, svg|rect", ".a, rect[x=]", ".a, 9rect", ".a, rect.", ".a, #",
+                                   ".a, [x%=y]", ".a, rect!", ".a, rect()", ".a, rect[x=1]"])
+def test_a_list_a_browser_drops_whole_stays_one_rule(extra):
+    """review109 #2: ".a, #1x{fill}" was split into a class rule of its own, so the .a part drew where a browser drops
+    the whole rule for the selector it cannot read. Only a list of plain selectors is split."""
+    clean = fl.clean_svg((SVG_HEAD + "<style>%s{fill:#ee0000}</style><rect class=\"a\" width=\"9\" height=\"9\"/></svg>"
+                          % extra).encode())[0]
+    if clean is not None:
+        root = ET.fromstring(clean)
+        lists = [sels for el in root.iter() if el.tag.endswith("}style") for sels, _, _ in SS.style_rules(el.text or "")]
+        assert not any(re.fullmatch(r"\.a-ps-[0-9a-f]{10}", sels) for sels in lists), clean
+
+
+@pytest.mark.parametrize("css,body", [
+    (".g *{fill:#0000ee} rect{fill:#ee0000}", '<g class="g"><rect width="9" height="9"/></g>'),
+    (":root *{fill:#0000ee} rect{fill:#ee0000}", '<rect width="9" height="9"/>'),
+    ("rect{fill:#ee0000} svg *{fill:#0000ee}", '<rect width="9" height="9"/>'),
+    ("rect{fill:#ee0000} g > *{fill:#0000ee}", '<g><rect width="9" height="9"/></g>'),
+    (".ps-0123456789{fill:#0000ee} rect{fill:#ee0000}", '<rect class="ps-0123456789" width="9" height="9"/>'),
+    ("rect{fill:#ee0000} circle ~ *{fill:#0000ee}", '<circle r="1"/><rect width="9" height="9"/>'),
+], ids=["class-star", "root-star", "svg-star", "child-star", "scope-class", "sibling-star"])
+def test_a_type_rule_another_rule_outweighs_keeps_its_weight(css, body):
+    """review109 #1: a competitor whose last part is * was taken to weigh nothing, so rect{} was written one class
+    heavier and won over ".g *" (blue drawn red in Chromium, Firefox and WebKit). The type rule keeps :where()."""
+    clean = fl.clean_svg((SVG_HEAD + "<style>%s</style>%s</svg>" % (css, body)).encode())[0]
+    root = ET.fromstring(clean)
+    sels = [sels for el in root.iter() if el.tag.endswith("}style")
+            for sels, b, _ in SS.style_rules(el.text or "") if b == "fill:#ee0000"]
+    assert sels and all(":where(" in s for s in sels), clean
+    if "~" not in css:
+        rect = next(el for el in root.iter() if el.tag.endswith("}rect"))
+        assert SS.Styles(root).declared(rect).get("fill") == "#0000ee", clean
+
+
+@pytest.mark.parametrize("css,body,weighed", [
+    ("text{font-size:20px} .a{font:12px serif}", '<text class="a">A</text>', "font-size:20px"),
+    ("rect{border-top-color:#ee0000} .a{border-color:#0000ee}", '<rect class="a" width="9" height="9"/>',
+     "border-top-color:#ee0000"),
+    ("rect{fill:#ee0000}", '<rect class="1x" width="9" height="9"/>', None),
+], ids=["font-shorthand", "border-family", "class-no-selector-names"])
+def test_a_type_rule_is_heavier_only_when_nothing_of_its_family_competes(css, body, weighed):
+    """review109: properties meet by family (font sets font-size, border-color sets border-top-color), so a type rule
+    stays :where() beside them; and an element whose classes no selector can name (1x) carries -SCOPE, so an
+    uncontested type rule still reaches it in librsvg 2.40."""
+    clean = fl.clean_svg((SVG_HEAD + "<style>%s</style>%s</svg>" % (css, body)).encode())[0]
+    root = ET.fromstring(clean)
+    found = {b: sels for el in root.iter() if el.tag.endswith("}style") for sels, b, _ in SS.style_rules(el.text or "")}
+    if weighed:
+        assert ":where(" in found[weighed], clean
+    else:
+        rect = next(el for el in root.iter() if el.tag.endswith("}rect"))
+        token = next(c for c in rect.get("class").split(" ") if c.startswith("-ps-"))
+        assert found["fill:#ee0000"] == "rect." + token, clean
+
+
+def test_a_file_whose_rules_would_take_too_long_or_too_much_room_is_read_in_time():
+    """review109 #3: 100 type rules weighed against 100 class rules took 78 s past a 2 s deadline, and 100
+    [class^=a] over 10,000 classes wrote a 30 MB sheet. Rules are weighed once each, and the room class values may
+    take is counted: such a file is refused in time, as one with too many rules to check."""
+    rules = "".join("path{%s}" % ";".join("a%d:0" % k for k in range(150)) for _ in range(100))
+    rules += "".join(".c{%s}" % ";".join("b%d:0" % k for k in range(150)) for _ in range(100))
+    started = time.monotonic()
+    clean, info = fl.clean_svg((SVG_HEAD + "<style>%s</style><path class=\"c\" d=\"M0 0h9v9H0z\"/></svg>" % rules).encode(),
+                               time.monotonic() + 10)
+    assert clean is not None and time.monotonic() - started < 10, info
+    many = "".join("[class^=a]{fill:#%06x}" % i for i in range(100))
+    shapes = "".join('<rect class="a%d" width="1" height="1"/>' % i for i in range(10000))
+    started = time.monotonic()
+    clean, info = fl.clean_svg((SVG_HEAD + "<style>%s</style>%s</svg>" % (many, shapes)).encode(), time.monotonic() + 10)
+    assert clean is None and "too many or too complex" in info and time.monotonic() - started < 10, info
+
+
+def test_classes_are_split_at_ascii_spaces_only():
+    """review109 #4: a no-break space split a class in two, so .a drew a shape whose class is "a b" with a no-break
+    space (one class to a browser) and ".a b" with one drew nothing."""
+    for css, want in ((".a{fill:#ee0000}", None), (".a\u00a0b{fill:#ee0000}", "#ee0000")):
+        clean = fl.clean_svg((SVG_HEAD + "<style>%s</style><rect class=\"a&#160;b\" width=\"9\" height=\"9\"/></svg>"
+                              % css).encode())[0]
+        root = ET.fromstring(clean)
+        rect = next(el for el in root.iter() if el.tag.endswith("}rect"))
+        assert SS.Styles(root).declared(rect).get("fill") == want, clean
 
 
 def test_a_class_starting_with_two_hyphens_is_renamed_in_its_rule_too():

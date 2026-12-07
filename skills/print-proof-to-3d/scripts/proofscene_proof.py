@@ -27,6 +27,7 @@ import math
 import os
 import re
 import shlex
+import ssl
 import stat
 import sys
 import time
@@ -509,6 +510,9 @@ def password_opens(url, password, timeout, base=None):
             return PASSWORD_RETRY
         finally:
             e.close()
+    except urllib.error.URLError as e:
+        # (a certificate the link's host does not prove stays so: trying again changes nothing)
+        return None if isinstance(e.reason, ssl.SSLCertVerificationError) else PASSWORD_RETRY
     except NETWORK_ERRORS:
         return PASSWORD_RETRY
     except ValueError:
@@ -829,7 +833,7 @@ def with_absolute_file(argv, path):
     out, i = list(argv), 0
     while i < len(out):
         name, eq, value = out[i].partition("=")
-        if name.startswith("--fi") and "--file".startswith(name):
+        if len(name) > 2 and "--file".startswith(name):
             if eq and value == path:
                 out[i] = name + "=" + os.path.abspath(path)
             elif not eq and i + 1 < len(out) and out[i + 1] == path:

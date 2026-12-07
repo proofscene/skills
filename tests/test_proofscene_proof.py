@@ -1039,6 +1039,27 @@ def test_a_link_that_cannot_answer_now_is_asked_again_one_whose_answer_does_not_
     assert pp.password_opens(base + "/p/order-1", "harbor", 2, base) == "retry"
 
 
+def test_a_certificate_the_link_s_host_does_not_prove_is_no_retry(monkeypatch):
+    """review109: a certificate error was "try again", and it does not clear by itself."""
+    import ssl
+    import urllib.error
+    from conftest import load
+
+    pp = load("proofscene_proof")
+
+    class Opener:
+        def __init__(self, error):
+            self.error = error
+
+        def open(self, *a, **k):
+            raise self.error
+
+    monkeypatch.setattr(pp, "VIEWER_OPENER", Opener(urllib.error.URLError(ssl.SSLCertVerificationError("bad cert"))))
+    assert pp.password_opens("https://order-1.proofscene.com/p/order-1", "harbor", 5) is None
+    monkeypatch.setattr(pp, "VIEWER_OPENER", Opener(urllib.error.URLError(TimeoutError("timed out"))))
+    assert pp.password_opens("https://order-1.proofscene.com/p/order-1", "harbor", 5) == "retry"
+
+
 def test_a_password_the_link_s_answer_does_not_settle_is_left_to_the_person_never_run_again(run, api, PDF):
     """review108: with the link answering its form in a way the script does not read (here a 404), the answer was exit
     14, "run the same command again", forever. It is exit 11 password_unconfirmed, with no next to loop on and nothing
@@ -1061,7 +1082,7 @@ def test_a_password_the_link_s_answer_does_not_settle_is_left_to_the_person_neve
     assert len(api.state.proofs) == 1 and len(api.state.jobs) == 1
 
 
-@pytest.mark.parametrize("form", ["--file", "--file=", "--fil"])
+@pytest.mark.parametrize("form", ["--file", "--file=", "--fil", "--f"])
 def test_the_next_command_finds_the_pdf_from_any_folder(run, api, PDF, tmp_path, form):
     """review108: next repeated a relative --file, so an order system running it from another folder had no PDF."""
     orders, elsewhere = tmp_path / "orders", tmp_path / "elsewhere"
