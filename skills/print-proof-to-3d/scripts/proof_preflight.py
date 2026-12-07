@@ -2795,11 +2795,11 @@ def read_file(path, emit=None):
             # (no printed value) and head no column (the next box down has a label of its own), or name a job.
             (x0, y0, x1, _), under = f[0], None
             for g, (labels_g, _, _) in zip(fields, parts):
-                if g is not f and g[0][0] < x1 and x0 < g[0][2] and g[0][3] <= y0 and (under is None or
-                                                                                         g[0][3] > under[0][3]):
+                below = g is not f and g[0][0] < x1 and x0 < g[0][2] and g[0][3] <= y0
+                if below and (under is None or g[0][3] > under[0][3]):
                     under = (g[0], labels_g)
-            over_ok = bool(over) and not re.search(r"\d", over) and (under is None or bool(under[1])
-                                                                     or bool(JOB_NUMBER_LABEL_RE.search(over)))
+            over_ok = bool(over) and not re.search(r"\d", over) and (
+                under is None or bool(under[1]) or bool(JOB_NUMBER_LABEL_RE.search(over)))
             listed = [n for n in labels if n != over or over_ok]
             field_lines.append(field_line(field_name(f, listed[0] if listed else ""), f[3]))
             own = [n for n in (f[1], f[2]) if n and not GENERIC_FIELD_RE.match(n)]
