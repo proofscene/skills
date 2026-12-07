@@ -277,6 +277,13 @@ href="/files/sprite.svg#logo" data-v-1=""></use></svg></a></header></body></html
 SPRITE_FILE = (b'<svg xmlns="http://www.w3.org/2000/svg"><symbol id="cart" viewBox="0 0 12 12"><path d="M0 0h12v12H0z"/>'
                b'</symbol><symbol id="logo" viewBox="0 0 80 24" fill="none"><path d="M0 0h80v24H0z" fill="#c0a468"/>'
                b'</symbol></svg>')
+# a sprite file whose logo is colored by its own style sheet (Illustrator's .st0), at the sheet's top and inside the
+# symbol: the sprite is cleaned (and its rules scoped) before the symbol is drawn into the header's <svg>
+EXT_SPRITE_CSS = EXT_SPRITE.replace(b"/files/sprite.svg#logo", b"/files/sprite-css.svg#logo")
+SPRITE_CSS_FILE = (b'<svg xmlns="http://www.w3.org/2000/svg"><style>.st0{fill:#e31837}</style><symbol id="cart" '
+                   b'viewBox="0 0 12 12"><path d="M0 0h12v12H0z"/></symbol><symbol id="logo" viewBox="0 0 80 24">'
+                   b'<style>.st1{fill:#1d3f8a}</style><path class="st0" d="M0 0h40v24H0z"/><path class="st1" '
+                   b'd="M40 0h40v24H40z"/></symbol></svg>')
 # wise.com, miro.com: the logo's color is a CSS variable or a class the page's style sheet fills
 CSS_PAINT = b"""<!doctype html><html><head><title>Acme Rockets</title><style>:root{--brand:#0a7d32}</style></head><body>
 <header><a href="/" aria-label="Acme Rockets home"><svg viewBox="0 0 120 40" fill="none" class="mark"><path
@@ -368,7 +375,8 @@ PAGES = {"/acme": ACME, "/hostile": HOSTILE, "/sprite": SPRITE, "/sprite-offset"
          "/split": SPLIT, "/class-name": CLASS_NAME, "/menu-logo": MENU_LOGO, "/own-variants": OWN_VARIANTS,
          "/cards-home": CARDS_HOME, "/lazy-src": LAZY_SRC, "/promo": PROMO, "/sister": SISTER,
          "/white-first": WHITE_FIRST, **OWN_LABEL_PAGES,
-         "/late-sprite": LATE_SPRITE, "/ext-sprite": EXT_SPRITE, "/css-paint": CSS_PAINT, "/body-class": BODY_CLASS,
+         "/late-sprite": LATE_SPRITE, "/ext-sprite": EXT_SPRITE, "/ext-sprite-css": EXT_SPRITE_CSS,
+         "/css-paint": CSS_PAINT, "/body-class": BODY_CLASS,
          "/script-logo": SCRIPT_LOGO, "/structured": STRUCTURED, "/anchor-links": ANCHOR_LINKS,
          "/icon-sizes": ICON_SIZES, "/badges": BADGES, "/tagline-word": TAGLINE_WORD, "/site-name": SITE_NAME,
          "/white-unnamed": WHITE_UNNAMED, "/en-us/acme-rockets": PARENT_PAGE,
@@ -391,6 +399,7 @@ FILES = {
     "/files/acme-logo-nav-white.png": ("image/png", wordmark_png(240, 60, b"\xff\xff\xff")),
     "/files/acme-logo-nav-black.png": ("image/png", wordmark_png(240, 60, b"\x1d\x1c\x1d")),
     "/files/sprite.svg": ("image/svg+xml", SPRITE_FILE),
+    "/files/sprite-css.svg": ("image/svg+xml", SPRITE_CSS_FILE),
     "/files/logo-2x.png": ("image/png", wordmark_png(240, 60, bytes([228, 87, 46]))),
     "/files/logo-dark-2x.png": ("image/png", wordmark_png(240, 60, bytes([29, 28, 29]))),
     "/files/logo-white-2x.png": ("image/png", wordmark_png(240, 60, bytes([255, 255, 255]))),

@@ -3126,6 +3126,11 @@ def _load_sprites(cands, args, budget):
                         el.attrib.pop(k, None)
                     el.set("href", "#" + frag)
             target = ids[frag]
+            # the sprite's own style sheets outside the symbol styled it there (Illustrator's .st0 at the file's top):
+            # they come along with it
+            inside = set(target.iter())
+            styles = [] if target is sheet else [el for el in sheet.iter() if el not in inside and el.text
+                                                 and svg_sanitize._split(el.tag)[1] == "style"]
             if target is sheet:
                 # the whole file is the logo: it is drawn as a symbol of the same box
                 target = ET.Element("{%s}symbol" % svg_sanitize.SVG_NS, {k: v for k, v in sheet.attrib.items()
@@ -3136,6 +3141,8 @@ def _load_sprites(cands, args, budget):
                 if not svg_sanitize.parse_viewbox(_view_box(root)) and _view_box(target):
                     root.set("viewBox", _view_box(target))
             root = _resolve_refs(root, ids)
+            for at, style in enumerate(styles):
+                root.insert(at, copy.deepcopy(style))
             _fix_paint(root, {})
             cand["inline"] = svg_sanitize.serialize(root).encode("utf-8")
         except Exception:  # a sprite that cannot be read is left out, never a crash
@@ -3164,6 +3171,8 @@ def _drawing_key(data, ext):
             dropped = {"id", "role", "focusable", "tabindex", "lang", "version"} | (set() if styled else {"class"})
 
             def norm(value):
+                # (the style scope is a hash of the whole file, ids and titles included: it is not what it shows)
+                value = svg_sanitize._SCOPE_TOKEN_RE.sub("ps-scope", value)
                 return re.sub(r"#([\w.:-]+)", lambda m: "#" + names.get(m.group(1), m.group(1)), value)
 
             def attrs(el):

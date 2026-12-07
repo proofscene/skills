@@ -3,12 +3,13 @@
 ## 1.0.3 (2026-12-07)
 
 - **company-logo-finder**: every logo is ready to inline beside any other. A logo's own style sheet styles only that
-  logo, so logos that share class names such as `.st0` keep their own colors side by side on one page, and the page
-  around them stays exactly as its own CSS draws it. Each logo draws as before: the 371 SVG files of the test corpus
-  render pixel for pixel the same in Chromium, in light and dark mode.
+  logo, so logos that share class names such as `.st0` keep their own colors side by side on one page, and the
+  page's own elements keep their own styles. Each logo draws as before: the 371 SVG files of the test corpus render
+  pixel for pixel the same in Chromium, in light and dark mode. A logo drawn from a sprite file keeps the colors the
+  sprite's own style sheet gives it.
 - **print-proof-to-3d**: a retry onto a live link with a password tries that password on the link itself, so
-  `already_attached` and `reused` mean the client's password opens the proof (`"password_opens": true`). The API
-  client speaks HTTP and HTTPS only.
+  `already_attached` and `reused` mean the client's password opens the proof (`"password_opens": true`). Every
+  request the script makes speaks HTTP and HTTPS only.
 - NVIDIA SkillSpector 2.13.7 and 2.12.0, as skill directories run them, score company-logo-finder 35,
   3d-logo-animation 16 and print-proof-to-3d 35, each under the directories' gate of 50.
 

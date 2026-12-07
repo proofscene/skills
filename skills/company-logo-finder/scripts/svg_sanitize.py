@@ -216,7 +216,34 @@ def _split_top(text, sep):
     return parts
 
 
+_CSS_SPACE = " \t\n\r\f"
+
+
+def _plain_urls(value):
+    """Every url( in the value, as written, is a quoted string or a plain address up to its ")": a quote, a bracket or
+    a brace inside an unquoted url(), or a space before more of it, makes a browser read the rest of the sheet another
+    way than this cleaner does, so such a value is not kept."""
+    low, at = value.lower(), 0
+    while True:
+        at = low.find("url(", at)
+        if at < 0:
+            return True
+        at += 4
+        while at < len(value) and value[at] in _CSS_SPACE:
+            at += 1
+        if at < len(value) and value[at] in "'\"":
+            continue  # a string: read as one by both (it holds no line break, see sanitize_stylesheet)
+        end = value.find(")", at)
+        inner = value[at:] if end < 0 else value[at:end]
+        if end < 0 or any(ch in "'\"({}" for ch in inner) or inner.strip(_CSS_SPACE) != inner.rstrip(_CSS_SPACE) or \
+                any(ch in _CSS_SPACE for ch in inner.strip(_CSS_SPACE)):
+            return False
+        at = end + 1
+
+
 def _safe_css_value(value):
+    if "{" in str(value or "") or "}" in str(value or "") or not _plain_urls(str(value or "")):
+        return False
     text = norm_text(value)
     if _SCRIPTY_RE.search(text) or not _urls_are_fragments(text):
         return False
@@ -308,6 +335,21 @@ def _strip_comments(css):
         pos = end + 2
 
 
+def _string_breaks(css):
+    """True when a quoted string in the sheet holds a line break: a browser ends the string there and reads what follows
+    as rules, where this cleaner reads it as part of the string."""
+    quote = None
+    for ch in css:
+        if quote:
+            if ch == quote:
+                quote = None
+            elif ch in "\n\r\f":
+                return True
+        elif ch in "'\"":
+            quote = ch
+    return False
+
+
 def sanitize_stylesheet(text, _depth=0):
     """Return (clean style sheet, number removed): rules keep only safe declarations; @media and @supports keep their
     safe rules, @keyframes its safe frames; @import, @font-face, @namespace and every other at-rule go."""
@@ -315,7 +357,7 @@ def sanitize_stylesheet(text, _depth=0):
     if "\\" in css or "<" in css:
         return "", 1
     css = _strip_comments(css)
-    if "/*" in css or _depth > 3:
+    if "/*" in css or _depth > 3 or _string_breaks(css):
         return "", 1
     out, removed = [], 0
     for prelude, body in _css_blocks(css):
@@ -365,8 +407,15 @@ def sanitize_stylesheet(text, _depth=0):
 # or inside it, in the file on its own and inlined alike; every rule gains the same one class of specificity, so the
 # order in which the file's own rules apply is unchanged.
 SCOPE_RE = re.compile(r"ps-[0-9a-f]{10}")
+# a scope wherever a file carries one (a class, a selector, a keyframes name's suffix): a sprite cleaned before its
+# symbol was copied into a page's <svg>, or a file cleaned again, takes this file's scope in its place
+_SCOPE_TOKEN_RE = re.compile(r"(?<!\w)ps-[0-9a-f]{10}(?![\w-])")
+ANIMATION_KEYWORDS = {"none", "initial", "inherit", "unset", "revert", "ease", "ease-in", "ease-out", "ease-in-out",
+                      "linear", "step-start", "step-end", "infinite", "normal", "reverse", "alternate",
+                      "alternate-reverse", "forwards", "backwards", "both", "running", "paused", "auto"}
 _SCOPE_MARK = "ps-0000000000"  # stands in for the scope while the clean file's hash is taken
-_TYPE_RE = re.compile(r"\*|[A-Za-z][\w-]*")
+# a type selector as CSS reads it: * or a whole name (letters, digits, _ and -, and any character past ASCII)
+_TYPE_RE = re.compile(r"\*|-?(?:[A-Za-z_]|[^\x00-\x7f])(?:[\w-]|[^\x00-\x7f])*")
 
 
 def _first_compound(selector):
@@ -384,16 +433,16 @@ def _first_compound(selector):
             depth += 1
         elif ch in ")]":
             depth = max(0, depth - 1)
-        elif depth == 0 and (ch.isspace() or ch in ">+~" or selector.startswith("||", i)):
+        elif depth == 0 and (ch in _CSS_SPACE or ch in ">+~" or selector.startswith("||", i)):
             break
         i += 1
-    rest = selector[i:].lstrip()
+    rest = selector[i:].lstrip(_CSS_SPACE)
     return selector[:i], (rest[0] if rest[:1] in (">", "+", "~", "|") else " ") if rest else "", rest
 
 
 def _root_is_scope(selector, scope):
-    """The selector with :root (outside quotes and brackets) written as .SCOPE: in the file on its own :root is the
-    root <svg>, and inlined it is to stay so, never the page's <html>."""
+    """The selector with :root and :scope (outside quotes and brackets) written as .SCOPE: in the file on its own both
+    are the root <svg>, and inlined they are to stay so, never the page's <html>."""
     out, depth, quote, i = [], 0, None, 0
     while i < len(selector):
         ch = selector[i]
@@ -406,18 +455,37 @@ def _root_is_scope(selector, scope):
             depth += 1
         elif ch == "]":
             depth = max(0, depth - 1)
-        elif (ch == ":" and not depth and selector[i:i + 5].lower() == ":root"
-              and not re.match(r"[\w-]", selector[i + 5:i + 6]) and selector[i - 1:i] != ":"):
-            out.append("." + scope)
-            i += 5
-            continue
+        elif ch == ":" and not depth and selector[i - 1:i] != ":":
+            word = selector[i:i + 6].lower()
+            size = 5 if word[:5] == ":root" else 6 if word == ":scope" else 0
+            if size and not re.match(r"[\w-]", selector[i + size:i + size + 1]):
+                out.append("." + scope)
+                i += size
+                continue
         out.append(ch)
         i += 1
     return "".join(out)
 
 
 def _has_class(compound, name):
-    return re.search(r"\.%s(?![\w-])" % re.escape(name), compound) is not None
+    """The compound itself carries the class selector .name (not .name-more, and not one inside :is(), :not() or any
+    other brackets, quotes or parentheses)."""
+    depth, quote = 0, None
+    for i, ch in enumerate(compound):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        elif ch == "." and not depth and compound.startswith(name, i + 1):
+            end = i + 1 + len(name)
+            if end == len(compound) or not (compound[end].isalnum() or compound[end] in "_-"):
+                return True
+    return False
 
 
 def scope_selector(selector, scope):
@@ -432,8 +500,9 @@ def scope_selector(selector, scope):
         return [selector]
     out = [".%s %s" % (scope, selector)]
     kind = _TYPE_RE.match(first)
-    if comb in ("", " ", ">") and "|" not in first and (not kind or kind.group().lower() in ("*", "svg")):
-        at = kind.end() if kind else 0
+    at = kind.end() if kind else 0
+    can_be_root = kind.group().lower() in ("*", "svg") if kind else first[:1] in (".", "#", "[", ":")
+    if comb in ("", " ", ">") and "|" not in first and can_be_root:
         out.append(first[:at] + "." + scope + first[at:] + (" " + rest if rest else ""))
     return out
 
@@ -455,12 +524,16 @@ def _rename_animations(decls, names):
     """A declaration block with the animation names it uses renamed (animation and animation-name)."""
     if not names or "animation" not in decls.lower():
         return decls
-    pattern = re.compile(r"(?<![\w-])(%s)(?![\w-])" % "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)))
     out = []
     for decl in _split_top(decls, ";"):
         prop, sep, value = decl.partition(":")
-        if sep and prop.strip().lower() in ("animation", "animation-name", "-webkit-animation", "-webkit-animation-name"):
-            decl = prop + sep + pattern.sub(lambda m: names[m.group(1)], value)
+        kind = prop.strip().lower()
+        if sep and kind in ("animation", "animation-name", "-webkit-animation", "-webkit-animation-name"):
+            # (a name is a whole word of the value, between spaces and commas; in the shorthand a keyword it shares
+            # is read as the keyword, so it stays)
+            keep = ANIMATION_KEYWORDS if kind.endswith("animation") else ()
+            decl = prop + sep + "".join(word if word.lower() in keep else names.get(word, word)
+                                        for word in re.split(r"([\s,]+)", value))
         out.append(decl)
     return ";".join(out)
 
@@ -503,15 +576,14 @@ def scope_styles(root, deadline=None):
     sheets = [el for el in root.iter() if local_name(el) == "style" and (el.text or "").strip()]
     if not sheets:
         return root
-    classes = (root.get("class") or "").split()
-    old = [c for c in classes if SCOPE_RE.fullmatch(c)]
     styled = [el for el in root.iter() if el.get("style")]
 
     def marked(text):
-        for token in old:
-            text = text.replace(token, _SCOPE_MARK)
-        return text
+        return _SCOPE_TOKEN_RE.sub(_SCOPE_MARK, text)
 
+    for el in root.iter():
+        if el.get("class") and _SCOPE_TOKEN_RE.search(el.get("class")):
+            el.set("class", " ".join(dict.fromkeys(marked(el.get("class")).split())))
     for el in sheets:
         el.text = marked(el.text)
     names = {}
@@ -521,13 +593,16 @@ def scope_styles(root, deadline=None):
         el.text = scope_stylesheet(el.text, _SCOPE_MARK, names, deadline)
     for el in styled:
         el.set("style", _rename_animations(marked(el.get("style")), names))
-    root.set("class", " ".join([c for c in classes if c not in old] + [_SCOPE_MARK]))
+    classes = (root.get("class") or "").split()
+    root.set("class", " ".join([c for c in classes if c != _SCOPE_MARK] + [_SCOPE_MARK]))
     scope = "ps-" + hashlib.sha256(serialize(root).encode("utf-8")).hexdigest()[:10]
     for el in sheets:
         el.text = el.text.replace(_SCOPE_MARK, scope)
     for el in styled:
         el.set("style", el.get("style").replace(_SCOPE_MARK, scope))
-    root.set("class", root.get("class").replace(_SCOPE_MARK, scope))
+    for el in root.iter():
+        if el.get("class") and _SCOPE_MARK in el.get("class"):
+            el.set("class", el.get("class").replace(_SCOPE_MARK, scope))
     return root
 
 
@@ -1729,7 +1804,7 @@ def serialize(root):
 def sanitize_tree(root, deadline=None):
     """Return (clean root, info) for a parsed SVG root; SvgTimeLimit past the deadline (time.monotonic())."""
     count = _Counter(deadline)
-    clean = scope_styles(_copy(root, count), deadline)
+    clean = _copy(root, count)
     box = parse_viewbox(clean.attrib.get("viewBox"))
     if box is None:
         if "viewBox" in clean.attrib:
@@ -1738,6 +1813,7 @@ def sanitize_tree(root, deadline=None):
         if w and h:
             box = (0.0, 0.0, w, h)
             clean.set("viewBox", "0 0 %s %s" % (_fmt(w), _fmt(h)))
+    scope_styles(clean, deadline)
     info = {"removed_unsafe": count.unsafe, "removed_other": count.other, "draws": _draws(clean, deadline),
             "viewBox": clean.attrib.get("viewBox") if box else None,
             "width": box[2] if box else None, "height": box[3] if box else None}

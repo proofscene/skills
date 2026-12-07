@@ -1034,7 +1034,21 @@ REACHING_OUT = ["body{display:none}", "html,body{visibility:hidden}", ":root{fil
                 "svg ~ *{display:none}", "svg{color:red}", "svg > g{opacity:.5}", "a:hover{fill:red}",
                 "[data-x] path{fill:red}", ":is(body, html) *{display:none}", ":not(svg){display:none}",
                 "@media (prefers-color-scheme: dark){path{fill:#fff} body{background:#000}}",
-                "@supports (display:grid){.st0{fill:#f00}}", "svg:has(+ div){outline:9px solid red}"]
+                "@supports (display:grid){.st0{fill:#f00}}", "svg:has(+ div){outline:9px solid red}",
+                # (1.0.3 review: the root's class inside :is() or :not() is no scope for the compound around it)
+                ":is(:root, html) body{display:none}", ":not(:root){display:none}", ":where(:scope) ~ *{display:none}",
+                ":is(svg, html) > body{display:none}"]
+
+
+def top_level(compound):
+    """The compound without what is inside its brackets and parentheses."""
+    out, depth = [], 0
+    for ch in compound:
+        depth += ch in "(["
+        if not depth:
+            out.append(ch)
+        depth -= ch in ")]" and depth > 0
+    return "".join(out)
 
 
 def scoped_rules(clean):
@@ -1059,7 +1073,7 @@ def test_every_rule_of_a_clean_svg_selects_only_inside_its_own_root(css):
     for selector, _ in rules:
         # the first part carries the root's own class and the rest goes down into it: nothing it selects is outside
         first, comb, _ = SS._first_compound(selector)
-        assert re.search(r"\.%s(?![\w-])" % scope[0], first) and comb in ("", " ", ">"), (css, selector)
+        assert re.search(r"\.%s(?![\w-])" % scope[0], top_level(first)) and comb in ("", " ", ">"), (css, selector)
         assert ":root" not in selector.lower(), selector
 
 
@@ -1154,6 +1168,75 @@ def test_a_rule_a_browser_drops_for_an_empty_selector_stays_dropped():
            "<path class=\"st0\" d=\"M0 0h9v9H0z\"/></svg>")
     text = fl.clean_svg(svg.encode())[0].decode()
     assert "#111111" not in text and "#222222" not in text and "stroke:#333333" in text, text
+
+
+# what a browser reads as a rule of its own where the cleaner read part of a string or an address (1.0.3 review): the
+# sheet, or the value, is not kept
+TOKENIZER_SPLITS = ['.a{fill:"x\n}body{display:none}.b{fill:"}', '.a{fill:url(#x")}body{display:none}.b{fill:"}',
+                    '@media "\n{}body{display:none}"{.a{fill:#f00}}',
+                    '@keyframes k{to{fill:"\n}}body{display:none}x{"}}', '.a{fill:url(#x{)}body{display:none}x{}',
+                    ".a{fill:'x\r}body{display:none}.b{fill:'}"]
+
+
+@pytest.mark.parametrize("css", TOKENIZER_SPLITS)
+def test_a_sheet_a_browser_would_read_otherwise_is_not_kept(css):
+    clean, info = fl.clean_svg((SVG_HEAD + "<style>%s</style><rect class=\"a\" width=\"10\" height=\"10\"/></svg>"
+                                % css).encode("utf-8"))
+    assert clean is not None and info["removed_unsafe"] >= 1, info
+    assert b"body" not in clean and b"display" not in clean, clean
+
+
+def test_a_string_broken_by_a_line_is_never_read_as_one():
+    """A browser ends a CSS string at a line break and reads on from there; a sheet with one is not kept, whatever
+    else the line holds."""
+    for css in ('.a{content:"x\ny"}', "[title='a\nb'] .st0{fill:#f00}", '@media "x\ny"{.a{fill:#f00}}'):
+        assert SS.sanitize_stylesheet(css) == ("", 1), css
+    assert SS.sanitize_stylesheet('.a{content:"x y"}') == ('.a{content:"x y"}', 0)
+
+
+def test_rules_scoped_for_another_root_are_taken_over_by_the_file_they_are_copied_into():
+    """A sprite cleaned first (its rules scoped to its own root), then drawn inside another <svg> and cleaned again:
+    its rules reach its shapes there (1.0.3 review: they had matched nothing)."""
+    sprite = fl.clean_svg((SVG_HEAD + "<style>.st0{fill:#e31837}svg > g{stroke:#123456}</style><g><path class=\"st0\" "
+                           "d=\"M0 0h9v9H0z\"/></g></svg>").encode())[0]
+    for whole in (False, True):
+        page = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>')
+        if whole:
+            page.append(ET.fromstring(sprite))  # the sprite's own <svg>, nested
+        else:
+            page.extend(list(ET.fromstring(sprite)))  # its children, drawn in place
+        clean = fl.clean_svg(ET.tostring(page))[0]
+        root = ET.fromstring(clean)
+        styles = SS.Styles(root)
+        path = next(el for el in root.iter() if el.tag.endswith("}path"))
+        assert styles.declared(path)["fill"] == "#e31837", (whole, clean)
+        assert fl.clean_svg(clean)[0] == clean
+
+
+def test_the_same_logo_twice_is_one_drawing_whatever_its_scope():
+    head = SVG_HEAD.replace("<svg ", '<svg id="%s" ')
+    a, b = (fl.clean_svg((head % ident + "<title>%s</title><style>.st0{fill:#e31837}</style><path class=\"st0\" "
+                          "d=\"M0 0h9v9H0z\"/></svg>" % title).encode())[0] for ident, title in (("h", "Acme"), ("f", "Home")))
+    assert a != b and fl._drawing_key(a, "svg") == fl._drawing_key(b, "svg")
+
+
+def test_cleaning_a_file_sized_by_width_and_height_twice_keeps_its_scope():
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.a{fill:#123456}</style>'
+           '<rect class="a" width="10" height="10"/></svg>')
+    once = fl.clean_svg(svg.encode())[0]
+    assert fl.clean_svg(once)[0] == once
+
+
+def test_scoping_reads_selectors_as_a_browser_does():
+    scope = "ps-0123456789"
+    # a no-break space is part of a name in CSS, not a space between two
+    assert SS.scope_selector("svg path", scope) == [".ps-0123456789 svg path"]
+    # :scope in a style sheet is the root, as :root
+    assert SS.scope_selector(":scope > g", scope) == [".ps-0123456789 > g"]
+    # a keyword of the animation shorthand stays a keyword, a name takes the scope
+    assert SS._rename_animations("animation:linear 2s linear infinite", {"linear": "linear-x"}) == \
+        "animation:linear 2s linear infinite"
+    assert SS._rename_animations("animation-name:linear", {"linear": "linear-x"}) == "animation-name:linear-x"
 
 
 def test_light_logos_drawn_with_classes_are_still_read_as_light():
@@ -1317,6 +1400,18 @@ def test_no_key_a_symbol_in_another_file_is_read_from_it(run, site, tmp_path):
     # drawn in place as a nested <svg> with the symbol's own box, so tools that cannot follow <use> draw it too
     assert not any(el.tag.endswith(("}use", "}symbol")) for el in root.iter())
     assert "/files/sprite.svg" in [p for p, _ in site.requests]
+
+
+def test_no_key_a_symbol_colored_by_its_sprite_s_style_sheet_keeps_its_colors(run, site, tmp_path):
+    """1.0.3 review: the sprite file is cleaned (its rules scoped to its own root) before its symbol is drawn into the
+    header's <svg>; the saved logo's rules must still reach its paths."""
+    out = tmp_path / "l"
+    r = run("find_logo", "--site", "acme-rockets.com", "--out", out, env_extra=on_page(site, "/ext-sprite-css"))
+    assert r.code == 0, r.out + r.err
+    root = ET.fromstring((out / "acme-rockets.com.svg").read_text(encoding="utf-8"))
+    styles = fl.svg_sanitize.Styles(root)
+    paths = [el for el in root.iter() if el.tag.endswith("}path")]
+    assert [styles.declared(p).get("fill") for p in paths] == ["#e31837", "#1d3f8a"], ET.tostring(root)
 
 
 def test_no_key_colors_from_the_pages_css(run, site, tmp_path):

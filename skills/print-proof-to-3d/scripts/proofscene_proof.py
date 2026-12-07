@@ -121,8 +121,9 @@ MESSAGES = {
     "link_live_settings": "The live link's %s %s not match this send: publish the first send's job again with the "
                           "settings you want (publish <job> --proof-id <prf_...> with them; it updates the live link), "
                           "or change them in the 3D Proof Studio.",
-    "password_untried": "The live link has a password, and this one could not be tried on it just now (no answer "
-                        "from the link), so it is not taken for the link's own: run this again in a minute.",
+    "password_untried": "The live link has a password, and this one could not be tried on it just now (the link did "
+                        "not answer, or asks to wait after many tries), so it is not taken for the link's own: run "
+                        "this again in a few minutes.",
     "link_attached_unread":"A proof sent earlier is already on this reserved link, and the link could not be read to "
                             "see whether it is live. Read it with get %s; when it is not live, finish the earlier proof "
                             "with the next command its first send printed, or delete it in the 3D Proof Studio "
@@ -302,6 +303,7 @@ def http_opener(*handlers):
 # viewer answers a right password with one)
 API_OPENER = http_opener(SameOriginRedirects())
 VIEWER_OPENER = http_opener()
+LINK_OPENER = http_opener(urllib.request.HTTPRedirectHandler())  # (the link check: redirects followed, as a browser)
 MAX_JSON_DEPTH = 64  # an API answer nests a few levels; one nested deeper is not an answer (and would exhaust the stack)
 
 
@@ -442,7 +444,7 @@ def check_link(url, timeout, base=None):
         return {"opens": None, "reason": "not checked: the link is not on proofscene.com; open it in a browser"}
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as res:
+        with LINK_OPENER.open(req, timeout=timeout) as res:
             page = res.read(512 * 1024).decode("utf-8", errors="replace")
             return {"opens": res.status == 200, "status": res.status, "asks_password": asks_password(page)}
     except urllib.error.HTTPError as e:
@@ -466,8 +468,9 @@ def asks_password(page):
 
 def password_opens(url, password, timeout, base=None):
     """Whether this password opens the published link, tried as the link's own password form sends it: True when the
-    viewer lets it in (302 to the proof), False when it answers with its password form again (401), None when that
-    could not be found out (not a link on proofscene.com, no answer, another answer such as 429 after too many tries).
+    viewer lets it in (302 back to the link itself), False when it answers with its password form again (401), None
+    when that could not be found out (not a link on proofscene.com, no answer, a redirect elsewhere, another answer
+    such as 429 after too many tries).
     Only the password goes, to the link itself: no key, and no cookie is kept."""
     if not isinstance(url, str) or not url.startswith(("https://", "http://")) or not password:
         return None
@@ -483,7 +486,10 @@ def password_opens(url, password, timeout, base=None):
     except urllib.error.HTTPError as e:
         try:
             if e.code == 302:
-                return True
+                to = (e.headers.get("Location") or "").strip()
+                there = urllib.parse.urlsplit(urllib.parse.urljoin(url, to))
+                same = origin(there.geturl()) == origin(url) and there.path == urllib.parse.urlsplit(url).path
+                return True if to and same else None
             if e.code == 401:
                 return False if asks_password(e.read(512 * 1024).decode("utf-8", errors="replace")) else None
             return None
@@ -837,16 +843,18 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
         message = []
         if "pdf" in differs:
             message.append(MESSAGES["link_live"] + ("" if sent_sha256 else MESSAGES["link_live_by_address"]))
-        names = [{"password": "password", "title": "title", "client": "client name"}[d] for d in differs if d != "pdf"]
+        # (a password that could not be tried is said to be so, never to differ)
+        names = [{"password": "password", "title": "title", "client": "client name"}[d] for d in differs
+                 if d != "pdf" and not (d == "password" and opens is None)]
         if names:
             listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
             message.append(MESSAGES["link_live_settings"] % (listed, "does" if len(names) == 1 else "do"))
+        if args.password and opens is None:
+            message.append(MESSAGES["password_untried"])
         out = {"error": "link_live", "status": 409, "published": True, "differs": differs, "proof": proof_out(proof),
                "studio_url": STUDIO_URL + "?ref=" + REF, "message": " ".join(message)}
         if args.password:
             out["password_opens"] = opens
-            if opens is None:
-                out["message"] += " " + MESSAGES["password_untried"]
         return emit(out, "conflict")
     # (the API gives no job id from a link: the first send's own answer carries it)
     if proof is None:
@@ -978,6 +986,8 @@ def reuse(args, proof, live=False, c=None):
             out["password_opens"] = True
         return emit(out)
     out = {"reserved": False, "reused": False, "proof": proof, "error": "link_differs", "differs": differs}
+    if protected and live and args.password and differs == ["password"]:
+        out["password_opens"] = opens  # (tried on the link: False, or None when it could not be tried)
     names = [{"title": "title", "client": "client name", "product_type": "product type", "password": "password"}[d]
              for d in differs]
     listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]

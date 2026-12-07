@@ -900,6 +900,7 @@ def test_a_reserve_retry_with_another_password_does_not_reuse_the_live_link(run,
                key="k_ok", base=api.url).code == 0
     other = run("proofscene_proof", "reserve", *ORDER, "--password", "other-pass", key="k_ok", base=api.url)
     assert other.code == 11 and other.json["reused"] is False and other.json["differs"] == ["password"], other.out
+    assert other.json["password_opens"] is False
     same = run("proofscene_proof", "reserve", *ORDER, "--password", "harbor", key="k_ok", base=api.url)
     assert same.code == 0 and same.json["reused"] is True and same.json["password_opens"] is True, same.out
     # the retry the docs describe (no password at reserve) still reuses it, and says nothing about a password
@@ -916,7 +917,7 @@ def test_a_password_that_could_not_be_tried_is_not_taken_for_the_link_s_own(run,
     again = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor",
                 "--expect-sha256", s.json["sha256"], *FAST, key="k_ok", base=api.url)
     assert again.code == 11 and again.json["differs"] == ["password"] and again.json["password_opens"] is None
-    assert "could not be tried" in again.json["message"]
+    assert "could not be tried" in again.json["message"] and "not match" not in again.json["message"], again.out
     r = run("proofscene_proof", "reserve", *ORDER, "--password", "harbor", key="k_ok", base=api.url)
     assert r.code == 11 and r.json["differs"] == ["password"] and "could not be tried" in r.json["message"], r.out
 
@@ -940,10 +941,44 @@ def test_the_api_and_link_openers_speak_http_and_https_only(tmp_path):
     pp = load("proofscene_proof")
     secret = tmp_path / "secret.txt"
     secret.write_text("not for the network", encoding="utf-8")
-    for opener in (pp.API_OPENER, pp.VIEWER_OPENER):
+    for opener in (pp.API_OPENER, pp.VIEWER_OPENER, pp.LINK_OPENER):
         for url in (secret.as_uri(), "data:text/plain,hello", "ftp://127.0.0.1/x"):
             with pytest.raises(urllib.error.URLError):
                 opener.open(url, timeout=2).read()
+
+
+@pytest.mark.parametrize("location,want", [("/p/order-1", True), ("/p/order-1?x=1", True),
+                                           ("https://elsewhere.example/p/order-1", None), ("/p/other", None),
+                                           ("", None)], ids=["the link", "the link and a query", "another host",
+                                                             "another path", "nowhere"])
+def test_only_a_redirect_back_to_the_link_counts_as_the_password_opening_it(monkeypatch, location, want):
+    """The viewer lets a right password in with a 302 back to the link itself; a 302 anywhere else (a host or address
+    redirect) says nothing about the password."""
+    from conftest import load
+
+    class Viewer(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(302)
+            if location:
+                self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Viewer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = "http://127.0.0.1:%d" % server.server_address[1]
+        monkeypatch.setenv("PROOFSCENE_API_BASE", base)
+        monkeypatch.setenv("PROOFSCENE_TEST_SERVER", "1")
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+        pp = load("proofscene_proof")
+        assert pp.password_opens(base + "/p/order-1", "harbor", 5, base) is want
+    finally:
+        server.shutdown()
 
 
 def test_a_request_ends_by_the_wait_s_deadline_and_by_the_client_s_timeout(monkeypatch):
