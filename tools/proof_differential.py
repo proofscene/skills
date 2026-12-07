@@ -140,16 +140,16 @@ RULES = {
 
 def reads_as(value):
     """A value as the documented dash rules read it: its first word; a dash joins a code-like part (capitals and
-    digits) that holds a digit or leads on to another dash or hyphen, but after the number's digits only a number of
-    three digits at most or a year's sequence (no code of letters and a digit, no longer number: one of its own);
-    rising numbers of as many digits, the first no year, read as the first."""
+    digits) that holds a digit or leads on to another dash or hyphen, but after the number's digits no code of letters
+    and a digit, and after a lettered code no number of four digits or more (one of its own); rising numbers of as
+    many digits, the first no year, read as the first."""
     parts = re.split("([" + DASHES + "])", value.split(" ")[0].rstrip(","))
     out = parts[0]
     for i in range(1, len(parts) - 1, 2):
         part = parts[i + 1]
         if any(ch.isdigit() for ch in out) and any(ch.isdigit() for ch in part) and (
-                any(ch.isalpha() for ch in part) or (len(part) > 3 and not re.fullmatch(r"199\d|20\d\d", out))):
-            break  # (after the number's digits: a code of letters and a digit, or a number of four digits or more)
+                any(ch.isalpha() for ch in part) or (len(part) > 3 and any(ch.isalpha() for ch in out))):
+            break  # (after the number's digits a code of letters and a digit; after a lettered code a long number)
         if not (part[:1].isalnum() and part == part.upper() and all(ch.isalnum() or ch == "-" for ch in part)
                 and (any(ch.isdigit() for ch in part) or "-" in part or i + 2 < len(parts))):
             break

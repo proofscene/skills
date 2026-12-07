@@ -1979,18 +1979,19 @@ def job_value(value):
     dashes, as many digits each and rising, are a range read as its first number ("4471–4480", "4471–4480–4490" are
     4471), unless the first is a year from 1990 to 2099 ("2026–4471" is a year and its sequence, kept whole); so is a
     lettered range, a code and then rising numbers of as many digits ("HH-24187–24190" is HH-24187). A short suffix
-    stays ("HH-24187–02", "CG1042–2", "24187–1": three digits at most); a year after a job number's digits ends it
-    ("24187–2026" is 24187), and so does a longer number or a code of letters and a digit, one of its own: a quantity,
-    a colour build, a format, a product or a chip ("HH-24187—5000", "HH-24187—4C", "HH-24187—CR80", "4500012345—
-    NTAG213", "HH-24187–KC-100", "HH-24187–HH-24190" are HH-24187)."""
+    stays ("HH-24187–02", "CG1042–2", "24187–1"); a year after a job number's digits ends it ("24187–2026" is 24187),
+    and so does a code of letters and a digit, one of its own: a colour build, a format, a product or a chip
+    ("HH-24187—4C", "HH-24187—CR80", "4500012345—NTAG213", "HH-24187–KC-100", "HH-24187–HH-24190" are HH-24187), and
+    after a lettered code a number of four digits or more, a quantity ("HH-24187—5000" is HH-24187; numbers alone
+    stay joined, "482–1187", "4480–4471")."""
     parts = re.split("([–—])", value.rstrip(".,;:–—"))
     out = parts[0]
     for i in range(1, len(parts) - 1, 2):
         part = parts[i + 1]
         if re.search(r"\d", out) and re.search(r"\d", part) and (re.search("[A-Z]", part) or (
-                len(part) > 3 and not re.fullmatch(r"199\d|20\d\d", out))):
-            break  # (after a job number's digits a dash joins a short number, "–02", or a year's sequence, "2026–4471";
-            # a code of letters and a digit, "—CR80", "—4C", or a long number, "—5000", is one of its own)
+                len(part) > 3 and re.search("[A-Z]", out))):
+            break  # (after a job number's digits a code of letters and a digit, "—CR80", "—4C", is one of its own, and
+            # so is a number of four digits or more after a lettered code, "HH-24187—5000"; "482–1187" stays)
         if not (re.fullmatch(r"[A-Z0-9][A-Z0-9-]*", part) and (re.search(r"\d", part) or "-" in part
                                                                or i + 2 < len(parts))):
             break

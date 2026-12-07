@@ -3400,10 +3400,10 @@ def test_a_labels_value_is_its_form_box_not_the_cell_beyond_it(tmp_path, label, 
 def test_a_product_or_chip_code_after_a_closed_dash_is_no_part_of_the_job(tmp_path, rows, job, others):
     """Review 104 #5 (BLOCKING): a format, product or chip code joined to the job number by a closed dash ("HH-24187—
     CR80", "4500012345—NTAG213", "HH-24187–KC-100") was read into the job and its link code, and so was a colour build
-    or a quantity ("—4C", "—5000"). After a job number's digits, a dash joins a suffix (a number of three digits at
-    most, a year's sequence, or letters leading on to another dash: "–02", "–1", "2026–4471", "–ALD–01"), never a code
-    of letters and a digit or a longer number, one of its own (listed among the references as v1.0.1 listed it, unless
-    it is a chip model)."""
+    or a quantity ("—4C", "—5000"). After a job number's digits, a dash joins a suffix ("–02", "–1", "2026–4471",
+    letters leading on to another dash: "–ALD–01"), never a code of letters and a digit, nor after a lettered code a
+    number of four digits or more: one of its own (listed among the references as v1.0.1 listed it, unless it is a
+    chip model)."""
     r = sheet29(tmp_path, "suffix", rows)
     assert (r["sheet"]["job_number"], r["sheet"].get("other_references", [])) == (job, others), r["sheet"]
 
