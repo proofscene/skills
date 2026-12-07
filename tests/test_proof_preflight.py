@@ -2200,7 +2200,13 @@ def test_a_code_shaped_like_a_date_that_is_none_and_a_plain_proof_number_are_kep
     a proof round: test_a_short_number_under_a_proof_label_is_a_round_below_every_other_reference)."""
     objs = text_page({}, [b"Harbor Hotel room key card", line, b"Customer PO: 4500123987"])
     code, r, _ = run(write(tmp_path, "nodate.pdf", build(objs)))
-    assert r["sheet"].get("job_number") == job and r["sheet"].get("other_references") == ["4500123987"], r["sheet"]
+    # (round 27: a value v1.0.1 took for a date ranks after the PO v1.0.1 read; on its own it is the job)
+    first = job == "48213"
+    expect = (job, ["4500123987"]) if first else ("4500123987", [job])
+    assert (r["sheet"].get("job_number"), r["sheet"].get("other_references")) == expect, r["sheet"]
+    alone = text_page({}, [b"Harbor Hotel room key card", line])
+    code, r, _ = run(write(tmp_path, "alone.pdf", build(alone)))
+    assert r["sheet"].get("job_number") == job, r["sheet"]
 
 
 @pytest.mark.parametrize("line", [b"Job No.: 2026-11-07", b"Order No.: 11/30/2026", b"Proof: 29.02.2028",
@@ -2212,7 +2218,7 @@ def test_a_real_calendar_date_in_any_order_is_still_no_job_number(tmp_path, line
     assert r["sheet"].get("job_number") == "4500123987" and "other_references" not in r["sheet"], r["sheet"]
 
 
-@pytest.mark.parametrize("line", [b"Proof: v2.1", b"Proof: R02", b"Proof: Rev.3", b"Proof No.: REV-04", b"Ref: V1.2.0",
+@pytest.mark.parametrize("line", [b"Proof: v2.1", b"Proof: R02", b"Proof: Rev.3", b"Proof No.: REV-04",
                                   b"Artwork REV-004"])
 def test_a_version_or_revision_mark_is_no_job_number(tmp_path, line):
     """Review 20 #3: "Proof: v2.1" or "Proof: R02" above an order number made the version the job and the link code.
@@ -2257,17 +2263,22 @@ def test_a_fields_text_is_read_as_pdfdocencoding_and_the_job_keeps_its_dash(tmp_
     code, r, _ = run(write(tmp_path, "pdfdoc.pdf", form_pdf(widgets)))
     assert r["sheet_text"][0]["fields"] == ["Job No: HH\u201324187", "Price: \u20ac 1.20", "Client: K\u00f6ln",
                                             "Ref: AB-77812"], r  # (a no-break hyphen reads as a hyphen, as on a page)
-    assert r["sheet"]["job_number"] == "HH\u201324187" and r["sheet"]["link_code"] == "HH-24187", r["sheet"]
-    assert r["sheet"]["other_references"] == ["AB-77812"], r["sheet"]
-    assert r["next"]["with_key"][-2:] == ["--slug", "HH-24187"]
+    # (round 27: v1.0.1 read nothing of "HH\u201324187", its "HH" too short, so the Ref it read is the job, as in v1.0.1)
+    assert (r["sheet"]["job_number"], r["sheet"]["link_code"]) == ("AB-77812", "AB-77812"), r["sheet"]
+    assert r["sheet"]["other_references"] == ["HH\u201324187"], r["sheet"]
+    assert r["next"]["with_key"][-2:] == ["--slug", "AB-77812"]
 
 
 def test_a_job_number_set_with_an_en_dash_on_the_page_is_read_whole(tmp_path):
     """The page's own "Job No.: HH–24187" (WinAnsi 0x96) gave "HH" no job and then nothing: the en dash is part of a
     job number as a hyphen is."""
-    objs = text_page({}, [b"Harbor Hotel room key card", b"Job No.: HH\x9624187", b"Customer PO: 4500123987"])
+    objs = text_page({}, [b"Harbor Hotel room key card", b"Job No.: HH\x9624187"])
     code, r, _ = run(write(tmp_path, "endash.pdf", build(objs)))
-    assert r["sheet"]["job_number"] == "HH\u201324187" and r["sheet"]["other_references"] == ["4500123987"], r["sheet"]
+    assert r["sheet"]["job_number"] == "HH\u201324187", r["sheet"]
+    # (round 27: v1.0.1 read nothing of it, its "HH" too short, so it ranks after the PO v1.0.1 read)
+    objs = text_page({}, [b"Harbor Hotel room key card", b"Job No.: HH\x9624187", b"Customer PO: 4500123987"])
+    code, r, _ = run(write(tmp_path, "endash-po.pdf", build(objs)))
+    assert (r["sheet"]["job_number"], r["sheet"]["other_references"]) == ("4500123987", ["HH\u201324187"]), r["sheet"]
 
 
 def test_hidden_and_password_fields_are_not_read(tmp_path):
@@ -2452,7 +2463,7 @@ def test_the_worker_is_started_with_the_memory_limit_of_its_platform(monkeypatch
     ([b"Proof #: 002", b"Customer PO: 4500123987"], "4500123987", ["002"]),
     ([b"Proof No.: 001", b"Order No.: 2026-1187"], "2026-1187", ["001"]),
     ([b"Proof No.: 00482", b"Ticket #: 88213"], "00482", ["88213"]),
-    ([b"Proof No.: 482", b"Article SKU-10442"], "482", []),
+    ([b"Proof No.: 482", b"Article SKU-10442"], "SKU-10442", ["482"]),  # (round 27 V: no label form, a code)
     ([b"Proof No.: 482"], "482", []),
     ([b"Proof No.: 2611", b"Order No.: 2026-1187"], "2611", ["2026-1187"]),
     ([b"Proof: 1\x963", b"Order No.: 2026-1187"], "2026-1187", [])])
@@ -2508,10 +2519,16 @@ def test_an_en_dash_joins_a_code_but_no_range(tmp_path, line, job, link):
     2610-ALD end at the digits). Numbers joined by dashes, as many digits each and rising, are a range read as its
     first number (4471-4480, 4471-4480-4490), unless the first is a year from 1990 to 2099. Anything kept keeps its
     dash as the sheet shows it, with a hyphen in the link code; an em dash reads exactly as an en dash."""
-    objs = text_page({}, [b"Harbor Hotel room key card", line, b"Customer PO: 4500123987"])
+    objs = text_page({}, [b"Harbor Hotel room key card", line])
     code, r, _ = run(write(tmp_path, "dash.pdf", build(objs)))
-    assert (r["sheet"].get("job_number"), r["sheet"].get("link_code"), r["sheet"].get("other_references")) == \
-        (job, link, ["4500123987"]), r["sheet"]
+    assert (r["sheet"].get("job_number"), r["sheet"].get("link_code")) == (job, link), r["sheet"]
+    # (round 27: a value v1.0.1 read nothing of, "HH", "PS", "A" or "AB" before the dash too short for it, ranks after
+    # the PO v1.0.1 read; one it read the first part of keeps its place)
+    objs = text_page({}, [b"Harbor Hotel room key card", line, b"Customer PO: 4500123987"])
+    code, r, _ = run(write(tmp_path, "dash-po.pdf", build(objs)))
+    unread = line.split(b": ", 1)[1].split(b"\x96")[0].split(b"\x97")[0] in (b"HH", b"PS", b"A", b"AB")
+    expect = ("4500123987", ["4500123987"][:0] + [job]) if unread else (job, ["4500123987"])
+    assert (r["sheet"].get("job_number"), r["sheet"].get("other_references")) == expect, r["sheet"]
 
 
 def test_a_fields_own_label_before_its_box_wins_over_a_value_printed_above_it(tmp_path):
@@ -2544,9 +2561,9 @@ def test_a_label_before_the_box_wins_over_a_heading_that_does_not_start_at_its_e
     ([b"Proof No.: 1187", b"Chip: T5577 125 kHz"], "1187", []),
     ([b"Order No.: 2026-1187", b"FSC\xae C012345   Printed on certified board"], "2026-1187", []),
     ([b"Order No.: 2026-1187", b"Material: PVC 0.76 mm   IC: SLE4442"], "2026-1187", []),
-    ([b"Ref: FSC-C012345", b"Order No.: 2026-1187"], "2026-1187", []),
-    ([b"Inlay EM4100   Antenna TK4100   Tag MF1S50 NTAG216 SLE5542 ATA5577"], None, []),
-    ([b"Chip type: NTAG424 DNA", b"Article SKU-10442"], None, []),
+    ([b"Ref: FSC-C012345", b"Order No.: 2026-1187"], "FSC-C012345", ["2026-1187"]),  # (round 27 L)
+    ([b"Inlay EM4100   Antenna TK4100   Tag MF1S50 NTAG216 SLE5542 ATA5577"], "TK4100", ["SLE5542", "ATA5577"]),
+    ([b"Chip type: NTAG424 DNA", b"Article SKU-10442"], "SKU-10442", []),  # (round 27 V: no family named, no label)
     ([b"Proof No.: 482", b"Chip: FM1208"], "482", []),
     ([b"Proof No.: 4471", b"Chip Ref: KC-1001", b"IC Model: KC-1002", b"Material Type: KC-1003"], "4471", [])])
 def test_a_chip_material_or_fsc_value_is_never_the_job_number(tmp_path, lines, job, others):
@@ -2583,7 +2600,7 @@ def test_the_matrix_holds_the_round_22_cases():
     refs = {name: (line, value, tier) for name, line, value, tier in c.MATRIX_REFERENCES}
     assert refs["chip"] == ("Chip: NTAG213", None, None) and refs["fsc"] == ("FSC C012345", None, None)
     assert refs["job-year"] == ("Job No.: 2026\u20130042", "2026\u20130042", 1)
-    assert refs["job-emdash"][1:] == ("KT\u20145521", 1)
+    assert refs["job-emdash"][1:] == ("KT\u20145521", 11)  # (round 27: v1.0.1 read nothing of it, ranked second)
     cells = {cell[0]: cell[2:] for cell in c.matrix_cells()}
     assert cells["title-code+proof-no"] == ("HH-24187", c.TITLE_HEADERS["code"], ["482"])
     assert cells["title-code+chip"] == ("HH-24187", c.TITLE_HEADERS["code"], [])
@@ -2728,7 +2745,9 @@ def test_a_field_under_a_chip_material_or_fsc_label_is_no_job(tmp_path):
     content = form_bt(108, 792, b"Material", 8) + form_bt(40, 760, b"FSC:") + form_bt(40, 600, b"Order No.: 2026-1187")
     code, r, _ = run(write(tmp_path, "chip-field.pdf", form_pdf(widgets, content)))
     assert r["sheet_text"][0]["fields"] == ["Material: NTAG213-24187", "FSC: C012345"], r["sheet_text"]
-    assert (r["sheet"]["job_number"], r["sheet"].get("other_references", [])) == ("2026-1187", []), r["sheet"]
+    # (round 27 F: "Material" over the box is no label before it on its row, so its value is listed among the others)
+    assert (r["sheet"]["job_number"], r["sheet"].get("other_references", [])) == ("2026-1187", ["NTAG213-24187"]), \
+        r["sheet"]
 
 
 def test_the_differential_finds_no_unexplained_change_from_v1_0_0(tmp_path, capsys):
@@ -2743,11 +2762,15 @@ def test_the_differential_finds_no_unexplained_change_from_v1_0_0(tmp_path, caps
     check's is the same; the sheets add the round-26 review's (section headings over descriptions, Ref and job-number
     tables, country-prefixed codes before a name, word-year and month-date titles, named and tooltip fields beside a
     row's label), and the self-test three more mutants (ranks collapsed, a lone heading making a job line, every
-    postal-shaped code a postal code). A sample of 300 here (the release run is 2,400); and the tool, fed 9c6fc96's
-    check, finds the regressions round 23 fixed, and fed 2cf9c2e's, those round 26 fixed."""
+    postal-shaped code a postal code). Round 27: on every sheet where v1.0.0's job is the sheet's known job, this
+    check's is the same; the sheets add round 27's (street lines around codes, customer codes with year-like numbers,
+    other dash codes holding the job's digits, boxes under a column heading, VAT in its own cell), and the self-test
+    two more mutants (the word-year veto on hyphen codes, a bare R482 as a version). A sample of 300 here (the release
+    run is 2,400); and the tool, fed 9c6fc96's check, finds the regressions round 23 fixed, fed 2cf9c2e's those round
+    26 fixed, and fed 0ac19d3's those round 27 fixed."""
     tools = os.path.join(os.path.dirname(SKILLS), "tools")
     if any(subprocess.run(["git", "-C", os.path.dirname(SKILLS), "cat-file", "-e", rev + "^{commit}"],
-                          capture_output=True).returncode for rev in ("e61bb1e", "9c6fc96", "2cf9c2e")):
+                          capture_output=True).returncode for rev in ("e61bb1e", "9c6fc96", "2cf9c2e", "0ac19d3")):
         pytest.skip("the earlier revisions are not in this checkout (a shallow clone)")
     if tools not in sys.path:
         sys.path.insert(0, tools)
@@ -2764,7 +2787,7 @@ def test_the_differential_finds_no_unexplained_change_from_v1_0_0(tmp_path, caps
     assert d.main(["--self-test", "--cases", "300", "--work", str(tmp_path / "s")]) == 0, capsys.readouterr().out
     out_text = capsys.readouterr().out
     assert out_text.count(" ok ") == 1 + len(d.MUTANTS) and "FAILED" not in out_text, out_text
-    for rev in ("9c6fc96", "2cf9c2e"):
+    for rev in ("9c6fc96", "2cf9c2e", "0ac19d3"):
         old = tmp_path / rev
         old.mkdir()
         for name in ("proof_preflight.py", "proofscene_proof.py"):
@@ -2813,8 +2836,7 @@ def test_a_proof_number_of_four_digits_beats_a_printers_vat_postal_and_item_code
     assert (r["sheet"].get("job_number"), r["sheet"].get("other_references", [])) == (job, others), r["sheet"]
 
 
-@pytest.mark.parametrize("line", [b"Proof: REV\x9604", b"Proof: R\x9602", b"Ref: REV\x9703", b"Proof: V\x962",
-                                  b"Ref: v\x972.1"])
+@pytest.mark.parametrize("line", [b"Proof: REV\x9604", b"Proof: R\x9602", b"Proof: V\x962", b"Ref: v\x972.1"])
 def test_a_version_mark_set_with_a_dash_is_no_job_number(tmp_path, line):
     """Review 24 #2: "Proof: REV-04", "R-02", "V-2" and "Ref: REV-03" set with an en or em dash became the job over the
     sheet's code. A version or revision mark reads the same with any dash."""
@@ -2895,13 +2917,14 @@ def test_a_forms_job_box_is_kept_under_a_neighbours_material_label(tmp_path, nam
 
 
 @pytest.mark.parametrize("lines, job", [
-    ([b"Chip:   HH-24187"], "HH-24187"), ([b"white PVC material. HH-24187 artwork"], "HH-24187"),
+    ([b"Chip:   HH-24187"], None), ([b"white PVC material. HH-24187 artwork"], "HH-24187"),  # (round 27 V)
     ([b"Job No.: EM4200"], "EM4200"), ([b"Order No.: T5577"], "T5577"),
     ([b"Inlay EM-4100   Antenna NTAG-213", b"Proof: 003"], "003"), ([b"Job No.: SKU-10442"], "SKU-10442"),
-    ([b"Code SKU-10442", b"Proof: 003"], "003")])
+    ([b"Code SKU-10442"], "SKU-10442")])  # (round 27 V: no label form, a code)
 def test_review_24_nonblocking_chip_and_material_cases(tmp_path, lines, job):
-    """Review 24, non-blocking: a Chip or Material label masked a value across a column gap and took "." for a colon;
-    a Job or Order label's value is the job even when it names a chip model; "EM-4100" is a chip model."""
+    """Review 24, non-blocking: a Chip or Material label took "." for a colon; a Job or Order label's value is the job
+    even when it names a chip model; "EM-4100" is a chip model. (Round 27 V: a Chip label sets the value in the next
+    cell apart, whatever the spaces.)"""
     objs = text_page({}, [H] + lines)
     code, r, _ = run(write(tmp_path, "nb.pdf", build(objs)))
     assert (r["sheet"].get("job_number"), r["sheet"].get("other_references", [])) == (job, []), r["sheet"]
@@ -2975,7 +2998,7 @@ def job_of(tmp_path, name, data):
     ("4d-control-spaced-dash", ["SUMMER FEST – 2026", "Wristband proof", "SF-1042 Festival wristbands",
                                 "Qty: 500"] + FOOT26, "SF-1042"),
     ("4e-hyphen-word-year", ["SUMMER FEST-2026", "Wristband proof", "SF-1042 Festival wristbands"] + FOOT26,
-     "SF-1042"),
+     "FEST-2026"),  # (round 27 V: no shape-only veto on a code v1.0.1 read)
     ("4f-hyphen-month-date", ["PROOF 06-DEC-2026", "HH-24187 Room key cards"] + FOOT26, "HH-24187"),
     ("4g-month-date-with-a-suffix", ["PROOF 06-DEC-2026-01", "HH-24187 Room key cards"] + FOOT26, "HH-24187")])
 def test_the_round_26_review_sheets_read_their_job(tmp_path, name, rows, job):
@@ -3047,8 +3070,8 @@ def test_a_text1_box_labelled_item_is_still_set_apart(tmp_path):
     (["PROOF", cols26("JOB NO.", "CUSTOMER", "DATE"), cols26("31192", "Harbor Hotel", "30.11.2026")], "31192", []),
     (["PROOF", "SID—HKC—24187 Harbor Hotel"], "SID—HKC—24187", []),
     # a code set with an en dash that holds the first-rank job as a piece is that job kept whole
-    (["HH–24187 Harbor Hotel room key cards", "Job No.: 24187"], "HH–24187", []),
-    (["HH–24187 Harbor Hotel room key cards", "Footer: HH-24187"], "HH–24187", []),
+    (["HH–24187 Harbor Hotel room key cards", "Job No.: 24187"], "24187", ["HH–24187"]),  # (round 27 D)
+    (["HH–24187 Harbor Hotel room key cards", "Footer: HH-24187"], "HH-24187", ["HH–24187"]),
     # a proof round still comes after everything
     (["Proof: 003", "Docket: 55123"], "55123", ["003"])])
 def test_what_1_0_2_adds_ranks_after_what_v1_0_1_read(tmp_path, rows, job, others):
@@ -3078,12 +3101,12 @@ def test_a_table_job_column_needs_a_header_row_a_number_word_and_a_code(tmp_path
 @pytest.mark.parametrize("rows, job", [
     (["Druckerei Weber GmbH", "Industriestrasse 12", "D-80331 Muenchen", "Proof: 003"], "003"),
     (["Druckerei Weber GmbH   Industriestraße 12 · D-80331 München", "Proof: 003"], "003"),
-    (["Atelier Graf, CH-8001 Zürich", "Proof: 003"], "003"),
-    (["Tiskaren s.r.o., SK-81101 Bratislava, Slovakia", "Proof: 003"], "003"),
-    (["PrintCo   A-1010 Wien   Tel. +43 1 234 56", "Proof: 003"], "003"),
+    (["Atelier Graf, CH-8001 Zürich", "Proof: 003"], "CH-8001"),  # (round 27 P: no street and number)
+    (["Tiskaren s.r.o., SK-81101 Bratislava, Slovakia", "Proof: 003"], "SK-81101"),
+    (["PrintCo   A-1010 Wien   Tel. +43 1 234 56", "Proof: 003"], "A-1010"),
     (["SK-24187 Skyline Tower key fobs", "Proof: 003"], "SK-24187"),
     (["CH-24187 Crown Hotel", "Proof: 003"], "CH-24187"),
-    (["Druckerei Weber GmbH", "Hauptstr. 5", "D-80331 Muenchen Tel. 089 1234", "Proof: 003"], "003"),
+    (["Druckerei Weber GmbH", "Hauptstr. 5", "D-80331 Muenchen Tel. 089 1234", "Proof: 003"], "D-80331"),
     (["Druckerei Weber GmbH   Industriestrasse 12, 80331 Muenchen", "D-77788 Alder House room key cards"],
      "D-77788"),
     (["CH-24187 Crown Hotel room key cards", "Proof: 003"], "CH-24187"),
@@ -3099,7 +3122,7 @@ def test_a_postal_code_is_set_apart_only_in_an_address(tmp_path, rows, job):
     ("Delivery docket: 5541", None), ("Job docket: 55123", "55123"), ("Docket No.: 55123", "55123"),
     ("Auftragsnummer: 24187", "24187"), ("Druckauftrag: 24187", "24187"), ("Réf. : 24187", "24187"),
     ("Ordine n. 24187", "24187"), ("Ref.-Nr.: 24187", "24187"), ("Bestell-Nr.: 4500012345", "4500012345"),
-    ("Job: 2-sided print, CMYK", None), ("R482", None), ("V100", None), ("REV-004", None),
+    ("Job: 2-sided print, CMYK", "2-sided"), ("R482", "R482"), ("V100", "V100"), ("REV-004", None),  # (round 27)
     ("PO: 4500012345–10", "4500012345–10")])
 def test_the_round_26_labels_and_the_documented_readings(tmp_path, line, job):
     """Round 26 F: "Delivery docket" is a delivery note, no job label; "docket", "job docket" and "docket no." are,
@@ -3123,3 +3146,162 @@ def test_only_a_code_joined_by_dashes_is_kept_whole(tmp_path):
     code, r, _ = run(write(tmp_path, "whole.pdf", rows_pdf(["PROOF", "Ref: HH-24187", cols26("JOB NO.", "CUSTOMER"),
                                                              cols26("HH-24187", "Harbor Hotel")] + FOOT26)))
     assert (r["sheet"]["job_number"], r["sheet"]["job_number_line"]["line"]) == ("HH-24187", "Ref: HH-24187"), r["sheet"]
+
+
+# ---------------------------------------------------------------- round 27 (review of 0ac19d3, v1.0.2)
+
+@pytest.mark.parametrize("name, rows, job", [
+    # (1) a street within two lines dropped a code with a country's letters
+    ("1a-uk-delivery-under", ["ARTWORK PROOF", "S-24187 Savoy room key cards",
+                              "Deliver to: Reception, 1 Quay Street, Bristol BS1 4DJ", "Quantity: 5000"], "S-24187"),
+    ("1b-us-letterhead-over", ["CardWorks Inc., 200 Main Street, Austin TX 78701", "Phone (512) 555-0100",
+                               "D-24187 Dorint Hotel room key cards", "Quantity: 5000"], "D-24187"),
+    ("1c-changelog-example", ["SK-24187 Skyline Tower key fobs", "Skyline Tower, 300 Congress Avenue, Austin",
+                              "Quantity: 5000"], "SK-24187"),
+    ("1d-ie-ship-to", ["ARTWORK PROOF", "A-1042 Alder House key cards",
+                       "Ship to: Alder House, 12 Quay Street, Galway H91 X2Y3", "Quantity: 500"], "A-1042"),
+    ("1e-it-via", ["ARTWORK PROOF", "B-1042 Bristol Hotel key cards", "Quantity: 500",
+                   "Consegna: Hotel Bristol, Via Roma 12, Milano"], "B-1042"),
+    # (2) a code and a name read as a postal code and its town
+    ("2a-title-ends-line", ["ARTWORK PROOF", "D-24187 Dorint Hotel", "Room key cards, CR80, 0.76 mm PVC",
+                            "Quantity: 5000"], "D-24187"),
+    ("2b-title-column-gap", ["ARTWORK PROOF", [(50, "S-24187"), (160, "Savoy")], "Room key cards, CR80",
+                             "Quantity: 5000"], "S-24187"),
+    ("2c-title-comma", ["ARTWORK PROOF", "A-1042 Alder House, room key cards", "Quantity: 500"], "A-1042"),
+    ("2d-title-two-words", ["ARTWORK PROOF", "E-24187 Eden Rock", "Key cards, 2 designs", "Quantity: 500"], "E-24187"),
+    # (3) a customer code with a 1900-2099 number
+    ("3a-acme-2041", ["PrintPlast Ltd - ARTWORK PROOF", "ACME-2041 Acme Corp loyalty cards", "Quantity: 5000",
+                      "Material: 0.76 mm white PVC"], "ACME-2041"),
+    ("3b-hhk-2045", ["ARTWORK PROOF", "HHK-2045 Harbor Hotel room key cards", "Quantity: 5000"], "HHK-2045"),
+    ("3c-key-1987-alone", ["ARTWORK PROOF", "KEY-1987", "Harbor Hotel room key cards", "Quantity: 5000"], "KEY-1987"),
+    # (4) a PO or Ticket value shaped like a chip model or a revision
+    ("4a-po-em4200", ["ARTWORK PROOF", "PO: EM4200", "Customer: Emirates Marina Hotel", "Qty: 5000"], "EM4200"),
+    ("4b-po-no-t5577", ["ARTWORK PROOF", "PO No.: T5577", "Customer: Tower Hotel", "Qty: 5000"], "T5577"),
+    ("4c-ticket-em4100", ["ARTWORK PROOF", "Ticket #: EM4100", "Customer: Harbor Hotel", "Qty: 5000"], "EM4100"),
+    ("4d-po-rev-04", ["ARTWORK PROOF", "PO: REV-04", "Customer: Harbor Hotel", "Qty: 500"], "REV-04"),
+    ("4e-control-order-em4200", ["ARTWORK PROOF", "Order No.: EM4200", "Qty: 5000"], "EM4200"),
+    # (5) a code with an en dash further on, against a product code
+    ("5a-range-of-jobs", ["HH-24187–24190", "Harbor Hotel room key cards, 4 designs", "Card: KC-100",
+                          "Quantity: 4 x 500"], "HH-24187"),
+    ("5b-part-suffix", ["HH-24187–02 Harbor Hotel room key cards", "Product: KC-100 room key card CR80",
+                        "Quantity: 5000"], "HH-24187–02"),
+    ("5c-wristband-ral", ["CG1042–2 Summer Fest wristband", "Cord: RAL-5015 blue", "Qty: 500"], "CG1042–2"),
+    # (+) another code set with a dash that holds the job's digits never replaces the labelled job
+    ("7a-whole-invoice", ["Job No.: 24187", "Invoice: INV–24187 (to follow)", "Qty: 5000"], "24187"),
+    ("7b-whole-delivery-note", ["Order No.: 118742", "Delivery note DN–118742", "Qty: 5000"], "118742"),
+    ("7c-whole-file-name", ["Job No.: 24187", "File: HH–24187–proof–v2.pdf"], "24187"),
+    ("7d-vat-in-its-own-cell", [[(50, "VAT No.:"), (200, "GB123456789")], "Customer: Harbor Hotel"], None)])
+def test_the_round_27_review_sheets_read_their_job(tmp_path, name, rows, job):
+    """Round 27 (the review of 0ac19d3), every sheet it built: vetoes decided by a value's shape alone dropped real job
+    codes. A v1.0.1 pick is set aside only on the sheet's words (decision V); a postal code only inside an address (P);
+    a Job, Order, PO, Ticket or Ref label's value is the job whatever it is (L); a code joined by an en dash whose first
+    part v1.0.1 read ranks with it, a lettered range reads as its first code, a short suffix stays, and a different
+    code elsewhere holding the same digits never replaces the job (D)."""
+    assert job_of(tmp_path, name, rows_pdf(rows + FOOT26))[0] == job
+
+
+def box27(n, name, value, x, y, w=150):
+    return {n: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s) /V (%s) /F 4 /Rect [%d %d %d %d] >>"
+               % (name, value, x, y, x + w, y + 16)}
+
+
+@pytest.mark.parametrize("name, printed, widgets, job", [
+    ("6a-item-slash-job-label",
+     [(50, 800, b"JOB TICKET / ARTWORK PROOF", 12), (50, 764, b"Customer:", 9), (50, 740, b"Item / Job No.:", 9),
+      (50, 716, b"Quantity:", 9)],
+     {**box27(20, b"Text1", b"Harbor Hotel", 130, 760), **box27(21, b"Text2", b"24187", 130, 736),
+      **box27(22, b"Text3", b"5000", 130, 712)}, "24187"),
+    ("6b-article-slash-order-label",
+     [(50, 800, b"ORDER FORM", 12), (50, 764, b"Customer:", 9), (50, 740, b"Article / Order No.:", 9),
+      (50, 716, b"Quantity:", 9)],
+     {**box27(20, b"Text1", b"Harbor Hotel", 150, 760), **box27(21, b"Text2", b"118742", 150, 736),
+      **box27(22, b"Text3", b"5000", 150, 712)}, "118742"),
+    ("6c-label-column-item-heading",
+     [(50, 800, b"JOB TICKET / ARTWORK PROOF", 12), (220, 784, b"ITEM DETAILS", 9), (50, 766, b"Job No.:", 9),
+      (50, 748, b"Customer:", 9), (50, 730, b"Quantity:", 9)],
+     {**box27(20, b"Text1", b"24187", 220, 762, 200), **box27(21, b"Text2", b"Harbor Hotel", 220, 744, 200),
+      **box27(22, b"Text3", b"5000", 220, 726, 200)}, "24187"),
+    ("6d-label-column-material-heading",
+     [(50, 800, b"JOB TICKET / ARTWORK PROOF", 12), (220, 784, b"Material & finish", 9), (50, 766, b"Job No.:", 9),
+      (50, 748, b"Customer:", 9)],
+     {**box27(20, b"Text1", b"24187", 220, 762, 200), **box27(21, b"Text2", b"Harbor Hotel", 220, 744, 200)}, "24187"),
+    ("6e-label-column-heading-vat",
+     [(50, 805, b"JOB TICKET", 12), (300, 788, b"ITEM DETAILS", 8), (50, 774, b"PO:", 8),
+      (50, 740, b"Item description:", 8), (50, 706, b"Chip:", 8), (50, 672, b"VAT No.:", 8), (50, 638, b"Finish:", 8)],
+     {**box27(20, b"Text1", b"4500012345", 200, 770, 220), **box27(21, b"Text2", b"Room key card, CR80", 200, 736, 220),
+      **box27(22, b"Text3", b"NXP NTAG213", 200, 702, 220), **box27(23, b"Text4", b"GB123456789", 200, 668, 220),
+      **box27(24, b"Text5", b"Gloss lamination", 200, 634, 220)}, "4500012345"),
+    ("6f-chip-value-over-a-box",
+     [(50, 800, b"PRINT ORDER", 12), (50, 770, b"Chip:", 9), (220, 770, b"IC NTAG213", 9), (50, 752, b"Job No.:", 9),
+      (50, 734, b"Customer:", 9)],
+     {**box27(20, b"Text1", b"24187", 220, 748, 160), **box27(21, b"Text2", b"Harbor Hotel", 220, 730, 160)}, "24187")])
+def test_a_heading_over_a_column_of_boxes_never_sets_one_apart(tmp_path, name, printed, widgets, job):
+    """Round 27 (6): a box labelled "Item / Job No.:" or "Article / Order No.:" was set apart as an item's, a heading
+    over a column of boxes ("ITEM DETAILS", "Material & finish") or a value printed over a box ("IC NTAG213") was taken
+    for its label and set it apart, and with the PO box set apart the VAT number became the job. A label holding a job
+    word is a job label; only a box's own label before it on its row can set it apart; a box with no label before it
+    (a far-left label column) reads as v1.0.1 read its row (decision F)."""
+    content = b"".join(form_bt(x, y, t, size) for x, y, t, size in printed) + form_bt(50, 300, FOOT26[0].encode(), 10)
+    assert job_of(tmp_path, name, form_pdf(widgets, content))[0] == job
+
+
+def test_a_box_is_listed_under_its_own_label_or_its_field_name(tmp_path):
+    """Round 27 F: sheet_text listed a box under a heading or a value printed over it ("IC NTAG213: 24187"); it is
+    listed under the label before it on its row, a label over a lone box, or else its field's name."""
+    widgets = {**box27(20, b"Text1", b"24187", 220, 748, 160), **box27(21, b"Text2", b"Harbor Hotel", 220, 730, 160)}
+    content = (form_bt(50, 800, b"PRINT ORDER", 12) + form_bt(50, 770, b"Chip:", 9) + form_bt(220, 770, b"IC NTAG213", 9)
+               + form_bt(50, 752, b"Job No.:", 9) + form_bt(50, 734, b"Customer:", 9))
+    code, r, _ = run(write(tmp_path, "listed.pdf", form_pdf(widgets, content)))
+    assert r["sheet_text"][0]["fields"] == ["Text1: 24187", "Text2: Harbor Hotel"], r["sheet_text"]
+
+
+@pytest.mark.parametrize("rows, job", [
+    # P: a postal code only inside an address
+    (["Druckerei Weber GmbH, Hauptstr. 5, D-80331 Muenchen", "Proof: 003"], "003"),
+    (["Druckerei Weber GmbH", "Hauptstr. 5", "D-80331 Muenchen", "Proof: 003"], "003"),
+    (["Hauptstr. 5", "Druckerei Weber GmbH", "D-80331 Muenchen", "Proof: 003"], "D-80331"),
+    (["D-80331 Muenchen", "Hauptstr. 5", "Proof: 003"], "D-80331"),
+    (["Hauptstr. 5", "D-80331 Muenchen Altstadt Nord", "Proof: 003"], "D-80331"),
+    (["Hauptstr. 5", "CH-24187 Zuerich", "Proof: 003"], "CH-24187"),
+    # V: a non-job label in label form, in its cell or the next, whatever the spaces
+    (["Chip:   HH-24187", "Proof: 003"], "003"),
+    (["IC Ref.: HH-24187", "Proof: 003"], "003"),
+    (["Item No. HH-24187", "Proof: 003"], "003"),
+    (["Version: V100", "Proof: 003"], "003"),
+    (["Item HH-24187 room key card", "Proof: 003"], "HH-24187"),
+    (["white PVC material. HH-24187 artwork", "Proof: 003"], "HH-24187"),
+    (["FSC HH-24187", "Proof: 003"], "003"),
+    (["R482 room key card", "Proof: 003"], "R482"),
+    (["Inlay T5577 125 kHz", "Proof: 003"], "003"),
+    (["Inlay TK4100 125 kHz", "Proof: 003"], "TK4100"),
+    (["Proof No.: R482", "Qty: 500"], None),
+    (["PROOF 06-DEC-2026-01", "HH-24187 Room key cards"], "HH-24187"),
+    # L: a Job, Order, PO, Ticket or Ref label's value is the job whatever it is
+    (["Ref: NTAG213"], "NTAG213"), (["Ref: V2.1"], "V2.1"), (["Customer PO: SKU-10442"], "SKU-10442"),
+    (["Job: 2-sided print, CMYK"], "2-sided"), (["Ticket #: 30.11.2026", "Order No.: 118742"], "118742"),
+    # D: a lettered range; a short suffix stays; a labelled value v1.0.1 read nothing of ranks second
+    (["Job No.: HH-24187–HH-24190"], "HH-24187"), (["Job No.: 24187–1"], "24187–1"),
+    (["Job No.: 24187–2026"], "24187"),
+    (["Job No.: HH–24187", "Ref: AB-77812"], "AB-77812"), (["Job No.: HH–24187"], "HH–24187")])
+def test_the_round_27_rules_one_by_one(tmp_path, rows, job):
+    """Round 27 decisions V, P, L and D, one sheet each: set aside only on words (a non-job label in label form, with
+    any spaces, or a marker in the value: a named chip model, a version mark, a month date); a postal code after a
+    street and number on its line, or alone with its town right under one; a Job, Order, PO, Ticket or Ref label's value
+    whatever it is (a real date aside); a lettered range as its first code, a short suffix kept, and a labelled value
+    v1.0.1 read nothing of ranked after what v1.0.1 read."""
+    assert job_of(tmp_path, "rule", rows_pdf(rows + FOOT26))[0] == job
+
+
+def test_a_material_label_on_a_named_boxs_row_sets_it_apart(tmp_path):
+    """Round 27 F: a box whose own label, before it on its row, is a VAT, tax, chip or material label is never the job,
+    whatever the field is named (a job, order, PO or ticket field aside)."""
+    widgets = {**tip_widget(20, b"Customer", b"HH-24187", 110, 80), **tip_widget(21, b"Notes", b"KC-31187", 110, 80, y=740)}
+    content = FORM26 + form_bt(50, 774, b"Material:", 9) + form_bt(50, 744, b"Front:", 9) + \
+        form_bt(50, 600, b"Order No.: 2026-1187", 9)
+    assert job_of(tmp_path, "material-row", form_pdf(widgets, content)) == ("2026-1187", ["KC-31187"])
+
+
+def test_a_postal_code_under_a_street_stands_alone_with_its_town(tmp_path):
+    """Round 27 P (ii): under a street-and-number line a postal code is one only alone on its line with its town."""
+    assert job_of(tmp_path, "postal-alone", rows_pdf(["Hauptstr. 5", "Hotel D-80331 Muenchen", "Proof: 003"]
+                                                      + FOOT26))[0] == "D-80331"

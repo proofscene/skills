@@ -582,26 +582,26 @@ MATRIX_REFERENCES = [
     ("order", "Order No.: 2026-1187", "2026-1187", 3),
     ("ticket", "Ticket #: 88213", "88213", 3),
     ("ref", "Ref: AB-77812", "AB-77812", 3),
-    ("sku", "Article SKU-10442", None, None),
+    ("sku", "Article SKU-10442", "SKU-10442", 4),
     ("vip", "Room VIP-00123", "VIP-00123", 4),
     ("proof-id", "Proof ID: PR-5521", "PR-5521", 2),
     ("date", "Proof: 30.11.2026", None, None),
     ("proof-no", "Proof No.: 482", "482", 25),
     ("version", "Proof: v2.1", None, None),
     ("revision", "Proof: R02", None, None),
-    ("order-coded", "Order No.: 26.11.0042", "26.11.0042", 3),
+    ("order-coded", "Order No.: 26.11.0042", "26.11.0042", 13),
     # round 21: a short job code under a Job label (no version), a proof round, a range, an en-dash code
     ("job-short", "Job No.: R482", "R482", 1),
     ("proof-round", "Proof: 003", "003", 25),
     ("order-range", "Order No.: 4471\u20134480", "4471", 3),
-    ("ref-endash", "Ref: AB\u201377812", "AB\u201377812", 3),
+    ("ref-endash", "Ref: AB\u201377812", "AB\u201377812", 13),
     # round 22: a chip, an FSC licence code, a bare chip model (none a job); a year-sequence job with an en dash; an em
     # dash code
     ("chip", "Chip: NTAG213", None, None),
     ("fsc", "FSC C012345", None, None),
     ("chip-model", "Inlay T5577 125 kHz", None, None),
     ("job-year", "Job No.: 2026\u20130042", "2026\u20130042", 1),
-    ("job-emdash", "Job No.: KT\u20145521", "KT\u20145521", 1),
+    ("job-emdash", "Job No.: KT\u20145521", "KT\u20145521", 11),
     # round 23: a material or chip value before a job on one line, a chip label with a word after it, a trademarked
     # FSC code, a year-sequence job above the year, a dash before a word, a chain of numbers
     ("mat-job", "Material: PVC, Job No.: 31187", "31187", 1),
@@ -612,20 +612,20 @@ MATRIX_REFERENCES = [
     ("job-dash-word", "Job No.: 31188\u2013Harbor", "31188", 1),
     ("order-chain", "Order No.: 4471\u20134480\u20134490", "4471", 3),
     # round 24: multi-part codes set with en dashes stay whole; a dash after digits before a capitalised word ends
-    ("code-chain", "Job No.: PS\u20132610\u2013ALD\u201301", "PS\u20132610\u2013ALD\u201301", 1),
+    ("code-chain", "Job No.: PS\u20132610\u2013ALD\u201301", "PS\u20132610\u2013ALD\u201301", 11),
     ("digits-chain", "Job No.: 2610\u2013ALD\u201301", "2610\u2013ALD\u201301", 1),
     ("digits-word", "Job No.: 2610\u2013ALD", "2610", 1),
     ("digits-caps", "Job No.: 31189\u2014HARBOR HOTEL", "31189", 1),
-    ("letter-chain", "Order No.: A\u2013100\u2013B", "A\u2013100", 3),
+    ("letter-chain", "Order No.: A\u2013100\u2013B", "A\u2013100", 13),
     # round 25: a four-digit proof number, a revision mark set with a dash, letter groups joined by dashes, more job
     # labels, a printer's VAT ID and postal code, an item's number, a chip model under a Job label
     ("proof-four", "Proof No.: 4471", "4471", 2),
     ("rev-dash", "Proof: REV\u201304", None, None),
-    ("letters-dash", "Job No.: HH\u2013KC\u201331193", "HH\u2013KC\u201331193", 1),
+    ("letters-dash", "Job No.: HH\u2013KC\u201331193", "HH\u2013KC\u201331193", 11),
     ("docket", "Docket No.: 31190", "31190", 11),
     ("auftrag", "Auftrags-Nr.: 31191", "31191", 11),
     ("vat", "VAT No. GB123456789", None, None),
-    ("postal", "D-80331 Muenchen", None, None),
+    ("postal", "D-80331 Muenchen", "D-80331", 4),
     ("item", "Item: KC-100", None, None),
     ("job-chip", "Job No.: EM4200", "EM4200", 1),
 ]

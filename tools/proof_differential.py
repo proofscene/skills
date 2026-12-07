@@ -8,29 +8,34 @@ not read, fails the run.
     python tools/proof_differential.py [--cases N] [--base REV] [--mid REV] [--out FILE] [--work DIR]
     python tools/proof_differential.py --self-test [--cases N]
 
-The sheets cross label families (job, docket, Auftrag, order, PO, ticket, ref, proof, chip, IC, material, FSC, VAT,
-item, size, customer, an unknown label, none) with value shapes (plain, short and zero-padded digits, year-sequences
-with a hyphen, an en or an em dash, letter-prefixed codes, codes with a country's letters before a name, letter groups
-joined by dashes, chip models, FSC codes, VAT IDs, postal codes in an address, SKU codes, versions, dates, date-shaped
-codes, ranges, digits then a dash and a word, multi-part codes, a word joined to a year, a month date, a print
-description), two on one line with a comma, pipe, slash, double or single space between them, under 1 to 3 neighbour
-lines (among them section headings over a description or a number, and line-item, colour and job-number tables), the
-first line in the body, a header or a footer, on a plain page, under a bare-code title header, typed into a form box
-(its label before or over it), or typed into a named field (a name or a tooltip) with a row's label before it. Each is
-read in this process (the worker is tested elsewhere).
+The sheets cross label families (job, docket, Auftrag, order, PO, ticket, ref, proof, chip, IC, material, FSC, VAT in
+its label's cell or the next, item, size, customer, an unknown label, none, "Item / Job No." and "Article / Order No.")
+with value shapes (plain, short and zero-padded digits, year-sequences with a hyphen, an en or an em dash,
+letter-prefixed codes, codes with a country's letters before a name, customer codes with a 1900-2099 number, letter
+groups joined by dashes, codes with an en-dash suffix or range, chip models, FSC codes, VAT IDs, postal codes, SKU
+codes, versions, dates, date-shaped codes, ranges, digits then a dash and a word, multi-part codes, a word joined to a
+year, a month date, a print description), two on one line with a comma, pipe, slash, double or single space between
+them, under 1 to 3 neighbour lines (among them section headings over a description or a number, line-item, colour and
+job-number tables, street lines above and below a code, a letterhead two lines up, and another code set with a dash that
+holds the job's digits), the first line in the body, a header or a footer, on a plain page, under a bare-code title
+header, typed into a form box (its label before or over it), into a named field (a name or a tooltip) with a row's
+label before it, or into a box of a column under a heading with its label far to its left. Each is read in this process
+(the worker is tested elsewhere).
 
 Each rule names the exact change it explains, element by element: the value v1.0.0 read from an element and the
 value this check reads from it (CHANGELOG.md says why), and every difference --out writes lists those changes as
-"rule: before -> after". On top of the rules, promises hold whatever v1.0.0 did: no chip, material, VAT, item, postal,
-version mark or real date value is read; a proof round is never above another value, and is the job only on a sheet
-with no other labelled number; what 1.0.2 adds (a Docket or Auftrag label, a table's job column, a heading over a form
-box, a code joined by an en or em dash) is the job only when nothing v1.0.1 read is on the sheet, so a sheet with a Job
-label's value reads it (or a code joined by dashes holding it as a piece) and a sheet with only a Docket, Auftrag or
-job-column value reads that; and where v1.0.0's job is the sheet's one Job label value, this check's is the same (or
-that code kept whole). A labelled Job, Order or PO value v1.0.0 read is still read unless its own element's rule says
-otherwise. --self-test runs the gate on this check (it must pass) and on mutants of it, each of which it must fail.
-Python 3.9+ standard library; it needs git for the two earlier revisions. Exit codes: 0 every difference is explained
-(or every self-test holds), 1 one is not, 2 bad arguments.
+"rule: before -> after". On top of the rules, promises hold whatever v1.0.0 did: no value a rule sets aside on the
+sheet's words (a chip, material, FSC, VAT, item or date label before it, a named chip model, a version mark, a postal
+code inside an address, a real date) is read; a proof round is never above another value, and is the job only on a
+sheet with no other labelled number; what 1.0.2 adds (a Docket or Auftrag label, a table's job column, a heading over
+a form box, a code joined by an en or em dash that v1.0.1 read nothing of, a value v1.0.1 set aside as a date) is the
+job only when nothing v1.0.1 read is on the sheet, so a sheet with a Job label's value v1.0.1 read reads one, and a
+sheet with only a Docket, Auftrag or job-column value reads that; and on every sheet where v1.0.0's job is the sheet's
+known job (a Job, Docket, Auftrag or job-column value), this check's is the same. A labelled Job, Order or PO value
+v1.0.0 read is still read unless its own element's rule says otherwise. --self-test runs the gate on this check (it
+must pass) and on mutants of it, each of which it must fail. Python 3.9+ standard library; it needs git for the two
+earlier revisions. Exit codes: 0 every difference is explained (or every self-test holds), 1 one is not, 2 bad
+arguments.
 """
 import argparse
 import importlib.util
@@ -55,7 +60,9 @@ FAMILIES = [("job", "Job No.: "), ("docket", "Docket No.: "), ("auftrag", "Auftr
             ("po", "Customer PO: "), ("ticket", "Ticket #: "), ("ref", "Ref: "), ("proof", "Proof No.: "),
             ("proof", "Proof: "), ("chip", "Chip: "), ("ic", "IC: "), ("material", "Material: "), ("fsc", "FSC "),
             ("vat", "VAT No. "), ("item", "Item: "), ("size", "Size: "), ("customer", "Customer: "),
-            ("dossier", "Dossier: "), ("none", "")]
+            ("dossier", "Dossier: "), ("none", ""),
+            # round 27: a job word after another word in a label, VAT in its label's next cell
+            ("job", "Item / Job No.: "), ("order", "Article / Order No.: "), ("vat", "VAT No.:   ")]
 SHAPES = [("digits", "24187"), ("short", "482"), ("padded", "003"), ("four", "2611"), ("padded-long", "0024187"),
           ("year-hyphen-lt", "2026-0042"), ("year-hyphen-gt", "2026-4471"), ("year-en-lt", "2026–0042"),
           ("year-en-gt", "2026–4471"), ("year-em-gt", "2026—5031"), ("letter", "HH-24187"),
@@ -72,18 +79,31 @@ SHAPES = [("digits", "24187"), ("short", "482"), ("padded", "003"), ("four", "26
           ("prefix-ch", "CH-31201 Crown Hotel room key cards"), ("prefix-sk", "SK-31202 Skyline Tower key fobs"),
           ("prefix-pl", "PL-31203 Plaza Lisboa"), ("word-year", "FEST-2026"), ("word-year-en", "FEST–2026"),
           ("word-year-em", "HOTEL—2026"), ("month-date", "06-DEC-2026"), ("month-date-en", "06–DEC–2026"),
-          ("description", "2-sided print")]
+          ("description", "2-sided print"),
+          # round 27: country letters before a name (a postal code only inside an address), customer codes with a
+          # 1900-2099 number, a code with an en-dash suffix or range
+          ("prefix-d", "D-31204 Dorint Hotel"), ("prefix-s", "S-31206 Savoy"),
+          ("prefix-a", "A-1042 Alder House, room key cards"), ("prefix-year", "ACME-2041"),
+          ("prefix-year3", "HHK-2045"), ("key-year", "KEY-1987"), ("mixed-suffix", "HH-24187–02"),
+          ("mixed-range", "HH-24187–24190"), ("mixed-cg", "CG1042–2")]
 SEPARATORS = [", ", " | ", " / ", "  ", " "]
-LAYOUTS = ["body"] * 9 + ["header"] * 3 + ["footer"] * 3 + ["title"] * 2 + ["form"] * 2 + ["form-row"] * 2
+LAYOUTS = (["body"] * 9 + ["header"] * 3 + ["footer"] * 3 + ["title"] * 2 + ["form"] * 2 + ["form-row"] * 2
+           + ["form-col"] * 2)
 TITLE = "Harbor Hotel room key card"
 TITLE_CODE = "HH-24187   Harbor Hotel   Proof 2"
 DASHES = "–—"
 JOB_FAMILIES = ("job", "docket", "auftrag", "jobcol")  # (a job label or a table's job column: its value is the job)
 V101_FAMILIES = ("job", "order", "po", "ticket", "ref", "proof")  # (the labels v1.0.1 read: what they give ranks first)
 LABELLED = ("job", "docket", "auftrag") + V101_FAMILIES[1:]  # (the labels the check reads values under)
-NOT_JOB_FAMILIES = ("chip", "ic", "material", "vat", "item")  # (their value is never a job)
+NOT_JOB_FAMILIES = ("chip", "ic", "material", "vat", "item", "fsc")  # (a label the sheet sets its value apart by)
 BARE = ("size", "customer", "dossier", "none", "fsc", "chip", "ic", "material", "vat", "item")  # (read as a bare code)
 CHIP_SHAPES = ("chip", "chip2")
+WORD_YEAR_SHAPES = ("word-year-en", "word-year-em")  # (a word joined to a year by an en or em dash, v1.0.1 read none)
+POSTAL_SHAPES = ("postal", "prefix-d", "prefix-s")  # (a code and one or two words: a postal code under a street line)
+# (v1.0.1's own bare code and dates, and the start of a bare code by the CHANGELOG)
+V101_CODE = re.compile(r"\b([A-Z]{1,6}-?\d{3}[A-Z0-9]{0,40}(?:-[A-Z0-9]{1,8}){0,4})\b")
+V101_DATE = re.compile(r"(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})|\d{4}[./-]\d{1,2}[./-]\d{1,2})$")  # (its dates)
+CODE = re.compile(r"[A-Z]{1,6}(?:[-" + "–—" + r"][A-Z]{1,6}){0,3}[-" + "–—" + r"]?\d{3}")
 TIERS = {"job": 1, "docket": 1, "auftrag": 1, "jobcol": 1, "proof": 2}  # (any other label 3, a bare code 4)
 FIRST, SECOND, LAST = 0, 1, 2
 # a form field named for its label's family (and, the case's other half, a field a form tool named Text1 with a tooltip)
@@ -95,26 +115,24 @@ TOOLTIPS = {"job": "Job number", "docket": "Docket number", "auftrag": "Auftrags
             "po": "PO number", "ticket": "Ticket number", "ref": "Reference", "proof": "Proof number",
             "chip": "Chip type", "ic": "IC model", "material": "Material", "fsc": "FSC code", "vat": "VAT number",
             "item": "Item code", "size": "Size", "customer": "Customer", "dossier": "Dossier"}
-JOB_NAMED = ("job", "docket", "auftrag", "order", "po", "ticket")  # (a field so named holds the job, whatever its row)
 ROW_LABELS = ["Item 1:", "Material:", "Front:", "Item:"]
 # CHANGELOG.md's 1.0.2 rules, each stated as the change it makes to one element's reading
 RULES = {
-    "dates": "a code shaped like a date that cannot be one (26.11.0042) is read where v1.0.0 read nothing",
+    "dates": "a code shaped like a date that cannot be one (26.11.0042) is read where v1.0.0 read nothing, ranked "
+             "after what v1.0.1 read",
     "rounds": "a proof number of three digits or fewer, which v1.0.0 dropped, is read as a proof round, last",
-    "not-jobs": "a Chip, IC, Material or FSC value, an FSC licence code, a VAT or tax ID, an item's, SKU's or "
-                "article's number, a postal code in an address, a chip model (but under a Job or Order label), a "
-                "print description under a label (2-sided), a Text1 box labelled Item or Material: v1.0.0's reading "
-                "of it is dropped",
-    "codes": "a bare word joined to a year (FEST-2026, HOTEL—2026) or a month date (06-DEC-2026): v1.0.0's reading "
-             "of it is dropped",
-    "versions": "a version or revision mark under a proof label or on its own (or shaped as one under Ref or PO), "
-                "with any dash: v1.0.0's reading of it is dropped",
+    "not-jobs": "a value after a Chip, IC, Material, FSC, VAT or tax label (in its cell or the next), an item label in "
+                "label form, a named chip model on its own or under a proof label, a postal code inside an address, a "
+                "box or field so named or labelled on its row: v1.0.0's reading of it is dropped",
+    "codes": "a bare code that is part of a month date (06-DEC-2026), or a word joined to a year by an en or em dash "
+             "(FEST–2026): v1.0.0's reading of it is dropped",
+    "versions": "a version mark under a proof label (R482, v2.1), or a bare code marked as one (REV-04, Rev.3): "
+                "v1.0.0's reading of it is dropped",
     "dashes": "a value with an en or em dash, which v1.0.0 cut at the dash, is read whole by the dash rules",
     "forms": "a form box's value is read under the label printed before or over the box, or its field's name",
     "labels": "a Docket or Auftrag label's value, which v1.0.0 did not read, is read, ranked after what v1.0.1 read",
     "tables": "a table's job column (a heading with a number word in a row of headings, over one code) is read, "
               "ranked after what v1.0.1 read",
-    "whole": "a code joined by an en or em dash that holds the first-rank job as a piece is that job kept whole",
 }
 
 
@@ -129,12 +147,21 @@ def reads_as(value):
         if not (part[:1].isalnum() and part == part.upper() and all(ch.isalnum() or ch == "-" for ch in part)
                 and (any(ch.isdigit() for ch in part) or "-" in part or i + 2 < len(parts))):
             break
+        if len(out) - len(out.rstrip("0123456789")) not in (0, 4) and re.fullmatch(r"(?:19|20)\d\d", part):
+            break  # (a year after a job number's digits ends it)
         out += parts[i] + part
     numbers = re.split("[" + DASHES + "]", out)
     if (len(numbers) > 1 and all(n.isdigit() for n in numbers) and len({len(n) for n in numbers}) == 1
             and all(int(b) > int(a) for a, b in zip(numbers, numbers[1:]))
             and not (len(numbers[0]) == 4 and 1990 <= int(numbers[0]) <= 2099)):
         return numbers[0]
+    digits = numbers[0][len(numbers[0].rstrip("0123456789")):]  # (a lettered range: "HH-24187–24190")
+    prefix = numbers[0][:len(numbers[0]) - len(digits)]
+    if digits and len(numbers) > 1 and re.search("[A-Z]", prefix):
+        tails = [n[len(prefix):] if n.startswith(prefix) else n for n in numbers[1:]]
+        if all(t.isdigit() and len(t) == len(digits) for t in tails) and \
+                all(int(b) > int(a) for a, b in zip([digits] + tails, tails)):
+            return numbers[0]
     return out
 
 
@@ -148,24 +175,20 @@ def is_version(value, strict=False):
     return bool(re.fullmatch(shaped if strict else loose, value))
 
 
-def same_code(whole, part):
-    """Whether a code joined by dashes holds part as a piece (stated from the CHANGELOG)."""
-    w, p = re.sub("[" + DASHES + "]", "-", whole), re.sub("[" + DASHES + "]", "-", part)
-    return any(d in whole for d in DASHES) and ("-" + p + "-") in ("-" + w + "-") and whole != part
-
-
 class Element(object):
     """One label and value as a sheet prints it. kind: "line" (on a line of its own or beside another), "form" (typed
     into a Text1 box, its label printed before it or, over, over it), "row" (typed into a field named for its family,
-    or, over, a Text1 field with its family's tooltip, a row's label printed before it), "heading" (the label over the
-    value, a line each), "table" (headings over a row of cells)."""
+    or, over, a Text1 field with its family's tooltip, a row's label printed before it), "col" (typed into a Text1 box
+    of a column under a heading, its label far to its left), "heading" (the label over the value, a line each),
+    "table" (headings over a row of cells). postal: the line right above it is a street and number."""
 
-    def __init__(self, family, label, shape, value, kind="line", over=False, ends=True, row=""):
+    def __init__(self, family, label, shape, value, kind="line", over=False, ends=True, row="", postal=False):
         self.family, self.label, self.shape, self.value = family, label, shape, value
-        self.kind, self.over, self.ends, self.row = kind, over, ends, row
+        self.kind, self.over, self.ends, self.row, self.postal = kind, over, ends, row, postal
 
     def placed(self, **where):
-        out = Element(self.family, self.label, self.shape, self.value, self.kind, self.over, self.ends, self.row)
+        out = Element(self.family, self.label, self.shape, self.value, self.kind, self.over, self.ends, self.row,
+                      self.postal)
         out.cells = getattr(self, "cells", None)
         for key, value in where.items():
             setattr(out, key, value)
@@ -188,16 +211,44 @@ class Element(object):
             return {self.first(), self.head(), self.first()[3:]}
         return {self.first(), self.head()}
 
+    def v101_label(self):
+        """Whether v1.0.1 read this element's value under its label: one of its labels, its value cut at an en or em
+        dash of three characters or more with a digit, no date by its rule and no short proof number."""
+        m = re.match(r"(?i)[A-Z0-9][A-Z0-9._/-]{2,40}", self.value)
+        value = m.group().rstrip(".,;:") if m else ""
+        return (self.family in V101_FAMILIES and bool(re.search(r"\d", value)) and not V101_DATE.match(value)
+                and not (self.family == "proof" and value.isdigit() and len(value) <= 3))
+
+    def v101_code(self):
+        """Whether v1.0.1 read a bare code (set with hyphens) inside this element's first word."""
+        return any(re.search(r"[A-Z]", c) and re.search(r"\d{3}", c) and not V101_DATE.match(c)
+                   for c in V101_CODE.findall(self.first()))
+
     def vetoed_field(self):
-        """Whether the check sets this form value apart: a box or field whose own name or label is Chip, IC, Material,
-        FSC, VAT or Item (a field named or described as a job, order, PO or ticket never is)."""
+        """Whether the check sets this form value apart: a box with a Chip, IC, Material, FSC, VAT or Item label before
+        it on its row, a field so named or described, a Text1 box on a row labelled Item or Material (a field named or
+        described as a job, order, PO or ticket never is; a label over the box never sets it apart)."""
         if self.kind == "form":
-            return self.family in NOT_JOB_FAMILIES + ("fsc",)
+            return self.family in NOT_JOB_FAMILIES and not self.over
         if self.kind == "row":
-            if self.family in NOT_JOB_FAMILIES + ("fsc",):
-                return True
-            return self.family == "none" and self.row.startswith(("Item", "Material"))
+            if self.family in ("job", "order", "po", "ticket", "ref", "docket", "auftrag"):
+                return False  # (a field named or described as a job, order, PO, ticket or reference)
+            if self.family in NOT_JOB_FAMILIES or self.row.startswith("Material"):
+                return True  # (so named or described, or with a material label on its row)
+            return self.family == "none" and self.row.startswith("Item")
         return False
+
+    def masked(self):
+        """Whether a non-job label stands right before this value on its line: a Chip, IC, Material, FSC or VAT
+        label with any spaces, an Item label in label form."""
+        return self.kind == "line" and self.family in NOT_JOB_FAMILIES
+
+    def code_vetoed(self, value):
+        """Whether the check sets this value apart as a bare code on the sheet's words: a non-job label before it, a
+        named chip model, a version mark, a postal code inside an address, a word joined to a year by a dash."""
+        return (self.masked() or self.shape in CHIP_SHAPES
+                or is_version(value, strict=True) or self.shape in WORD_YEAR_SHAPES or self.shape in POSTAL_SHAPES
+                and self.postal)
 
     def read(self):
         """What the documented rules read from this element now (None: nothing)."""
@@ -208,52 +259,37 @@ class Element(object):
         if self.vetoed_field():
             return None
         value = reads_as(self.value)
-        if self.family in NOT_JOB_FAMILIES or (self.family == "fsc" and self.shape == "fsc"):
+        if is_real_date(value):
             return None
-        if self.shape in CHIP_SHAPES and self.family not in JOB_FAMILIES + ("order",):
-            return None
-        if self.shape == "sku" and self.family in BARE:
-            return None
-        if self.family in BARE and (self.shape == "postal-country" or (self.shape == "postal" and self.ends)):
-            return None
-        if self.family in BARE and self.shape in ("word-year", "word-year-en", "word-year-em", "month-date",
-                                                  "month-date-en"):
-            return None
-        if is_real_date(value) or (self.family in ("proof",) + BARE and is_version(value)) or \
-                (self.family in ("ref", "po") and is_version(value, strict=True)):
-            return None
-        if self.family in BARE:
-            return value if re.match(r"[A-Z]{1,6}(?:[-" + DASHES + r"][A-Z]{1,6}){0,3}[-" + DASHES + r"]?\d{3}",
-                                     value) else None
-        if self.shape == "description":
-            return None
-        return value if len(value) >= 3 and re.search(r"\d", value) else None
+        if self.family in LABELLED:  # (a Job, Order, PO, Ticket or Ref label's value is the job whatever it is)
+            if self.family == "proof" and (self.shape in CHIP_SHAPES or is_version(value)):
+                return None
+            return value if len(value) >= 3 and re.search(r"\d", value) else None
+        if self.masked():
+            return None  # (a label the sheet sets its value apart by; over a box or far from it, the box's own line
+            # under its field's name, Text1, reads it as a code)
+        return value if CODE.match(value) and not self.code_vetoed(value) else None
 
     def is_round(self):
         value = self.read()
         return self.family == "proof" and value is not None and value.isdigit() and len(value) <= 3
 
     def readings(self):
-        """The ranks and tiers the check reads this element's value at: [(rank, tier)] (what v1.0.1 read ranks first,
-        what 1.0.2 adds second, a proof round last), stated from the CHANGELOG."""
+        """The ranks and tiers the check reads this element's value at: [(rank, tier)] (what v1.0.1 read, or the very
+        token it read a fragment of, ranks first; what 1.0.2 adds second; a proof round last), stated from the
+        CHANGELOG."""
         value = self.read()
         if value is None:
             return []
         if self.is_round():
             return [(LAST, 5)]
         out = []
-        code = re.match(r"[A-Z]{1,6}(?:[-" + DASHES + r"][A-Z]{1,6}){0,3}[-" + DASHES + r"]?\d{3}", value)
-        if self.family in LABELLED or self.family == "jobcol":
-            # (a box's label, before it or just over it, reads with its value on one row, as v1.0.1 read it)
-            rank = FIRST if self.family in V101_FAMILIES else SECOND
-            if self.kind == "row" and self.over and self.family == "job":
-                out.append((rank, 1))  # (a "Job number" tooltip)
-            out.append((rank, TIERS.get(self.family, 3)))
-        vetoed = (self.shape in CHIP_SHAPES + ("sku", "postal-country", "word-year", "word-year-en", "word-year-em",
-                                               "month-date", "month-date-en") or (self.shape == "postal" and self.ends)
-                  or is_version(value))  # (as a bare code: a chip model, an SKU, a postal code, a word and a year)
-        if code and not vetoed and (self.family in BARE or self.family in LABELLED or self.family == "reftable"):
-            out.append((SECOND if any(d in value for d in DASHES) else FIRST, 4))
+        if self.family == "jobcol":
+            out.append((SECOND, 1))
+        elif self.family in LABELLED:
+            out.append((FIRST if self.v101_label() else SECOND, TIERS.get(self.family, 3)))
+        if CODE.match(value) and not self.code_vetoed(value) and self.family != "jobcol":
+            out.append((FIRST if self.v101_code() else SECOND, 4))
         return sorted(set(out))
 
     def rules(self):
@@ -266,19 +302,18 @@ class Element(object):
             out.add("dates")
         if self.is_round():
             out.add("rounds")
-        if self.family in NOT_JOB_FAMILIES or (self.family == "fsc" and (self.shape == "fsc" or self.kind == "form")) \
-                or (self.shape in CHIP_SHAPES and self.family not in JOB_FAMILIES + ("order",)) or \
-                (self.shape in ("sku", "postal", "postal-country") and self.family in BARE) or \
-                (self.shape == "description" and self.family in LABELLED) or self.vetoed_field():
+        if self.masked() or self.vetoed_field() or \
+                (self.shape in CHIP_SHAPES and self.family not in V101_FAMILIES[:-1] + ("docket", "auftrag")) or \
+                (self.shape in POSTAL_SHAPES and self.postal):
             out.add("not-jobs")
-        if (self.family in BARE and self.shape in ("word-year", "word-year-en", "word-year-em", "month-date-en")) or                 self.shape == "month-date":
+        if self.shape == "month-date" or (self.shape in WORD_YEAR_SHAPES and self.family not in LABELLED):
             out.add("codes")
-        if (self.family in ("proof",) + BARE and is_version(reads_as(self.value))) or \
-                (self.family in ("ref", "po") and is_version(reads_as(self.value), strict=True)):
+        if (self.family == "proof" and is_version(reads_as(self.value))) or \
+                (self.family not in LABELLED and is_version(reads_as(self.value), strict=True)):
             out.add("versions")
         if any(d in self.first() for d in DASHES):
             out.add("dashes")
-        if self.kind in ("form", "row"):
+        if self.kind in ("form", "row", "col"):
             out.add("forms")
         if self.family in ("docket", "auftrag"):
             out.add("labels")
@@ -289,7 +324,7 @@ class Element(object):
         check would not take as a candidate (an unknown label), or is a candidate: either way a round is then no job."""
         if self.kind != "line":
             return self.read() is not None and not self.is_round()
-        if self.family in ("proof", "none", "fsc") + NOT_JOB_FAMILIES or not re.search(r"\d", self.first()):
+        if self.family in ("proof", "none", "street") + NOT_JOB_FAMILIES or not re.search(r"\d", self.first()):
             return False
         if self.family in LABELLED:
             return self.read() is not None
@@ -317,6 +352,11 @@ EXTRAS = [Element("heading", "JOB", "heading", "5000 room key cards, CR80", "hea
           block("reftable", ("Ref", "Description", "Qty"), ("KC-100", "Room key card CR80", "5000"), "KC-100"),
           block("colour", ("Colour", "Ref", "Process"), ("Harbor Blue", "2945 C", "Pantone"), "2945 C"),
           block("jobcol", ("JOB NO.", "CUSTOMER", "DATE"), ("31192", "Harbor Hotel", "30.11.2026"), "31192")]
+# street-and-number lines and a letterhead (round 27: a postal code only inside an address)
+STREETS = [Element("street", "", "street", "Hauptstr. 5"), Element("street", "", "street", "1 Quay Street, Bristol"),
+           Element("street", "", "street", "Via Roma 12, Milano")]
+LETTERHEAD = [Element("street", "", "street", "CardWorks Inc., 200 Main Street, Austin TX 78701"),
+              Element("street", "", "street", "Phone (512) 555-0100")]
 
 
 def pdfdoc(text):
@@ -336,25 +376,40 @@ def make_case(i, seed):
     rnd = random.Random(seed * 100003 + i)
     first = [ELEMENTS[(i * 37) % len(ELEMENTS)]]  # (every element in turn, families interleaved: 37 is coprime to it)
     layout = LAYOUTS[(i // len(ELEMENTS) + i) % len(LAYOUTS)]
-    if rnd.random() < 0.6 and layout not in ("form", "form-row"):
+    if rnd.random() < 0.6 and layout not in ("form", "form-row", "form-col"):
         second = rnd.choice(ELEMENTS)
-        if stem(second.value) != stem(first[0].value):
-            first.append(second)
+        if stem(second.value) != stem(first[0].value) and not (second.family in JOB_FAMILIES and
+                                                                first[0].family in JOB_FAMILIES):
+            first.append(second)  # (a sheet holds one known job at most)
     sep = SEPARATORS[i % len(SEPARATORS)]
     over = bool(i % 2)
-    if layout in ("form", "form-row"):
-        first = [first[0].placed(kind=layout.replace("form-row", "row"), over=over, row=ROW_LABELS[i % 4])]
+    if layout in ("form", "form-row", "form-col"):
+        kind = {"form": "form", "form-row": "row", "form-col": "col"}[layout]
+        first = [first[0].placed(kind=kind, over=over, row=ROW_LABELS[i % 4])]
     else:
         first = [e.placed(ends=k == len(first) - 1 or sep.startswith(",")) for k, e in enumerate(first)]
     neighbours = []
-    if i % 25 == 3 and all(stem(e.value) not in ("31205", "HH") for e in first):
-        # (one case in 25: a Job number and its code set whole with an en dash in a title, "HH–31205")
-        neighbours = [Element("job", "Job No.: ", "digits", "31205"),
-                      Element("none", "", "letter-en", "HH–31205 Harbor Hotel")]
+    pairs = {3: [Element("job", "Job No.: ", "digits", "31205"), Element("none", "", "letter-en",
+                                                                        "HH–31205 Harbor Hotel")],
+             13: [Element("order", "Order No.: ", "digits", "31207"), Element("none", "Delivery note ", "letter-en",
+                                                                             "DN–31207")],
+             8: [STREETS[i % 3], Element("none", "", "postal", "D-80331 Muenchen", postal=True)],
+             18: [STREETS[i % 3], Element("none", "", "prefix-d", "D-31204 Dorint Hotel", postal=True)],
+             23: [Element("none", "", "prefix-s", "S-31206 Savoy room key cards"), STREETS[i % 3]],
+             21: LETTERHEAD + [Element("none", "", "prefix-d", "D-31204 Dorint Hotel")]}.get(i % 25, [])
+    if pairs and all(stem(e.value) != stem(x.value) and not (e.family in JOB_FAMILIES and x.family in JOB_FAMILIES)
+                     for e in pairs for x in first):
+        # (fixed neighbours: another code set with a dash holding the job's digits; a postal code under a street line,
+        # a code over one, a code under a letterhead two lines down)
+        neighbours = list(pairs)
     for _ in range(rnd.randint(1, 3)):
-        e = rnd.choice(ELEMENTS + EXTRAS * 4) if rnd.random() < 0.85 else rnd.choice(EXTRAS)
-        if all(stem(e.value) != stem(x.value) for x in first + neighbours):
-            neighbours.append(e)
+        e = rnd.choice(ELEMENTS + EXTRAS * 4) if rnd.random() < 0.85 else rnd.choice(EXTRAS + STREETS)
+        if all(stem(e.value) != stem(x.value) and not (e.family in JOB_FAMILIES and x.family in JOB_FAMILIES)
+               for x in first + neighbours):
+            # (a code and its town alone on a line right under a street line is a postal code)
+            prev = neighbours[-1] if neighbours else None
+            neighbours.append(e.placed(postal=prev is not None and prev.family == "street" and e.family == "none"
+                                       and e.shape in POSTAL_SHAPES))
     return {"id": i, "layout": layout, "first": first, "sep": sep, "neighbours": neighbours, "over": over}
 
 
@@ -399,6 +454,17 @@ def case_pdf(case):
         extra[20] = (b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Text1) /V (" + pdfdoc(e.value) +
                      b") /F 4 /Rect [108 774 300 788] /P 3 0 R >>")
         catalog, annots = b" /AcroForm << /Fields [20 0 R] >>", b" /Annots [20 0 R]"
+    elif layout == "form-col":
+        e = case["first"][0]
+        if e.label:
+            ops.append(bt(40, 778, e.label.strip()))
+        ops.append(bt(220, 794, "ITEM DETAILS", 8))
+        ops.append(bt(40, 758, "Customer:"))
+        extra[20] = (b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Text1) /V (" + pdfdoc(e.value) +
+                     b") /F 4 /Rect [220 774 420 788] /P 3 0 R >>")
+        extra[21] = (b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Text2) /V (Harbor Hotel) /F 4 "
+                     b"/Rect [220 754 420 768] /P 3 0 R >>")
+        catalog, annots = b" /AcroForm << /Fields [20 0 R 21 0 R] >>", b" /Annots [20 0 R 21 0 R]"
     elif layout == "form-row":
         e = case["first"][0]
         ops.append(bt(40, 778, e.row))
@@ -437,19 +503,11 @@ def explain(case, old, new):
     """The rules that explain how this check's reading (new: job, others) differs from v1.0.0's (old), with each
     element's change as "rule: before -> after", or None with the reason when a change is explained by none or a
     promise is broken: (rules, transforms, why). A value lost must be one v1.0.0 read from an element whose rule drops
-    it (or whose dash rule reads it whole instead, or a code joined by dashes holding it as a piece takes its place); a
-    value gained must be what an element's rule reads; a value moved up must be one an element's form, label or table
-    rule reads; and a value both read otherwise keeps its place."""
+    it (or whose dash rule reads it whole instead); a value gained must be what an element's rule reads; a value moved
+    up must be one an element's form, label or table rule reads; and a value both read otherwise keeps its place."""
     elements = case_elements(case)
     old_all = ([old[0]] if old[0] else []) + old[1]
     new_all = ([new[0]] if new[0] else []) + new[1]
-
-    def whole_of(value):
-        """The code joined by dashes, first in this reading and read at the second rank, that holds value."""
-        if new[0] and same_code(new[0], value) and any(e.read() == new[0] and (SECOND, 4) in e.readings()
-                                                        for e in elements):
-            return new[0]
-        return None
 
     def lost_rules(value, e):
         rules, allowed = e.rules(), set()
@@ -495,23 +553,27 @@ def explain(case, old, new):
             return None, [], "the round %r ranks above another value" % v
     if new[0] and is_round(new[0]) and any(e.labelled_number() for e in elements if not e.is_round()):
         return None, [], "the round %r is the job of a sheet with another labelled number" % new[0]
-    # what 1.0.2 adds ranks after what v1.0.1 read: a sheet with a Job label's value (first rank) reads it, or a code
-    # joined by dashes holding it; one with only a Docket, Auftrag or job-column value, and nothing of the first rank,
-    # reads that
+    # what 1.0.2 adds ranks after what v1.0.1 read: a sheet with a Job label's value v1.0.1 read reads one; one with
+    # only a Docket, Auftrag or job-column value, and nothing of the first rank, reads that
     first_known = {e.read() for e in elements if e.family in JOB_FAMILIES and (FIRST, 1) in e.readings()}
     second_known = {e.read() for e in elements if e.family in JOB_FAMILIES and (SECOND, 1) in e.readings()}
     any_first = any(rank == FIRST for e in elements for rank, _ in e.readings())
-    if first_known and new[0] not in first_known and not any(same_code(new[0] or "", k) for k in first_known):
+    if first_known and new[0] not in first_known:
         return None, [], "the job is %r, not one of the sheet's Job values %r" % (new[0], sorted(first_known))
     first_values = {e.read() for e in elements if any(rank == FIRST for rank, _ in e.readings())}
-    if any_first and new[0] not in first_values and not any(same_code(new[0] or "", v) for v in first_values):
+    if any_first and new[0] not in first_values:
         return None, [], "the job is %r, while the sheet holds what v1.0.1 read %r" % (new[0], sorted(first_values))
     if not first_known and second_known and not any_first and new[0] not in second_known:
         return None, [], "the job is %r, not one of the sheet's Docket, Auftrag or job column values %r" % (
             new[0], sorted(second_known))
-    # where v1.0.0's job is the sheet's one Job label value, this check's is the same (or that code kept whole)
-    if len(first_known) == 1 and old[0] in first_known and new[0] != old[0] and not same_code(new[0] or "", old[0]):
-        return None, [], "v1.0.0 read the Job value %r as the job, this check reads %r" % (old[0], new[0])
+    # on every sheet where v1.0.0's job is the sheet's known job, this check's is the same, but where a rule of the
+    # sheet's words sets aside the bare code v1.0.0 read it as (a chip model, "Auftrags-Nr.: T5577": the Auftrag label
+    # still reads it, ranked second)
+    known = [e for e in elements if e.family in JOB_FAMILIES and e.read()]
+    if old[0] in {e.read() for e in known} and new[0] != old[0] and not any(
+            e.read() == old[0] and (FIRST, 1) not in e.readings() and e.v101_code() and e.code_vetoed(old[0])
+            for e in known):
+        return None, [], "v1.0.0 read the known job %r, this check reads %r" % (old[0], new[0])
     used = set()
     for value in [v for v in old_all if v not in new_all]:
         found = set()
@@ -519,13 +581,9 @@ def explain(case, old, new):
             rules = lost_rules(value, e)
             note(rules, value, e.read())
             found |= rules
-        whole = whole_of(value)
-        if whole:
-            note({"whole"}, value, whole)
-            found.add("whole")
         # a labelled Job, Order or PO value v1.0.0 read stays read unless its own element's rule drops it
         own = [e for e in elements if e.family in ("job", "order", "po") and value in e.v100()]
-        if own and not whole and not any(lost_rules(value, e) for e in own):
+        if own and not any(lost_rules(value, e) for e in own):
             return None, [], "lost the %s value %r" % (own[0].family, value)
         if not found:
             return None, [], "lost %r" % value
@@ -582,6 +640,8 @@ def describe(case):
         layout += " (label over the box)" if e.over else " (label before the box)"
     elif layout == "form-row":
         layout += " (%s field, row %r)" % ("Text1" if e.family == "none" else "tooltip" if e.over else "named", e.row)
+    elif layout == "form-col":
+        layout += " (a box under ITEM DETAILS, its label far to its left)"
     return {"id": case["id"], "layout": layout, "first": first, "neighbours": others}
 
 
@@ -616,21 +676,26 @@ def run(cases, seed, base, mid, now, work):
 # the self-test's mutants of this check: each must fail the gate (the source each edits must be in the check as is)
 MUTANTS = {
     "m1 form values never searched": [
-        ('            if not job_named and NOT_JOB_FIELD_RE.match(own[0] if own else labels[0] if labels else ""):',
-         "            if True:")],
+        ("            if not (job_named or job_heading) and (any(NOT_JOB_FIELD_RE.match(n) for n in own) or bool(",
+         "            if True or (any(NOT_JOB_FIELD_RE.match(n) for n in own) or bool(")],
     "m2 five-digit Job values dropped": [
-        ('                if len(value) < 3 or not re.search(r"\\d", value) or is_date(value) or '
-         'DESCRIPTION_RE.fullmatch(value):',
+        ('                if len(value) < 3 or not re.search(r"\\d", value) or is_date(value):',
          '                if (tier == 1 and value.isdigit() and len(value) >= 5) or len(value) < 3 or '
-         'not re.search(r"\\d", value) or is_date(value) or DESCRIPTION_RE.fullmatch(value):')],
+         'not re.search(r"\\d", value) or is_date(value):')],
     "m5 a chip or material label masks the rest of its line": [
-        ('[:#]{1,2} {0,2}([^\\s,;|/]+)")', '[:#]{1,2} {0,2}(\\S(?:[^ ]| (?! ))*)")')],
+        ('\\. {3,})([^\\s,;|/]+)")', '\\. {3,})(\\S(?:[^ ]| (?! ))*)")')],
     "m6 what 1.0.2 adds ranks with what v1.0.1 read": [
         ("key=lambda c: (c[5], c[0], c[1], c[2]))", "key=lambda c: (c[5] == LAST, c[0], c[1], c[2]))")],
     "m7 a lone heading makes a job line": [
         ("            continue  # (a heading alone: no table's header row)", "            pass")],
-    "m8 every postal-shaped code is a postal code": [
-        ("    town = TOWN_RE.match(line, p.end())\n", "    return True\n")],
+    "m8 a code under any street line is a postal code": [
+        ("    if STREET_RE.search(line[:start]):", "    if True:")],
+    "m9 the word-year veto on hyphen codes": [
+        ("                if rank == SECOND and WORD_YEAR_RE.fullmatch(value):",
+         '                if WORD_YEAR_RE.fullmatch(re.sub("-", "–", value)):')],
+    "m10 a bare R482 is a version": [
+        ("or VERSION_MARK_RE.match(value) or CHIP_MODEL_RE.fullmatch(value)",
+         "or VERSION_RE.match(value) or CHIP_MODEL_RE.fullmatch(value)")],
 }
 
 
