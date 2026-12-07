@@ -1092,7 +1092,7 @@ def test_every_rule_of_a_clean_svg_selects_only_inside_its_own_root(css):
     for selector, _ in rules:
         # the part the rule styles carries one of the file's own (renamed) classes, or the scope's :where(), at its
         # own level: nothing outside the file can be what it styles
-        subject = last_compound(selector).replace(":where(.%s,.%s *)" % (scope[0], scope[0]), "\x00")
+        subject = last_compound(selector).replace(':where(.%s *,[class*="%s"])' % (scope[0], scope[0]), "\x00")
         assert re.search(r"\.[\w-]*%s(?![\w-])|\x00" % scope[0], top_level(subject)), (css, selector)
         assert ":root" not in selector.lower() and "&" not in selector, selector
 
@@ -1187,7 +1187,11 @@ def test_a_logo_never_joins_the_page_s_counters_anchors_or_view_transitions():
     """Final review of 1.0.3: svg{counter-increment:sec 40} renumbered the page's next heading and svg{anchor-name}
     took the page's tooltip anchor, by name, whatever selected the logo."""
     names = ("counter-increment:sec 40", "counter-reset:list-item 7", "counter-set:sec 3", "anchor-name:--tip",
-             "anchor-scope:all", "view-transition-name:hero", "view-transition-class:card")
+             "anchor-scope:all", "view-transition-name:hero", "view-transition-class:card",
+             # (review108 #4: a logo's view-timeline-name:--hero took the page's own --hero timeline, and the page's
+             # heading animated by it changed color)
+             "view-timeline-name:--hero", "scroll-timeline-name:--hero", "view-timeline:--hero y",
+             "scroll-timeline:--hero block", "timeline-scope:--hero")
     svg = (SVG_HEAD + "<style>svg{%s;fill:#123456}</style><path d=\"M0 0h9v9H0z\" style=\"%s\"/></svg>"
            % (";".join(names), ";".join(names)))
     clean, info = fl.clean_svg(svg.encode())
@@ -1278,7 +1282,7 @@ def test_cleaning_a_file_sized_by_width_and_height_twice_keeps_its_scope():
 def test_scoping_reads_selectors_as_a_browser_does():
     scope = "ps-0123456789"
     # a no-break space is part of a name in CSS, not a space between two
-    where = ":where(.ps-0123456789,.ps-0123456789 *)"
+    where = ':where(.ps-0123456789 *,[class*="ps-0123456789"])'
     assert SS.scope_selector("svg\u00a0path", scope) == ["svg\u00a0path" + where]
     # :scope, :root and a top-level & are the root (review107 #3: `& rect` drew black)
     assert SS.scope_selector(":scope > g", scope) == [".ps-0123456789 > g" + where]
@@ -1288,10 +1292,21 @@ def test_scoping_reads_selectors_as_a_browser_does():
         ['.a-ps-0123456789:not(.b-ps-0123456789) [title=".c"]' + where]
     # a pseudo-element stays last
     assert SS.scope_selector("path::before", scope) == ["path" + where + "::before"]
-    # an attribute selector that names whole classes names the renamed ones; a prefix or a substring still matches
-    assert SS.scope_selector("[class~=st0]", scope) == ['[class~="st0-ps-0123456789"]' + where]
-    assert SS.scope_selector("[class='a b' i]", scope) == ['[class="a-ps-0123456789 b-ps-0123456789" i]' + where]
-    assert SS.scope_selector("[class^=st]", scope) == ["[class^=st]" + where]
+    # an attribute selector on class is read on the file's own class values (before renaming, after): the exact values
+    # it matched, or one no element has (review108 #3: [class$=a] gained a suffix each time it was cleaned)
+    classes = [("st0", "st0-ps-0123456789"), ("st0 st1", "st0-ps-0123456789 st1-ps-0123456789"),
+               ("A B", "A-ps-0123456789 B-ps-0123456789")]
+    assert SS.scope_selector("[class~=st0]", scope, classes) == \
+        [':is([class="st0-ps-0123456789"],[class="st0-ps-0123456789 st1-ps-0123456789"])' + where]
+    assert SS.scope_selector("[class='a b' i]", scope, classes) == ['[class="A-ps-0123456789 B-ps-0123456789"]' + where]
+    assert SS.scope_selector('[class^="st0 s"] path', scope, classes) == \
+        ['[class="st0-ps-0123456789 st1-ps-0123456789"] path' + where]
+    for nothing in ('[class$=""]', "[class~='st0 st1']", "[class=st]"):
+        assert SS.scope_selector(nothing, scope, classes) == ['[class="ps-0123456789 ps-0123456789"]' + where], nothing
+    assert SS.scope_selector("[CLASS]", scope, classes) == ["[CLASS]" + where]  # (no attribute of an SVG element)
+    assert SS.scope_selector("[*|class|=st0]", scope, classes) == ['[class="st0-ps-0123456789"]' + where]
+    # a class that starts with -- is renamed in the rule as on the element (review108 #5)
+    assert SS.scope_selector(".--brand", scope) == [".--brand-ps-0123456789"]
     # a selector that starts with a combinator is none
     assert SS.scope_selector("> g", scope) == []
     # a keyword of the animation shorthand stays a keyword, a name takes the scope
@@ -1547,6 +1562,106 @@ def test_scoping_keeps_which_of_the_file_s_rules_wins(css, want):
     root = ET.fromstring(clean)
     rect = next(el for el in root.iter() if el.tag.endswith("}rect"))
     assert SS.Styles(root).declared(rect).get("fill") == want, clean
+
+
+def drawn_by_use(clean, target):
+    """What each element of the <use>-drawn copy of the element with id target declares: the copy sits in a tree of its
+    own (as in the shadow tree a browser draws it in), with the file's style sheets and none of its ancestors."""
+    import copy
+
+    root = ET.fromstring(clean)
+    shadow = ET.Element("{http://www.w3.org/2000/svg}svg")
+    for el in root.iter():
+        if el.tag.endswith("}style"):
+            shadow.append(copy.deepcopy(el))
+    shadow.append(copy.deepcopy(next(el for el in root.iter() if el.get("id") == target)))
+    styles = SS.Styles(shadow)
+    return [styles.declared(el) for el in shadow[-1].iter()]
+
+
+USE_TYPE_CASES = {
+    "type": ('<style>rect{fill:#ee0000}</style><defs><rect id="r" width="50" height="50"/></defs><use href="#r"/>', "r"),
+    "type-contested": ('<style>rect{fill:#ee0000}.a{stroke:#0000ee}rect.b{fill:#00aa00}</style><defs><rect id="r" '
+                       'width="50" height="50"/></defs><use href="#r"/>', "r"),
+    "id": ('<style>#r{fill:#ee0000}</style><defs><rect id="r" width="50" height="50"/></defs><use href="#r"/>', "r"),
+    "symbol": ('<style>path{fill:#ee0000}</style><symbol id="s" viewBox="0 0 10 10"><path d="M0 0h10v10H0z"/></symbol>'
+               '<use href="#s" width="50" height="50"/>', "s"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(USE_TYPE_CASES))
+def test_a_type_id_or_attribute_rule_reaches_the_shapes_a_use_draws(case):
+    """review108 #1: :where(.SCOPE,.SCOPE *) matched no copy a <use> draws (it sits outside the root), so rect{fill},
+    #r{fill} and a <symbol>'s path{fill} drew black in Chromium and Firefox. Each element carries a class holding the
+    scope, and the rule reaches it by that class."""
+    body, target = USE_TYPE_CASES[case]
+    clean = fl.clean_svg((SVG_HEAD + body + "</svg>").encode())[0]
+    fills = [d.get("fill") for d in drawn_by_use(clean, target) if d.get("fill") or d.get("width")]
+    assert fills and set(fills) == {"#ee0000"}, (case, clean)
+
+
+def test_a_logo_s_class_rules_beside_others_are_read_where_where_is_not():
+    """review108 #2: librsvg 2.40 (ImageMagick's SVG reader here) and ImageMagick's MSVG drop a whole rule for a
+    :where() they cannot read, so ".a, circle{fill}" lost its .a too. The classes are a rule of their own, and a rule
+    by type that no other rule competes with is written type.class, which they read; one that competes keeps :where()
+    and its weight."""
+    def rules(body):
+        clean = fl.clean_svg((SVG_HEAD + body + "</svg>").encode())[0]
+        root = ET.fromstring(clean)
+        return clean, root, [(sels, b) for el in root.iter() if el.tag.endswith("}style")
+                             for sels, b, _ in SS.style_rules(el.text or "")]
+
+    clean, root, found = rules('<style>.a, circle{fill:#ee0000}</style><rect class="a" width="9" height="9"/>')
+    assert [b for sels, b in found if re.fullmatch(r"\.a-ps-[0-9a-f]{10}", sels)] == ["fill:#ee0000"], clean
+    # (a list with a pseudo-class stays one rule: a browser drops all of it for one it does not know, as written)
+    clean, root, found = rules('<style>.a, circle:hovr{fill:#ee0000}</style><rect class="a" width="9" height="9"/>')
+    assert len(found) == 1 and found[0][0].startswith(".a-ps-") and ":hovr" in found[0][0], clean
+    clean, root, found = rules('<style>path{fill:#111111}.a{stroke:#222222}</style><path class="a" d="M0 0h9v9H0z"/>'
+                               '<path d="M1 1h2v2H1z"/>')
+    sels = next(sels for sels, b in found if b == "fill:#111111")
+    assert ":" not in sels and all(re.fullmatch(r"path\.-?[\w-]+", s) for s in sels.split(",")), clean
+    for path in (el for el in root.iter() if el.tag.endswith("}path")):
+        assert set(path.get("class").split()) & {s.split(".", 1)[1] for s in sels.split(",")}, clean
+    # a class rule that sets the same: the type rule keeps the weight it had, so .a still wins
+    clean, root, found = rules('<style>path{fill:#111111}.a{fill:#222222}</style><path class="a" d="M0 0h9v9H0z"/>')
+    assert ":where(" in next(sels for sels, b in found if b == "fill:#111111"), clean
+    path = next(el for el in root.iter() if el.tag.endswith("}path"))
+    assert SS.Styles(root).declared(path)["fill"] == "#222222"
+
+
+@pytest.mark.parametrize("body,selects", [
+    ('<style>[class$=a]{fill:#ee0000}</style><rect class="a" width="9" height="9"/>', True),
+    ('<style>[class$=" b"]{fill:#ee0000}</style><rect class="a b" width="9" height="9"/>', True),
+    ('<style>[class^=b]{fill:#ee0000}</style><rect class="a b" width="9" height="9"/>', False),
+    ('<style>[class$=""]{fill:#ee0000}</style><rect class="a" width="9" height="9"/>', False),
+    ('<style>[class^="a b"]{fill:#ee0000}</style><rect class="a b" width="9" height="9"/>', True),
+    ('<style>[class*="b c"]{fill:#ee0000}</style><rect class="a b" width="9" height="9"/>', False),
+    ('<style>rect:not([class]){fill:#ee0000}</style><rect width="9" height="9"/><rect class="a" width="1" height="1"/>',
+     True),
+], ids=["ends-with", "ends-with-the-last", "not-starting-with", "ends-with-nothing", "starts-with-two",
+        "not-a-substring", "no-class"])
+def test_a_class_attribute_selector_matches_the_same_once_cleaned_and_cleaned_again(body, selects):
+    """review108 #3: [class$=a] became [class$="a-ps-X"], then [class$="a-ps-Y-ps-Y"] when cleaned again (as
+    svg_recolor does) and matched nothing, and [class$=""] matched every class. Read on the file's own class values, it
+    names the exact values it matched, cleaned once or twice."""
+    once = fl.clean_svg((SVG_HEAD + body + "</svg>").encode())[0]
+    assert fl.clean_svg(once)[0] == once
+    root = ET.fromstring(once)
+    rect = next(el for el in root.iter() if el.tag.endswith("}rect"))
+    selector = next(s for s in plain_rule_selectors(once))
+    named = re.findall(r'\[class="([^"]*)"\]', selector)
+    hit = (rect.get("class") in named) != (":not(" in selector)
+    assert named and hit == selects, (once, rect.get("class"))
+    assert not re.search(r'\[class[~^$*|]?=(?!")', selector), selector
+
+
+def test_a_class_starting_with_two_hyphens_is_renamed_in_its_rule_too():
+    """review108 #5: .--a stayed .--a while its element became --a-ps-X, so the shape lost its color."""
+    clean = fl.clean_svg((SVG_HEAD + '<style>.--a{fill:#ee0000}</style><rect class="--a" width="9" height="9"/></svg>')
+                         .encode())[0]
+    root = ET.fromstring(clean)
+    rect = next(el for el in root.iter() if el.tag.endswith("}rect"))
+    assert SS.Styles(root).declared(rect).get("fill") == "#ee0000", clean
 
 
 def test_no_key_colors_from_the_pages_css(run, site, tmp_path):

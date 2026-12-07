@@ -1000,6 +1000,90 @@ def test_only_a_redirect_back_to_the_link_counts_as_the_password_opening_it(monk
         server.shutdown()
 
 
+@pytest.mark.parametrize("status,body,want", [
+    (503, b"unavailable", "retry"), (500, b"", "retry"), (429, b"slow down", "retry"), (408, b"", "retry"),
+    (404, b"<h1>Not found</h1>", None), (403, b"", None), (405, b"", None), (200, b"<canvas></canvas>", None),
+    (401, b"<h1>Locked</h1>", None),
+], ids=["503", "500", "429", "408", "404", "403", "405", "200", "401-no-form"])
+def test_a_link_that_cannot_answer_now_is_asked_again_one_whose_answer_does_not_tell_is_not(monkeypatch, status, body,
+                                                                                             want):
+    """review108: every answer that was not a yes or a no was "try again", so a link that answers 404 or 200 to its
+    password form kept an order system running the same command forever. Only no answer, a 5xx, 408 or 429 is a retry."""
+    from conftest import load
+
+    class Viewer(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Viewer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = "http://127.0.0.1:%d" % server.server_address[1]
+        monkeypatch.setenv("PROOFSCENE_API_BASE", base)
+        monkeypatch.setenv("PROOFSCENE_TEST_SERVER", "1")
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+        pp = load("proofscene_proof")
+        assert pp.password_opens(base + "/p/order-1", "harbor", 5, base) == want
+    finally:
+        server.shutdown()
+        server.server_close()
+    # no answer at all (nothing listens there now): a retry
+    assert pp.password_opens(base + "/p/order-1", "harbor", 2, base) == "retry"
+
+
+def test_a_password_the_link_s_answer_does_not_settle_is_left_to_the_person_never_run_again(run, api, PDF):
+    """review108: with the link answering its form in a way the script does not read (here a 404), the answer was exit
+    14, "run the same command again", forever. It is exit 11 password_unconfirmed, with no next to loop on and nothing
+    reused or sent; the same command without --password then takes the link as it is."""
+    pid = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url).json["proof"]["id"]
+    s = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
+            key="k_ok", base=api.url)
+    assert s.code == 0, s.out
+    api.state.proofs[pid]["url"] = api.url + "/p/no-such-link"
+    send_again = ["send", "--file", PDF, "--proof-id", pid, "--publish", "--expect-sha256", s.json["sha256"], *FAST]
+    again = run("proofscene_proof", *send_again, "--password", "harbor", key="k_ok", base=api.url)
+    assert again.code == 11 and again.json["error"] == "password_unconfirmed", again.out
+    assert "next" not in again.json and "differs" not in again.json and again.json["password_opens"] is None
+    assert "without --password" in again.json["message"] and "slug" not in again.json["message"], again.out
+    r = run("proofscene_proof", "reserve", *ORDER, "--password", "harbor", key="k_ok", base=api.url)
+    assert r.code == 11 and r.json["error"] == "password_unconfirmed" and "next" not in r.json, r.out
+    assert "fix" not in r.json and "differs" not in r.json, r.out
+    bare = run("proofscene_proof", *send_again, key="k_ok", base=api.url)
+    assert bare.code == 0 and bare.json["already_attached"] is True, bare.out
+    assert len(api.state.proofs) == 1 and len(api.state.jobs) == 1
+
+
+@pytest.mark.parametrize("form", ["--file", "--file=", "--fil"])
+def test_the_next_command_finds_the_pdf_from_any_folder(run, api, PDF, tmp_path, form):
+    """review108: next repeated a relative --file, so an order system running it from another folder had no PDF."""
+    orders, elsewhere = tmp_path / "orders", tmp_path / "elsewhere"
+    orders.mkdir()
+    elsewhere.mkdir()
+    shutil.copy(PDF, orders / "order.pdf")
+    file_args = ["--file=order.pdf"] if form == "--file=" else [form, "order.pdf"]
+    pid = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url).json["proof"]["id"]
+    s = run("proofscene_proof", "send", *file_args, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
+            key="k_ok", base=api.url, cwd=orders)
+    assert s.code == 0, s.out
+    api.state.viewer_down = True
+    again = run("proofscene_proof", "send", *file_args, "--proof-id", pid, "--publish", "--password", "harbor",
+                "--expect-sha256", s.json["sha256"], *FAST, key="k_ok", base=api.url, cwd=orders)
+    assert again.code == 14 and again.json["error"] == "password_untried", again.out
+    absolute = os.path.join(str(orders), "order.pdf")
+    assert absolute in again.json["next_args"] or form + absolute in again.json["next_args"], again.json["next_args"]
+    api.state.viewer_down = False
+    done = run_command(again.json["next_args"], "k_ok", api.url, elsewhere)
+    assert done.code == 0 and done.json["already_attached"] is True, done.out
+
+
 def test_a_request_ends_by_the_wait_s_deadline_and_by_the_client_s_timeout(monkeypatch):
     from conftest import load
     import io

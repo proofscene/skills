@@ -4,14 +4,16 @@
 
 - **company-logo-finder**: every logo is ready to inline beside any other. A logo's own classes are renamed for it, so
   logos that share class names such as `.st0` keep their own colors side by side, and its other rules reach only its
-  own drawing, so the page's own elements keep their styles. On its own, each of the 371 SVG files of the test corpus
-  draws exactly as in 1.0.2 in Chromium, Firefox, WebKit and ImageMagick. Inlined, a logo keeps its place in the
-  page: its own position, offsets and z-index are left to the page. A logo drawn from a sprite file keeps the colors
-  and gradients the sprite's own style sheet gives it.
+  own drawing (the shapes a `<use>` draws included), so the page's own elements keep their styles. On its own, each
+  of the 371 SVG files of the test corpus draws exactly as in 1.0.2 in Chromium, Firefox, WebKit and ImageMagick.
+  Inlined, a logo keeps its place in the page: its own position, offsets and z-index, and the page-wide names of
+  counters, anchors, view transitions and timelines, are left to the page. A logo drawn from a sprite file keeps the
+  colors and gradients the sprite's own style sheet gives it.
 - **print-proof-to-3d**: a retry onto a live link with a password tries that password on the link itself, so
-  `already_attached` and `reused` mean the client's password opens the proof (`"password_opens": true`); when the
-  link cannot be asked just then, the answer is exit 14 with the same command to run again. Every request the script
-  makes speaks HTTP and HTTPS only.
+  `already_attached` and `reused` mean the client's password opens the proof (`"password_opens": true`). When the
+  link cannot answer just then, the answer is exit 14 with the same command to run again (`next`, the PDF by its full
+  path, so it runs from any folder); when its password form answers in another way, exit 11 `password_unconfirmed`
+  says to open the link and enter the password. Every request the script makes speaks HTTP and HTTPS only.
 - NVIDIA SkillSpector 2.12.0 and 2.13.7 (static analysis, as skill directories run it) score company-logo-finder 35,
   3d-logo-animation 16 and print-proof-to-3d 35, each under the directories' gate of 50.
 

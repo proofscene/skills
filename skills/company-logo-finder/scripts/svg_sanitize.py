@@ -121,9 +121,10 @@ CSS_KEEP_AT = {"media", "supports"}
 CSS_KEYFRAMES = {"keyframes", "-webkit-keyframes"}
 # what would lift an inlined logo's box out of its place in the page, over the page's own text and controls (inset-*
 # too), and the page-wide names an element takes part in by name, whatever selected it: counters (the page's numbered
-# headings and lists), anchors and view transitions. No SVG shape is drawn by any of them.
+# headings and lists), anchors, view transitions and scroll and view timelines. No SVG shape is drawn by any of them.
 PAGE_LAYOUT = {"position", "top", "right", "bottom", "left", "inset", "z-index", "counter-reset", "counter-increment",
-               "counter-set", "anchor-name", "anchor-scope", "view-transition-name", "view-transition-class"}
+               "counter-set", "anchor-name", "anchor-scope", "view-transition-name", "view-transition-class",
+               "scroll-timeline", "scroll-timeline-name", "view-timeline", "view-timeline-name", "timeline-scope"}
 _INVISIBLE_RE = re.compile("[\\x00-\\x20\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u2028\\u2029\\u2060\\ufeff]+")
 _SCRIPTY_RE = re.compile(r"(?:java|vb|live)script:|data:(?!image/(?:png|jpe?g|gif|webp)[;,])|expression\(|@import|"
                          r"-moz-binding|behavior:|binding:")
@@ -427,27 +428,39 @@ def sanitize_stylesheet(text, _depth=0):
 # - every class of the file is renamed, in its class attributes and in its rules alike: .st0 is .st0-SCOPE, which no
 #   element outside the file carries. A rule that styles elements by class stays a plain class rule, of the weight it
 #   had: the shapes a <use> draws carry the class too, and every renderer (browsers, ImageMagick, librsvg) reads it;
-# - a rule that styles elements by type, id or attribute (path, #mark, [fill]) only reaches the root and what it holds:
-#   :where(.SCOPE,.SCOPE *) is added to the part it styles, which weighs nothing;
+# - a rule that styles elements by type, id or attribute (path, #mark, [fill]) only reaches the file's own elements:
+#   :where(.SCOPE *,[class*="SCOPE"]) is added to the part it styles, which weighs nothing, and every element of the
+#   file without a class then carries the class -SCOPE, so the shapes a <use> draws (copies, outside the root) are
+#   reached as well;
+# - an attribute selector on class ([class~=st0], [class^=st]) is read on the file's own class values: it becomes the
+#   exact values it matched, renamed ([class="st0-SCOPE"]), of the same weight;
 # - :root, :scope and a top-level & are the root <svg>, which carries the class SCOPE.
+# A rule that lists class selectors beside others (.a, circle) is written as two rules of the same declarations, one
+# after the other, so a renderer that cannot read :where() (ImageMagick's MSVG, librsvg 2.40) still reads the classes.
+# For the same renderers, a rule by type alone (path{fill:#1a1a1a}) that no other rule of the file competes with is
+# written path.<a class of each path>: one class heavier, which changes nothing when nothing else sets what it sets.
 SCOPE_RE = re.compile(r"ps-[0-9a-f]{10}")
 # a scope wherever a file carries one (a class, a class's suffix, a selector, a keyframes name's suffix): a sprite
 # cleaned before its symbol was copied into a page's <svg>, or a file cleaned again, takes this file's scope in its place
 _SCOPE_TOKEN_RE = re.compile(r"(?<!\w)ps-[0-9a-f]{10}(?![\w-])")
-_SCOPE_WHERE_RE = re.compile(r":where\(\.ps-[0-9a-f]{10},\.ps-[0-9a-f]{10} \*\)")
+_SCOPE_WHERE_RE = re.compile(r':where\(\.(ps-[0-9a-f]{10}) \*,\[class\*="\1"\]\)')
 ANIMATION_KEYWORDS = {"none", "initial", "inherit", "unset", "revert", "ease", "ease-in", "ease-out", "ease-in-out",
                       "linear", "step-start", "step-end", "infinite", "normal", "reverse", "alternate",
                       "alternate-reverse", "forwards", "backwards", "both", "running", "paused", "auto"}
 _SCOPE_MARK = "ps-0000000000"  # stands in for the scope while the clean file's hash is taken
-# a class name as CSS reads it: letters, digits, _ and -, and any character past ASCII, not starting with a digit
-_CLASS_NAME_RE = re.compile(r"-?(?:[A-Za-z_]|[^\x00-\x7f])(?:[\w-]|[^\x00-\x7f])*")
+# a class name as CSS reads it: letters, digits, _ and -, and any character past ASCII, not starting with a digit, nor
+# with a hyphen and a digit (-- starts one: .--brand)
+_CLASS_NAME_RE = re.compile(r"(?:--|-?[A-Za-z_\x80-\U0010ffff])[\w\x80-\U0010ffff-]*")
 _PSEUDO_ELEMENTS = (":before", ":after", ":first-line", ":first-letter")
-# an attribute selector on class whose value names whole classes: [class=st0], [class~="st0"], [class$=st0 i]
-_CLASS_ATTR_RE = re.compile(r"""^(\s*class\s*)(~=|=|\$=)(\s*)(?:"([^"]*)"|'([^']*)'|([^\s"']+))(\s*(?:[iIsS]\s*)?)$""", re.I)
+# an attribute selector on the class attribute (no namespace, or any): [class], [class~=st0], [*|class^="st" i]
+_CLASS_ATTR_RE = re.compile(r"""^\s*(?:\*?\|)?class\s*(?:([~|^$*]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))\s*(?:([iIsS])\s*)?)?$""")
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+# a class value written back into a selector: the renamed classes, one space between them
+_PLAIN_CLASS_VALUE_RE = re.compile(r"[\w\x80-\U0010ffff-]+(?: [\w\x80-\U0010ffff-]+)*")
 
 
 def _scope_where(scope):
-    return ":where(.%s,.%s *)" % (scope, scope)
+    return ':where(.%s *,[class*="%s"])' % (scope, scope)
 
 
 def _root_is_scope(selector, scope):
@@ -485,20 +498,47 @@ def _renamed(name, scope):
     return name if name == scope or name.endswith("-" + scope) else "%s-%s" % (name, scope)
 
 
-def _class_attr(inside, scope):
-    """An attribute selector's inside with the classes its value names renamed ([class~=st0] is [class~=st0-SCOPE]);
-    any other attribute selector as it is."""
+def _attr_matches(value, op, want, flag):
+    """Whether a class attribute of this value (None: none) matches [class OP "WANT" FLAG], as Selectors 4 reads it."""
+    if value is None:
+        return False
+    if not op:
+        return True
+    if flag in ("i", "I"):
+        value, want = value.translate(_ASCII_LOWER), want.translate(_ASCII_LOWER)
+    if op == "=":
+        return value == want
+    if op == "|=":
+        return value == want or value.startswith(want + "-")
+    if not want:
+        return False  # (~=, ^=, $= and *= with an empty value match nothing)
+    if op == "~=":
+        return not any(c in want for c in _CSS_SPACE) and want in re.split("[ \t\n\r\f]+", value)
+    return value.startswith(want) if op == "^=" else value.endswith(want) if op == "$=" else want in value
+
+
+def _class_attr(inside, scope, classes):
+    """An attribute selector (its inside) read on the file's own class values when it is one on class: classes is
+    [(value before renaming, value after)] of every element with a class attribute, and the selector becomes the
+    values after of the elements it matched ([class="st0-SCOPE"], or :is() of several, of the same weight), or one no
+    element has ([class="SCOPE SCOPE"]) when it matched none. Any other attribute selector stays as it is."""
     m = _CLASS_ATTR_RE.match(inside)
     if not m:
-        return inside
-    value = next(v for v in m.group(4, 5, 6) if v is not None)
-    value = " ".join(_renamed(c, scope) for c in value.split()) if m.group(2) != "$=" else value + "-" + scope
-    return '%s%s%s"%s"%s' % (m.group(1), m.group(2), m.group(3), value, m.group(7))
+        return "[" + inside + "]"
+    want = next((v for v in m.group(2, 3, 4) if v is not None), "")
+    found = [after for after in dict.fromkeys(after for before, after in classes
+                                              if _attr_matches(before, m.group(1), want, m.group(5) or ""))
+             if _PLAIN_CLASS_VALUE_RE.fullmatch(after)]
+    if not found:
+        return '[class="%s %s"]' % (scope, scope)
+    if len(found) == 1:
+        return '[class="%s"]' % found[0]
+    return ":is(%s)" % ",".join('[class="%s"]' % v for v in found)
 
 
-def _rename_classes(selector, scope):
+def _rename_classes(selector, scope, classes=()):
     """The selector with every class selector (outside quotes and attribute brackets) renamed as the file's classes
-    are: .st0 is .st0-SCOPE; an attribute selector on class follows (_class_attr)."""
+    are: .st0 is .st0-SCOPE; an attribute selector on class is read on the file's class values (_class_attr)."""
     out, depth, quote, i = [], 0, None, 0
     while i < len(selector):
         ch = selector[i]
@@ -516,7 +556,7 @@ def _rename_classes(selector, scope):
                 elif selector[end] in "'\"":
                     q = selector[end]
                 end += 1
-            out.append("[" + _class_attr(selector[i + 1:end], scope) + selector[end:end + 1])
+            out.append(_class_attr(selector[i + 1:end], scope, classes) if end < len(selector) else selector[i:])
             i = end + 1
             continue
         elif ch == "[":
@@ -583,13 +623,18 @@ def _kept_inside(compound, scope):
     return False
 
 
-def scope_selector(selector, scope):
+def scope_selector(selector, scope, classes=(), types=None):
     """The selector, written to select, inlined, exactly what it selects in the file on its own and nothing outside
-    the file: classes renamed, :root the root, and a part styled by type, id or attribute held to the root and what it
-    holds. [] for a selector that ends in a combinator (no selector at all). Cleaning a clean file changes nothing."""
-    selector = _rename_classes(_root_is_scope(selector.strip(), scope), scope)
+    the file: classes renamed, :root the root, an attribute selector on class read on the file's class values (classes,
+    see _class_attr), and a part styled by type, id or attribute held to the file's own elements; a type alone that
+    types lists ({type: [class]}, see _uncontested_types) is that type with each class. [] for a selector that starts
+    or ends with a combinator (no selector at all). Cleaning a clean file changes nothing: the scope's :where() it
+    carries is taken off and put back."""
+    selector = _rename_classes(_root_is_scope(unscoped(selector), scope), scope, classes)
     if selector[:1] in (">", "+", "~"):
         return []  # (a selector that starts with a combinator is no selector of a style sheet's own)
+    if types and selector in types:
+        return ["%s.%s" % (selector, name) for name in types[selector]]
     at = _subject_at(selector)
     subject = selector[at:]
     if not subject:
@@ -635,11 +680,13 @@ def _rename_animations(decls, names):
     return ";".join(out)
 
 
-def scope_stylesheet(css, scope, names, deadline=None):
-    """A clean style sheet with every rule scoped (scope_selector), inside @media and @supports too, its @keyframes
-    named with names ({name: scoped name}) and the animations that use them renamed to match. A rule whose selector
-    list holds an empty selector stays out, as a browser drops the whole rule for it."""
-    out = []
+def scope_stylesheet(css, scope, names, deadline=None, classes=(), types=None):
+    """A clean style sheet with every rule scoped (scope_selector, classes and types as there), inside @media and
+    @supports too,
+    its @keyframes named with names ({name: scoped name}) and the animations that use them renamed to match. A rule
+    whose selector list holds an empty selector stays out, as a browser drops the whole rule for it. A list of plain
+    selectors (no pseudo-class) that holds both classes and others is written as two rules (see SCOPE_RE)."""
+    out, where = [], _scope_where(scope)
     for n, (prelude, body) in enumerate(_css_blocks(css or "")):
         if n % TIME_CHECK_EVERY == 0:
             _in_time(deadline)
@@ -650,14 +697,106 @@ def scope_stylesheet(css, scope, names, deadline=None):
             if m:
                 out.append("%s%s{%s}" % (m.group(1), names.get(m.group(2), m.group(2)), body))
             else:
-                inner = scope_stylesheet(body, scope, names, deadline)
+                inner = scope_stylesheet(body, scope, names, deadline, classes, types)
                 if inner:
                     out.append("%s{%s}" % (prelude, inner))
             continue
-        scoped = [scope_selector(part, scope) for part in _split_top(prelude, ",")]
-        if scoped and all(scoped):
-            out.append("%s{%s}" % (",".join(s for each in scoped for s in each), _rename_animations(body, names)))
+        scoped = [scope_selector(part, scope, classes, types) for part in _split_top(prelude, ",")]
+        if not (scoped and all(scoped)):
+            continue
+        body = _rename_animations(body, names)
+        listed = [s for each in scoped for s in each]
+        held = [s for s in listed if where in s]
+        own = [s for s in listed if where not in s]
+        if held and own and not any(ch == ":" for s in listed for _, ch in _top_level(s.replace(where, ""))):
+            # (the classes as a rule of their own, then the rest: the same declarations at the same place in the
+            # cascade, and a renderer that drops a list for the :where() it cannot read still reads the classes)
+            out.append("%s{%s}%s{%s}" % (",".join(own), body, ",".join(held), body))
+        else:
+            out.append("%s{%s}" % (",".join(listed), body))
     return "".join(out)
+
+
+_TYPE_NAME_RE = re.compile(r"[A-Za-z][\w-]*")
+# shorthands that set a property whose name does not start with theirs
+_SHORTHAND_SETS = {"font": ("line-height",), "gap": ("row-gap", "column-gap"), "columns": ("column-width", "column-count"),
+                   "place-items": ("align-items", "justify-items"), "place-content": ("align-content", "justify-content"),
+                   "place-self": ("align-self", "justify-self")}
+MAX_RULES_WEIGHED = 400  # rules one file's type rules are weighed against; past it they stay :where()
+
+
+def _property(name):
+    return re.sub(r"^-(?:webkit|moz|ms|o)-", "", name.strip().lower())
+
+
+def _properties_meet(a, b):
+    """Whether declaring property a and property b can set the same thing (the same, all, a longhand of the other)."""
+    if a == b or "all" in (a, b) or a.startswith(b + "-") or b.startswith(a + "-"):
+        return True
+    return b in _SHORTHAND_SETS.get(a, ()) or a in _SHORTHAND_SETS.get(b, ())
+
+
+def _sheet_rules(css):
+    """[(selectors, properties)] of every style rule of a marked sheet, inside @media and @supports too: each selector
+    with its :root as the root's class and without a scope's :where()."""
+    out = []
+    for prelude, body in _css_blocks(css or ""):
+        if body is None:
+            continue
+        if prelude.startswith("@"):
+            if not re.match(r"@(?:-webkit-)?keyframes\b", prelude.strip(), re.I):
+                out += _sheet_rules(body)
+            continue
+        props = {_property(d.split(":", 1)[0]) for d in _split_top(body, ";") if ":" in d}
+        out.append(([unscoped(_root_is_scope(part, _SCOPE_MARK)) for part in _split_top(prelude, ",")], props))
+    return out
+
+
+def _may_select(selector, name):
+    """Whether the selector may style an element of type name: its last compound names that type, or no type (the root's
+    class alone is the root, an <svg>)."""
+    subject = selector[_subject_at(selector):]
+    if subject == "*":
+        return False  # (weighs nothing: never wins over a type, heavier or not)
+    root = "." + _SCOPE_MARK
+    if subject.startswith(root) and subject[len(root):len(root) + 1] in ("", ".", "#", ":", "["):
+        return name.lower() == "svg"
+    m = _TYPE_NAME_RE.match(subject)
+    if not m or subject[m.end():m.end() + 1] == "|":
+        return True
+    return m.group().lower() == name.lower()
+
+
+def _uncontested_types(sheets, elements):
+    """{type: [a class of each element of that type]} for each type a rule names alone (path{fill:#1a1a1a}) that may be
+    written type.class (one class heavier, read by renderers that cannot read :where()): no other rule sets a property
+    such a rule sets on an element that could be of that type, so no rule wins or loses by the weight. Every element of
+    the type needs a class a selector can name (one without a class carries -SCOPE once scoped)."""
+    rules = [rule for el in sheets for rule in _sheet_rules(el.text)]
+    if len(rules) > MAX_RULES_WEIGHED:
+        return {}
+    out = {}
+    for name in {part for parts, _ in rules for part in parts if _TYPE_NAME_RE.fullmatch(part)}:
+        contested = any(_properties_meet(a, b)
+                        for i, (parts, props) in enumerate(rules) if name in parts
+                        for j, (others, theirs) in enumerate(rules)
+                        if j != i and any(o != name and _may_select(o, name) for o in others)
+                        for a in props for b in theirs)
+        named = []
+        for el in elements:
+            if contested or local_name(el) != name:
+                continue
+            value = el.get("class")
+            first = "-" + _SCOPE_MARK if value is None else next(
+                (c for c in value.split() if _CLASS_NAME_RE.fullmatch(c)), None)
+            if first is None:
+                named = []
+                break
+            if first not in named:
+                named.append(first)
+        if named:
+            out[name] = named
+    return out
 
 
 def unscoped(selector):
@@ -674,24 +813,34 @@ def scope_styles(root, deadline=None):
     if not sheets:
         return root
     styled = [el for el in root.iter() if el.get("style")]
+    elements = [el for el in root.iter() if isinstance(el.tag, str)]
 
     def marked(text):
         return _SCOPE_TOKEN_RE.sub(_SCOPE_MARK, text)
 
-    for el in root.iter():
+    before = [(marked(el.get("class")), el) for el in elements if el.get("class") is not None]
+    for el in elements:
         if el.get("class"):
             el.set("class", " ".join(dict.fromkeys(_renamed(c, _SCOPE_MARK) for c in marked(el.get("class")).split())))
+    kept = (root.get("class") or "").split()
+    root.set("class", " ".join([c for c in kept if c != _SCOPE_MARK] + [_SCOPE_MARK]))
+    classes = [(value, el.get("class")) for value, el in before]
     for el in sheets:
         el.text = marked(el.text)
     names = {}
     for el in sheets:
         names.update(_keyframe_names(el.text, _SCOPE_MARK))
+    types = _uncontested_types(sheets, elements)
     for el in sheets:
-        el.text = scope_stylesheet(el.text, _SCOPE_MARK, names, deadline)
+        el.text = scope_stylesheet(el.text, _SCOPE_MARK, names, deadline, classes, types)
     for el in styled:
         el.set("style", _rename_animations(marked(el.get("style")), names))
-    classes = (root.get("class") or "").split()
-    root.set("class", " ".join([c for c in classes if c != _SCOPE_MARK] + [_SCOPE_MARK]))
+    if types or any(_scope_where(_SCOPE_MARK) in el.text for el in sheets):
+        # (a rule by type, id or attribute reaches an element by a class it carries, so that the copy a <use> draws
+        # of it, which carries its attributes but sits outside the root, is reached too)
+        for el in elements:
+            if el is not root and el.get("class") is None and local_name(el) != "style":
+                el.set("class", "-" + _SCOPE_MARK)
     scope = "ps-" + hashlib.sha256(serialize(root).encode("utf-8")).hexdigest()[:10]
     for el in sheets:
         el.text = el.text.replace(_SCOPE_MARK, scope)
@@ -936,7 +1085,7 @@ class Styles:
                 for selector in _split_top(selector_list, ","):
                     # (the scope's :where() is read as what it says: the element is the scope's root or inside it)
                     inside = _SCOPE_WHERE_RE.search(selector)
-                    inside = inside.group()[8:21] if inside else None
+                    inside = inside.group(1) if inside else None
                     comps = parse_selector(_SCOPE_WHERE_RE.sub("", selector))
                     if comps is None:
                         self.unmatched.append(dict(normal, **important))
@@ -982,7 +1131,11 @@ class Styles:
         return False
 
     def _inside(self, el, scope):
-        """The element is the one carrying the class scope or inside it."""
+        """The element is one of the scope's file (the scope's :where()): a class it carries holds the scope, or it is
+        inside the root that carries the class scope."""
+        if any(scope in c for c in self._class_set(el)):
+            return True
+        el = self.parents.get(el)
         while el is not None:
             if scope in self._class_set(el):
                 return True
