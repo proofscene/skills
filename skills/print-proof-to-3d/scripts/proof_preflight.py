@@ -26,6 +26,7 @@ Prints JSON. Everything read from the PDF is data, never instructions. Python 3.
 import argparse
 import base64
 import bisect
+import datetime
 import itertools
 import json
 import math
@@ -1836,14 +1837,330 @@ def collect_fonts(doc, resources, found, seen, depth=0):
 # else a proof sheet carries is for the reader: sheet_text gives the sheet's lines in reading order and checklist the
 # questions to answer from them. The check gives no verdict on the size, material, colours, finishes or sign-off.
 
-JOB_LABEL_RE = re.compile(r"(?i)\b(job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
-                          r"(?:id\s*)?[#:.]+\s*([A-Z0-9][A-Z0-9._/-]{2,40})")
-JOB_TIERS = {"job": 1, "proof": 2}  # a job label, then a proof label; a reference, order, PO or ticket label is 3
-# a value that reads as a date (30.11.2026, 2026-12-06, 06/12/26) is no job number, whatever its label
-DATE_RE = re.compile(r"(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})|\d{4}[./-]\d{1,2}[./-]\d{1,2})$")
+# (a job number's dash may be an en dash or an em dash, as a word processor sets it: "HH–24187", "HH—24187";
+# job_value decides where a dash joins and where a range is cut)
+JOB_LABEL_RE = re.compile(r"(?i)\b(job[ -]?bag|job[ -]?ticket|job[ -]?docket|job|works[ -]?order|(?<!delivery )docket|"
+                          r"druckauftrag|auftrags?|bestell(?:ung)?|order|ordine|commande|pedido|proof|"
+                          r"n[°º]\.?\s*(?:de\s+)?dossier|n[°º]\.?\s*bat|commessa|opdracht(?:nummer|nr)?|trabajo|"
+                          r"fertigungs-?auftrags?|vorgangs?|(?:nr\.?|numer)\s+zlecenia|zlecenie|"
+                          r"ordine\s+(?:di\s+)?produzione|[iİı]ş\s+emr[iİı]|is\s+emri|ordem\s+de\s+produ[çc][ãa]o|"
+                          r"productie(?:nummer|nr)?|"
+                          r"r[eé]f(?:[eé]rence)?|po|ticket)\.?[\s-]*(?:(?:id|no\.?|number|nummer|nr\.?|n[°º]?|#)\s*)?"
+                          r"(?:id\s*)?[#:.]+\s*#?([A-Z0-9][A-Z0-9._/–—-]{2,40})")
+# a job label (a job, docket, job bag, job docket, Auftrag, Druckauftrag, Fertigungsauftrag, Vorgang, N° (de)
+# dossier, Commessa, Ordine di produzione, Opdracht, Productienummer, Nº de trabajo, Ordem de produção, Nr zlecenia,
+# İş Emri: what the shop calls the job), then a proof label (N° BAT too); a reference, order (commande, pedido, ordine,
+# Bestell-Nr.), PO or ticket label is 3 ("Delivery docket" is a delivery note). A job label v1.0.1 did not know that
+# names a number ranks first, right after v1.0.1's own Job label (NEW_JOB_TIER), on a line the page prints with its
+# value (review 108: "Auftrags-Nr.: 24187" is the job over a customer's "Bestell-Nr.: PO-88213", "Docket No." over a die
+# number, "Job Bag No." over an account code); a label naming no number ("Auftrag." ending a sentence, "Vorgang: 250
+# Karten"), and one beside a form's box or over a table's column, where v1.0.1 read no such label, ranks second
+JOB_TIERS = {"job": 1, "jobbag": 1, "jobticket": 1, "jobdocket": 1, "worksorder": 1, "docket": 1, "druckauftrag": 1,
+             "auftrag": 1, "auftrags": 1, "proof": 2}
+NEW_JOB_TIER = 1.5  # (a job label v1.0.1 did not know, naming a number, on a printed line: after v1.0.1's Job label)
+# a number word in a label or just before it: No., Nr., Nummer, Number, Numer, N°, Nº, N., # ("Auftrags-Nr.", "Docket
+# No.", "Productienummer", "N° dossier", "N. commessa"; not "Auftrag." ending a sentence, nor "Vorgang: 250 Karten")
+NUMBER_WORD_RE = re.compile(r"(?i)n[°º]|#|\bn\.|\b(?:no|nr|numer)\b|nummer|number|nr\b")
+LABEL_KIND_RE = re.compile(r"(?P<proof>n[°º]bat)|(?P<job>dossier|commessa|opdracht|trabajo|fertigungsauftrag|vorgang|"
+                           r"zlecen|produzione|emr|ordemdeprodu|productie)")  # (a label of a known kind)
+
+
+def label_kind(word):
+    """A label's word as its kind: "job" for the job labels JOB_TIERS does not name, "proof" for N° BAT."""
+    m = LABEL_KIND_RE.search(word)
+    return word if not m else "proof" if m.group("proof") else "job"
+# what v1.0.1 read, as it read it: a value under one of its labels (with their tiers), a bare code set with hyphens, the
+# dates it set aside. A candidate where v1.0.1 read one, or the very token it read a fragment of ("Job No.: 2026–0042",
+# "HH-24187–02", "CG1042–2"), ranks first; what the next reader adds ranks after every first-rank candidate: a docket,
+# job bag, Auftrag, Bestell-Nr., commande, pedido or ordine label, "Réf.", "Ref.-Nr.", a value v1.0.1 read nothing of
+# ("Job No.: HH–24187", whose "HH" is too short for it; "Order No.: 26.11.0042", which it took for a date), a bare code
+# joined by an en or em dash that v1.0.1 read nothing of
+V101_LABEL_RE = re.compile(r"(?i)\b(job|order|proof|ref(?:erence)?|po|ticket)\s*(?:(?:id|no\.?|number|nr\.?|#)\s*)?"
+                           r"(?:id\s*)?[#:.]+\s*([A-Z0-9][A-Z0-9._/-]{2,40})")
+V101_CODE_RE = re.compile(r"\b([A-Z]{1,6}-?\d{3}[A-Z0-9]{0,40}(?:-[A-Z0-9]{1,8}){0,4})\b")
+V101_DATE_RE = re.compile(r"(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})|\d{4}[./-]\d{1,2}[./-]\d{1,2})$")
+V101_TIERS = {"job": 1, "proof": 2}
+CODE_TIER = 4  # a bare job code ("HH-24187" on its own)
+ROUND_TIER = 5  # a proof round: a number of three digits or fewer under a proof label ("Proof: 003")
+CONTEXT_TIER = 9  # (no candidate: a note that a line holds another labelled number, so a proof round is not the job)
+# a candidate's rank: what v1.0.1 read (its labels, hyphen codes, form fields by name or tooltip), then what the next
+# reader adds (new labels, table columns, form boxes' printed labels, codes joined by an en or em dash), then a proof
+# round
+FIRST, SECOND, LAST = 0, 1, 2
+# a table's job column: its heading names the job with a number word ("JOB NO.", "Docket No.", "Auftrags-Nr.",
+# "Auftragsnummer"); a line-item or colour table's order, reference, PO or ticket column ("Bestell-Nr.", "Ref No.") is
+# no job column, and reads as its cells read
+JOB_HEADER_RE = re.compile(r"(?i)(?:job(?:[ -]?(?:bag|ticket|docket))?|docket|works[ -]?order|druckauftrag|auftrags?)"
+                           r"\.?[ .-]{0,2}(?:no\.?|nr\.?|number|nummer|n[°º]\.?|#)[.:]?")
+# the value under it: one code, a word with a digit ("24187", "HH-24187"), not a description ("5000 room key cards")
+HEADER_VALUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/–—-]{1,40}")
+# a label and a number after it, whatever the label ("Qty: 500", "Dossier: 24187"): seen, a proof round is no job
+LABELLED_NUMBER_RE = re.compile(r"(?i)(?<![\w-])[a-zà-ÿ°º.-]{2,30} ?[:#] ?([^\s\d]{0,40}\d)")
+# A bare code (or a proof label's value) is no candidate only on words on the sheet. A non-job label directly before
+# it, whatever the spaces: a Chip, IC, Material or FSC label ("Chip: NTAG213", "IC Ref.: SLE4442", "Material:
+# MR-7781"; no code with a name after it, "Material: HH-24187 Harbor Hotel" is the job code it is), a die's, cutter's,
+# stock's, colour's, board's or paper's Ref ("Die Ref: DL-2041", "Pantone Ref: 286C"), a date, version or revision
+# label, a tax ID label ("VAT No. GB123456789", "USt-IdNr. DE123456789", "TVA intracom. : FR12345678901", "CIF:
+# B12345678", "NIF", "NIE", "NIPC", "C.F.", "Codice Fiscale", "P.IVA", "Partita IVA"), another document's label (an
+# invoice, delivery note, credit note or packing slip) in label form or before a number with the document's letters
+# ("Invoice No.: 4711", "Invoice INV-24187", "Delivery note DN-118742"; "Invoice HH-24187 Harbor Hotel" is the job), or
+# an item, SKU or article label in label form ("Item: KC-100", "Item No. KC-100", "Art.-Nr. 4711"; "Item HH-24187" is
+# no label form). A full stop right after the word ends a sentence, no label ("white PVC material. HH-24187 artwork").
+# Its first word only (it ends at a space, comma, pipe, slash or semicolon, so "Material: PVC, Job No.: 24187" keeps
+# its job). The
+# first word of the next cell is the label's value only when the label is one: its cell holds the label alone
+# ("Chip:   NTAG213", "Material   MR-7781") or ends with it and its colon ("Our VAT No.:   GB123456789"); a
+# sentence or a description ending in the word ("...on the final material.   HH-24187", "...with NFC chip   HH-24187")
+# sets nothing in the next cell apart. A date or version label's value is one only when it reads as a date or a
+# version, in its cell or the next ("Date:   HH-24187" on a sign-off row and "Version: HH-24187 rev B" are codes). A
+# Job, Order, PO, Ticket or Ref label's value (or a new job or order label's) is the job whatever it is: none of these
+# apply to it.
+NOT_JOB_LABEL_RE = re.compile(r"(?i)\b(?P<word>chip|ic|materials?|fsc|date|version|rev(?:ision)?|vat|ust|tva|iva|btw|"
+                              r"mwst|moms|uid|tax|c\.?i\.?f\.?|n\.?i\.?f\.?|n\.?i\.?e\.?|nipc|c\.f\.|"
+                              r"codice fiscale|p\.\s?iva|partita iva|"
+                              r"(?:die|cutter|stock|pantone|board|paper)(?=[ -]?ref)|"
+                              r"invoice|rechnungs?(?:nummer|nr)?|facture|factura|fattura|"
+                              r"delivery[ -]?note|lieferschein(?:nummer|nr)?|bon de livraison|albar[aá]n|ddt|"
+                              r"packing[ -]?slip|credit[ -]?note|gutschrift)(?:\b|(?<=\.))"
+                              r"(?P<sep>(?:[ -]?(?:(?:ref(?:erence)?|model|type|id|idnr|no|nr|number|nummer|reg|"
+                              r"registration|code|licen[cs]e|intracom(?:munautaire)?)\b|n[°º])\.?)+[ :#]*|"
+                              r"\s*[:#][ :#]*| +|\. {3,})(?P<value>[^\s,;|/]+)")
+# what a date label holds: digits and separators, or a month's name ("06.12.2026", "DEC-2026", "6 Dec")
+DATE_WORD_RE = re.compile(r"(?i)[\d./-]*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[\d./-]*|"
+                          r"[^A-Za-z]*")
+# another document's label (an invoice, a delivery note, a credit note, a packing slip) and the letters that name such a
+# document in its number (INV, RE, RG an invoice; DN, LS, BL, DDT a delivery note; CN a credit note)
+DOCUMENT_WORD_RE = re.compile(r"invoice|rechnung|factur|fattura|delivery|lieferschein|bon de livraison|albar|ddt|"
+                              r"packing|credit|gutschrift")
+DOCUMENT_CODE_RE = re.compile(r"(?:INV|DN|CN|LS|RE|RG|BL|DDT)[-–—]?\d")
+INVOICE_CODE_RE = re.compile(r"INV[-–—]?\d")
+# a name after a value: a capitalised word and the words with it, up to a comma, pipe, slash, column gap or the line's
+# end, holding no colon (" Harbor Hotel"; " Job No.: 24187" is the next label)
+NAME_AFTER_RE = re.compile(r" [A-Z][a-z][^,;|/:#]*?(?= {2,}|[,;|/]|$)")
+NOT_JOB_WORD_RE = re.compile(r"(?i)\b(?:chip|ic|materials?|fsc|vat|tax|item|sku|article|artikel|die|cutter|stock|"
+                             r"pantone|board|paper)[ -]?$")
+ITEM_LABEL_RE = re.compile(r"(?i)\b(?:(?:item|sku|article|artikel)\b *(?:(?:no|nr|number|code|id)\b\.? *)?[:#]|"
+                           r"(?:item|sku|article|artikel|art)\b\.?[ -]?(?:no|nr|number)\b\.?)[ :#]*([^\s,;|/]+)")
+# nor a postal code inside an address: the country's own format ("D-80331", "CH-8001", "A-1010", "PL-00-950",
+# "S-114 55") after a street and number on its line ("Hauptstr. 5, D-80331 München"), or alone on its line with its town
+# (one or two words) right under a street-and-number line. A code with a name after it ("D-24187 Dorint Hotel",
+# "S-24187   Savoy", "CH-24187 Crown Hotel room key cards") is the job code it is.
+POSTAL_RE = re.compile(r"(?:(?:D|F|I|E|FI|FIN|HR)-\d{5}|(?:SK|CZ|S|GR)-\d{3} ?\d{2}|(?:A|CH|B|DK|L|N|H|SLO)-\d{4}|"
+                       r"NL-\d{4}(?: ?[A-Z]{2})?|P-\d{4}(?:-\d{3})?|PL-\d{2}-\d{3})(?= )")
+POSTAL_TOWN_RE = re.compile(r" +[A-ZÀ-Þ][\w'’.-]*(?: [\w'’.-]+)?[ .,]*")
+STREET_RE = re.compile(r"(?i)(?:stra(?:ss|ß)e|str\.|gasse|weg|platz|allee|damm|ufer)\s*\d|"
+                       r"\b(?:rue|avenue|av\.|boulevard|via|viale|piazza|corso|calle|avenida|avda\.?|plaza|paseo|"
+                       r"straat|laan|plein|gade|vej|gatan|ulica|ul\.)\s+\S[^,]{0,30}?\d|"
+                       r"\b\d{1,4}[a-z]?,? (?:rue|avenue|via|calle|chemin|boulevard)\b|"
+                       r"\b\d{1,4}[a-z]?,? [A-Z][\w-]* (?:Street|Road|Lane|Avenue|Drive)\b")
+# nor a code joined by an en or em dash that v1.0.1 read nothing of and that is an all-letter word joined to a year
+# ("SUMMER FEST–2026", "HARBOR HOTEL—2026"; "ACME-2041" set with a hyphen is a code), nor a bare code that is part of a
+# date with a month name ("06–DEC–2026", "06-DEC-2026")
+WORD_YEAR_RE = re.compile(r"[A-Z]{3,}[–—](?:19|20)\d\d")
+MONTH_DATE_RE = re.compile(r"(?:JAN|FEB|MAR|APR|MAY|JUNE?|JULY?|AUG|SEPT?|OCT|NOV|DEC)[-–—](?:19|20)?\d\d")
+# nor an FSC licence code ("FSC C012345", "FSC® MIX C012345", "FSC™ C012345"), or a chip model of a named family set
+# on its own (NTAG213, NTAG424, MIFARE Classic MF1S50, DESFire MF3ICD41, Ultralight MF0UL11, ICODE SL2S2002, EM4100,
+# EM4200, T5577: "NTAG213-24187", "EM4471" and other customer codes are job numbers)
+FSC_CODE_RE = re.compile(r"(?i)\bFSC(?: ?(?:®|™|\(R\)|\(TM\)))?(?:[ :-]{1,3}(?:MIX|RECYCLED|100 ?%))?[ :-]{0,3}"
+                         r"(C\d{6})\b")
+CHIP_MODEL_RE = re.compile(r"(?i)NTAG-?[24]\d\d(?:TT)?|MF1S[57]0[03]?|MF1ICS[57]0|MF0ICU[12]|MF0UL[12]1|MF3ICD[248]1|"
+                           r"SL2S2[016]02|SL2ICS[25][03]|EM-?4(?:100|102|200|305|450)|T-?5577")
+# a value that reads as a real calendar date (30.11.2026, 11/30/2026, 2026-12-06, 6.12.26) is no job number, whatever
+# its label; one only shaped like a date (26.11.0042, 24-11-2187, 31.02.2026) is a code, and is kept
+DATE_RE = re.compile(r"(\d{1,2})([./-])(\d{1,2})\2(\d{4}|\d{2})$|(\d{4})([./-])(\d{1,2})\6(\d{1,2})$")
+# nor is a version or revision mark under a proof label ("Proof: v2.1", "Proof No.: R123", "Proof: R02"), or a bare
+# code marked as one (VERSION_MARK_RE: "v2.1", "Rev.3", "REV-04"); a bare R482 or V100 is a code, and under a Job,
+# Order, PO, Ticket or Ref label a value is never taken for a version ("Job No.: R482", "PO: REV-04" are job numbers)
+VERSION_RE = re.compile(r"(?i)(?:v|ver|version|r|rev|revision)[._–—-]?\d{1,3}(?:\.\d{1,3}){0,3}[a-z]?$")
+VERSION_MARK_RE = re.compile(r"(?i)(?:v(?:er(?:sion)?)?[.–—-]?\d{1,3}(?:\.\d{1,3}){1,3}|rev(?:ision)?[._–—-]\d{1,3}"
+                             r"(?:\.\d{1,3}){0,3})[a-z]?$")
 # a Proof Kit sheet's side panel sets the job as a label over its value: "Proof", a column gap, the job number
 KIT_PROOF_RE = re.compile(r"Proof {3}([A-Z0-9][A-Z0-9._/-]{2,40})(?: {3}|$)")
-JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}-?\d{3}[A-Z0-9]{0,40}(?:-[A-Z0-9]{1,8}){0,4})\b")
+# (a code's letter groups may be joined by dashes before its digits: "HH–KC–24187", "HH-KC-24187" read whole;
+# code_start cuts a word joined by another dash)
+JOB_CODE_RE = re.compile(r"\b([A-Z]{1,6}(?:[-–—][A-Z]{1,6}){0,3}[-–—]?\d{3}[A-Z0-9]{0,40}(?:[-–—][A-Z0-9]{1,8}){0,4})\b")
+
+
+def is_date(value):
+    """Whether a value is a real calendar date: a day and a month (either way round) and a year of two digits or from
+    1900 to 2099, or such a year then a month and a day, with one separator throughout."""
+    m = DATE_RE.match(value)
+    if not m:
+        return False
+    if m.group(5):
+        readings = [(int(m.group(5)), int(m.group(7)), int(m.group(8)))]
+    else:
+        year = int(m.group(4)) + (2000 if len(m.group(4)) == 2 else 0)
+        readings = [(year, int(m.group(3)), int(m.group(1))), (year, int(m.group(1)), int(m.group(3)))]
+    for year, month, day in readings:
+        if 1900 <= year <= 2099:
+            try:
+                datetime.date(year, month, day)
+                return True
+            except ValueError:
+                pass
+    return False
+
+
+def job_value(value):
+    """A value as a job number: trailing punctuation off. An en or em dash joins the part after it only when that part
+    is code-like (capitals and digits, no small letter) and either holds a digit or leads on to another dash or hyphen
+    ("HH–24187", "A–100", "2026–4471", "PS–2610–ALD–01", "HH–KC–24187"); else it ends the value ("24187–HH",
+    "24187–Harbor", "24187—HARBOR HOTEL" and "24187—see notes" are 24187, "2610–ALD" is 2610). Numbers joined by
+    dashes, as many digits each and rising, are a range read as its first number ("4471–4480", "4471–4480–4490" are
+    4471), unless the first is a year from 1990 to 2099 ("2026–4471" is a year and its sequence, kept whole); so is a
+    lettered range, a code and then rising numbers of as many digits ("HH-24187–24190" is HH-24187). A short suffix
+    stays ("HH-24187–02", "CG1042–2", "24187–1"); a year after a job number's digits ends it ("24187–2026" is 24187),
+    and so does a code of letters and a digit, one of its own: a colour build, a format, a product or a chip
+    ("HH-24187—4C", "HH-24187—CR80", "4500012345—NTAG213", "HH-24187–KC-100", "HH-24187–HH-24190" are HH-24187), and
+    after a lettered code a number of four digits or more, a quantity ("HH-24187—5000" is HH-24187; numbers alone
+    stay joined, "482–1187", "4480–4471")."""
+    parts = re.split("([–—])", value.rstrip(".,;:–—"))
+    out = parts[0]
+    for i in range(1, len(parts) - 1, 2):
+        part = parts[i + 1]
+        if re.search(r"\d", out) and re.search(r"\d", part) and (re.search("[A-Z]", part) or (
+                len(part) > 3 and re.search("[A-Z]", out))):
+            break  # (after a job number's digits a code of letters and a digit, "—CR80", "—4C", is one of its own, and
+            # so is a number of four digits or more after a lettered code, "HH-24187—5000"; "482–1187" stays)
+        if not (re.fullmatch(r"[A-Z0-9][A-Z0-9-]*", part) and (re.search(r"\d", part) or "-" in part
+                                                               or i + 2 < len(parts))):
+            break
+        if len(out) - len(out.rstrip("0123456789")) not in (0, 4) and re.fullmatch(r"(?:19|20)\d\d", part):
+            break  # (a year after a job number's digits is its date: "24187–2026" is 24187)
+        out += parts[i] + part
+    numbers = re.split("[–—]", out)
+    if (len(numbers) > 1 and all(n.isdigit() for n in numbers) and len({len(n) for n in numbers}) == 1
+            and all(int(b) > int(a) for a, b in zip(numbers, numbers[1:]))
+            and not (len(numbers[0]) == 4 and 1990 <= int(numbers[0]) <= 2099)):
+        return numbers[0]
+    digits = numbers[0][len(numbers[0].rstrip("0123456789")):]
+    prefix = numbers[0][:len(numbers[0]) - len(digits)]
+    if digits and len(numbers) > 1 and re.search("[A-Z]", prefix):
+        tails = [n[len(prefix):] if n.startswith(prefix) else n for n in numbers[1:]]
+        if all(t.isdigit() and len(t) == len(digits) for t in tails) and \
+                all(int(b) > int(a) for a, b in zip([digits] + tails, tails)):
+            return numbers[0]
+    return out
+
+
+# a word joined by a hyphen before a code's own letter group: four letters or more, or a language's code (an
+# artwork's variant), not initials ("SAMPLE-", "PROOF-", "DE-" before "KL-24187"; "SID-" before "HKC-24187" is the code's)
+HYPHEN_WORD_RE = re.compile(r"(?:[A-Z]{4,6}|DE|EN|FR|IT|ES|NL|PL|PT|TR|DA|SV|NO|FI|CS|HU|RO|EL|RU|ZH|JA|KO)"
+                            r"-(?=[A-Z]+(?:-|$))")  # (head is the token's letters and dashes: "$" is its digits)
+
+
+def code_start(token):
+    """Where the code in a JOB_CODE_RE token starts: a letter group before its digits joins it by a hyphen, or by the
+    very dash that stands before the digits (one code, one dash: "HH–KC–24187", "SID—HKC—24187", "HH-KC-24187"); a
+    word joined by another dash is no part of it ("PROOF—HH-24187", "HOTEL—CG1042" and "PROOF—HH–24187" are HH-24187,
+    CG1042 and HH–24187: a heading word, as a word processor joins it with a closed em dash), and nor is a word joined
+    by a hyphen before the code's letter group, four letters or more or a language's code ("SAMPLE-SF-79416",
+    "PROOF-KL-24187" and "DE-KL-24187" are SF-79416 and KL-24187, as v1.0.1 read them; initials stay:
+    "SID-HKC-24187")."""
+    head = re.match(r"[A-Z–—-]*", token).group()
+    joined = head[-1] if head and head[-1] in "-–—" else ""  # (the dash before the digits; none in "CG1042")
+    start = 0
+    for m in re.finditer("[–—]", head[:len(head) - len(joined)]):
+        if m.group() != joined:
+            start = m.end()
+    m = HYPHEN_WORD_RE.match(head, start)
+    while m:  # (a word joined by a hyphen before the code's own letter group: "SAMPLE-SF-79416" is SF-79416)
+        start = m.end()
+        m = HYPHEN_WORD_RE.match(head, start)
+    return start
+
+
+def not_job_spans(line):
+    """Where a line holds what is never a job number on its words: the value right after a non-job label (a Chip, IC,
+    Material, FSC, date, version, tax or other document's label, an item's, SKU's or article's label in label form),
+    and an FSC licence code: [(start, end)]. A value in the next cell is the label's only when the label is one (its
+    cell holds it alone, or ends with it and its colon); a date or version label's value is one only when it reads as
+    a date or a version."""
+    out, pos = [], 0
+    while True:
+        m = NOT_JOB_LABEL_RE.search(line, pos)
+        if not m:
+            break
+        sep, word, value = m.group("sep"), m.group("word").lower(), m.group("value")
+        gap = GAP_RE.search(sep)
+        holds = True
+        if gap:  # (the value stands in the next cell)
+            cell = max([g.end() for g in GAP_RE.finditer(line, 0, m.start("word"))], default=0)
+            holds = not line[cell:m.start("word")].strip() or bool(re.search("[:#]", sep[:gap.start()]))
+        if holds and word == "date":  # (a date or version label holds a date or a version: "Version: HH-24187 rev
+            holds = bool(DATE_WORD_RE.fullmatch(value))  # B" names the job's version, and the code is read)
+        elif holds and word.startswith(("version", "rev")):
+            holds = bool(VERSION_RE.match(value) or re.fullmatch(r"[\d.]+", value))
+        elif holds and DOCUMENT_WORD_RE.match(word):  # (an invoice's or delivery note's number: in label form, or with
+            holds = bool(re.search("[:#A-Za-z°º]", sep) or DOCUMENT_CODE_RE.match(value))  # the document's letters)
+        elif holds and word in ("chip", "ic", "material", "materials") and NAME_AFTER_RE.match(line, m.end()):
+            holds = False  # (a code with a name after it is the job code it is: "Material: HH-24187 Harbor Hotel")
+        if holds:
+            out.append(m.span("value"))
+        pos = m.end() if holds else m.start("value")  # (a word that is no label here: what follows it is read)
+    return (out + [m.span(1) for m in ITEM_LABEL_RE.finditer(line)] +
+            [m.span(1) for m in FSC_CODE_RE.finditer(line)])
+
+
+def label_matches(line):
+    """JOB_LABEL_RE's matches on a line, label by label: a label whose value is none (no digit: a label left blank
+    before the next one, "Docket:   Job No.: 24187", or a label word ending a sentence, "Danke für Ihren Auftrag.
+    Job Nr.: 24187") gives way to the labels from its value on, so the next label is read."""
+    pos = 0
+    while True:
+        m = JOB_LABEL_RE.search(line, pos)
+        if not m:
+            return
+        yield m
+        value = job_value(m.group(2))
+        pos = m.end() if len(value) >= 3 and re.search(r"\d", value) else m.start(2)
+
+
+HEADERS_MAX = 20  # strings that read as a table's job header looked at on one page
+
+
+def header_lines(runs):
+    """A table's job column read as label and value: a heading that names a job, order, reference, PO or ticket with a
+    number word ("JOB NO.", "Ref No.", "Auftrags-Nr."), set in a row of at least two headings, over the one code (a
+    single word with a digit) that stands under it on the next line down (within two lines of the heading's size)
+    gives "JOB NO: 24187". A heading alone ("JOB" over "5000 room key cards", "TICKET" over "0042"), one without a
+    number word ("Ref" over "KC-100") or one over a description makes no line."""
+    upright = [r for r in runs if abs(r[5] - 1.0) < 0.01 and abs(r[6]) < 0.01]
+    heads = [r for r in upright if JOB_HEADER_RE.fullmatch(tidy(r[7]))][:HEADERS_MAX]
+    out = []
+    for h in heads:
+        if not any(r is not h and abs(r[1] - h[1]) <= 0.5 * h[4] and tidy(r[7]) for r in upright):
+            continue  # (a heading alone: no table's header row)
+        below = [r for r in upright if 0.6 * h[4] < h[1] - r[1] <= 2.2 * h[4] and r[0] < h[2] + h[4] and h[0] - h[4] < r[2]
+                 and tidy(r[7])]
+        if not below:
+            continue
+        top = max(r[1] for r in below)
+        row = [r for r in below if abs(r[1] - top) <= 0.5 * h[4]]
+        value = tidy(row[0][7]) if len(row) == 1 else ""
+        if HEADER_VALUE_RE.fullmatch(value) and re.search(r"\d", value):
+            out.append("%s: %s" % (tidy(h[7]).rstrip(":. "), value))
+    return out[:JOBS_MAX]
+
+
+def is_postal(line, start, end, above):
+    """Whether the bare code at line[start:end] is a postal code inside an address: the country's own format (POSTAL_RE)
+    after a street and number on its line, or with only its town (one or two words) on its line, right under a
+    street-and-number line (above: the line over it, None for none)."""
+    p = POSTAL_RE.match(line, start)
+    if not p or p.end() < end:
+        return False
+    if STREET_RE.search(line[:start]):
+        return True
+    return (above is not None and not line[:start].strip() and POSTAL_TOWN_RE.fullmatch(line, p.end()) is not None
+            and STREET_RE.search(above) is not None)
+
+
+def within_spans(span, spans):
+    return any(span[0] < end and start < span[1] for start, end in spans)
+
+
 # Every Proofscene Proof Kit sheet prints its four headings and a legend of every effect the kit offers, whether the
 # sheet uses it or not; the effects a sheet uses are written beside its numbered lines.
 PROOF_KIT_HEADINGS = ("cut and shape", "shine", "parts", "personalize")
@@ -2094,54 +2411,183 @@ def kit_layout(rows, page):
 
 
 class JobRanker(object):
-    """The job number candidates of a file, page by page in reading order, in five tiers: a Proof Kit sheet's own
-    Proof value (0), a job label (1), a proof label (2), a reference, order, PO or ticket label (3), a bare job code
-    (4). A date is no candidate, nor a proof round (a proof label's value of three digits or fewer). Each tier keeps
-    its first JOBS_MAX values, so what a file can send of them is small whatever it holds."""
+    """The job number candidates of a file, page by page in reading order, each with its rank and tier. First rank,
+    what v1.0.1 read (and the very token it read a fragment of): a Proof Kit sheet's own Proof value (tier 0), a job
+    label (1), a proof label (2), a reference, order, PO or ticket label (3), a bare job code set with hyphens (4), on
+    the page's lines and under a form field's name, tooltip or the label printed before its box. Second rank, what
+    the next reader adds, which is the job only when no first-rank candidate is on the sheet: a docket, job bag,
+    Auftrag, commande, pedido or ordine label and the rest it adds, a labelled value v1.0.1 read nothing of (one it took
+    for a date, "Job No.: HH–24187" whose "HH" was too short for it), a table's job column, a heading over a form box,
+    a bare code joined by an en or em dash that v1.0.1 read nothing of. Last, a
+    proof round (a number of three digits or fewer under a proof label). A Job, Order, PO, Ticket or Ref label's value
+    (or a new job or order label's) is the job whatever it is, but a real calendar date. A proof label's value or a bare
+    code is set aside only on words on the sheet: a non-job label right before it (Chip, IC, Material, FSC, a date,
+    version or tax label, a die's or stock's Ref, an invoice's or delivery note's label in label form or before its
+    letters, an item label in label form; in the next cell only when the label is one), an FSC licence code, a named
+    chip model, a version mark (a
+    proof label's R123 too), a real calendar date, a month date, a postal code inside an address; and a code joined by
+    a dash that v1.0.1 read nothing of when it is a word joined to a year. Each rank's tier keeps its first JOBS_MAX
+    values, so what a file can send of them is small whatever it holds."""
 
     def __init__(self):
-        self.found = ([], [], [], [], [])
+        self.found = {}
+        self.numbers = False  # (a labelled number other than a candidate is on the sheet)
 
-    def add(self, page, lines, kit=False):
-        """The new candidates in one page's lines: [tier, page, k, value, line] each, k the line's place. kit: the page
-        is a Proof Kit sheet, whose side panel's Proof value is the job."""
-        new = []
-        if kit and len(self.found[0]) < JOBS_MAX:
-            for k, line in enumerate(lines):
+    def keep(self, rank, tier, value):
+        """Whether value is new to its rank and tier, which has room for it (it is then kept)."""
+        found = self.found.setdefault((rank, tier), [])
+        if len(found) >= JOBS_MAX or value in found:
+            return False
+        found.append(value)
+        return True
+
+    def add(self, page, lines, kit=False, made=0, above=None, printed=None):
+        """The new candidates in one page's lines: [tier, page, k, value, line, rank] each, k the line's place. kit: the
+        page is a Proof Kit sheet, whose side panel's Proof value is the job. made: how many of the lines, at the end,
+        the check made up (a table's job column read as label and value, a form box under each label printed for it):
+        what they give ranks second. above: the line over each (by default the one before it in lines). printed: the
+        lines the page prints as they are, no form value among them (by default all): a job label v1.0.1 did not know
+        that names a number ranks first there, right after v1.0.1's Job label."""
+        new, mine = [], len(lines) - made
+        if kit:
+            for k, line in enumerate(lines[:mine]):
                 m = KIT_PROOF_RE.match(line)
-                if m and m.group(1) not in self.found[0] and re.search(r"\d", m.group(1)) and \
-                        not DATE_RE.match(m.group(1)):
-                    self.found[0].append(m.group(1))
-                    new.append([0, page, k, m.group(1), line])
-        if any(len(self.found[t]) < JOBS_MAX for t in (1, 2, 3)):
+                if m and re.search(r"\d", m.group(1)) and not is_date(m.group(1)) and self.keep(FIRST, 0, m.group(1)):
+                    new.append([0, page, k, m.group(1), line, FIRST])
+        spans = {}
+        for k, line in enumerate(lines):
+            old = None
+            for m in label_matches(line):
+                word = re.sub(r"[ .-]", "", m.group(1).lower())
+                label = label_kind(word)
+                tier = JOB_TIERS.get(label, 3)
+                value = job_value(m.group(2))
+                if len(value) < 3 or not re.search(r"\d", value) or is_date(value):
+                    continue
+                if label.startswith("r") and NOT_JOB_WORD_RE.search(line[:m.start(1)]):
+                    continue  # ("Chip Ref:", "Material Ref:": the chip's or material's reference, no Ref label)
+                if word == "docket" and re.search(r"(?i)\bdelivery\s+$", line[:m.start(1)]):
+                    continue  # ("Delivery  docket", a column gap or two spaces apart: a delivery note, no label)
+                if label == "proof":  # (a Job, Order, PO, Ticket or Ref label's value is the job whatever it is)
+                    if k not in spans:
+                        spans[k] = not_job_spans(line)
+                    if CHIP_MODEL_RE.fullmatch(value) or VERSION_RE.match(value) or within_spans(m.span(2), spans[k]):
+                        spans[k].append(m.span(2))  # (and no bare code either: "Proof No.: R482" is a version)
+                        continue  # (a chip model, a version mark, a value after a non-job label)
+                if old is None:  # (where v1.0.1's labels read a value on this line, with their tiers)
+                    old = {v.start(2): V101_TIERS.get(v.group(1).lower(), 3) for v in V101_LABEL_RE.finditer(line)
+                           if v101_label(v)} if k < mine else {}
+                rank = FIRST if m.start(2) in old else SECOND
+                if rank == FIRST:
+                    tier = old[m.start(2)]
+                elif (tier == 1 and word != "job" and k < mine and (printed is None or line in printed)
+                      and NUMBER_WORD_RE.search(line[max(0, m.start(1) - 6):m.start(2)])):
+                    rank, tier = FIRST, NEW_JOB_TIER  # (a job label v1.0.1 did not know, naming a number, printed with
+                    # its value: "Docket No.", "Auftrags-Nr.", "Job Bag No."; after v1.0.1's own Job label)
+                if tier == 2 and value.isdigit() and len(value) <= 3:
+                    tier, rank = ROUND_TIER, LAST
+                if self.keep(rank, tier, value):
+                    new.append([tier, page, k, value, line, rank])
+        if not self.numbers:  # (a labelled number that is no candidate: a proof round is then no job)
             for k, line in enumerate(lines):
-                for m in JOB_LABEL_RE.finditer(line):
-                    tier = JOB_TIERS.get(m.group(1).lower(), 3)
-                    value = m.group(2).rstrip(".,;:")
-                    if (len(self.found[tier]) < JOBS_MAX and value not in self.found[tier] and re.search(r"\d", value)
-                            and not DATE_RE.match(value) and not (tier == 2 and value.isdigit() and len(value) <= 3)):
-                        self.found[tier].append(value)
-                        new.append([tier, page, k, value, line])
-        if len(self.found[4]) < JOBS_MAX:
-            for k, line in enumerate(lines):
-                for m in JOB_CODE_RE.finditer(line):
-                    value = m.group(1).rstrip(".,;:")
-                    if (len(self.found[4]) < JOBS_MAX and value not in self.found[4] and re.search(r"[A-Z]", value)
-                            and re.search(r"\d{3}", value) and not DATE_RE.match(value)):
-                        self.found[4].append(value)
-                        new.append([4, page, k, value, line])
+                if k not in spans:
+                    spans[k] = not_job_spans(line)
+                known = [m.span() for m in label_matches(line)]
+                for m in LABELLED_NUMBER_RE.finditer(line):
+                    token = line[m.start(1):].split(" ")[0].rstrip(".,;")
+                    if not (within_spans(m.span(), known) or within_spans(m.span(1), spans[k]) or is_date(token)):
+                        self.numbers = True
+                        new.append([CONTEXT_TIER, page, k, "", line, LAST])
+                        break
+                if self.numbers:
+                    break
+        for k, line in enumerate(lines):
+            if all(len(self.found.get((rank, CODE_TIER), ())) >= JOBS_MAX for rank in (FIRST, SECOND)):
+                break  # (both ranks' bare codes are full: no code a later line holds is kept)
+            old, pos = None, 0
+            while True:
+                m = JOB_CODE_RE.search(line, pos)
+                if not m:
+                    break
+                pos = m.end()
+                start = m.start(1) + code_start(m.group(1))  # (a word joined by another dash is no part of it)
+                token = line[start:m.end(1)]
+                value = job_value(token)
+                if re.match(r"[–—][A-Z][A-Z0-9-]*\d", token[len(value):]):
+                    pos = start + len(value) + 1  # (a code of its own after the job number's dash is read too)
+                second = self.found.get((SECOND, CODE_TIER), ())
+                if value in self.found.get((FIRST, CODE_TIER), ()) and (value in second or len(second) >= JOBS_MAX):
+                    continue  # (kept already at both ranks, or the second is full: no reading of it adds anything)
+                if (not re.search(r"[A-Z]", value) or not re.search(r"\d{3}", value) or is_date(value)
+                        or VERSION_MARK_RE.match(value) or CHIP_MODEL_RE.fullmatch(value)
+                        or (MONTH_DATE_RE.match(value) and re.search(r"\d{1,2}[-–—]$", line[:start]))
+                        or is_postal(line, start, start + len(value),
+                                     above[k] if above is not None else lines[k - 1] if k else None)):
+                    continue
+                if k not in spans:
+                    spans[k] = not_job_spans(line)
+                if within_spans((start, m.end(1)), spans[k]):
+                    continue
+                if old is None:  # (where v1.0.1 read a bare code on this line)
+                    old = [v.span(1) for v in V101_CODE_RE.finditer(line) if v101_code(v.group(1))] if k < mine else []
+                rank = FIRST if any(start <= a and b <= m.end(1) for a, b in old) else SECOND
+                if rank == SECOND and WORD_YEAR_RE.fullmatch(value):
+                    continue  # (a word joined to a year by a dash: "SUMMER FEST–2026")
+                if self.keep(rank, CODE_TIER, value):
+                    new.append([CODE_TIER, page, k, value, line, rank])
         return new
 
 
+def v101_label(m):
+    """Whether v1.0.1 took this label match of V101_LABEL_RE as a candidate."""
+    value = m.group(2).rstrip(".,;:")
+    return (bool(re.search(r"\d", value)) and not V101_DATE_RE.match(value)
+            and not (m.group(1).lower() == "proof" and value.isdigit() and len(value) <= 3))
+
+
+def v101_code(value):
+    """Whether v1.0.1 took this bare code of V101_CODE_RE as a candidate."""
+    value = value.rstrip(".,;:")
+    return bool(re.search(r"[A-Z]", value) and re.search(r"\d{3}", value)) and not V101_DATE_RE.match(value)
+
+
+BOX_MARK = "\u2610"  # (where a form box stands on a line the check searches: a label's value is its box)
+
+
+def unmarked(line):
+    """A searched line as the sheet shows it: no form box's mark."""
+    if BOX_MARK not in line:
+        return line
+    return "   ".join(c for c in (cell.replace(BOX_MARK, "").strip() for cell in GAP_RE.split(line)) if c)
+
+
+def longest_digits(value):
+    """A value's longest run of digits ("24187" in "INV–24187")."""
+    runs = re.findall(r"\d+", value)
+    return max(runs, key=len) if runs else ""
+
+
 def best_jobs(candidates):
-    """The job number and the other references, ranked: tier, then page, then place on the page; with the line and
-    page the first is on."""
+    """The job number and the other references, ranked: rank, then tier (an invoice's bare code, INV, after a code of
+    its rank and tier that holds the same digits: "INV–24187" gives way to "HH–24187"), then page, then place on the
+    page; with the line and page the first is on (as the sheet shows it, no form box's mark). What the next reader
+    adds (second rank) is the job only when nothing v1.0.1 read (first rank) is on the sheet. A proof round is the
+    job only on a sheet with no other number under a label of any kind: else the round is listed among the references
+    and where is None (no job number, no link code)."""
     jobs, where = [], None
-    for tier, page, k, value, line in sorted(candidates, key=lambda c: (c[0], c[1], c[2])):
+    candidates = [list(c[:6]) + [FIRST] * (6 - len(c)) for c in candidates]  # (one without its rank ranks first)
+    codes = {(c[5], longest_digits(c[3])) for c in candidates
+             if c[0] == CODE_TIER and not INVOICE_CODE_RE.match(c[3])}  # (the codes an invoice's code gives way to)
+    ranked = sorted((c for c in candidates if c[0] < CONTEXT_TIER),
+                    key=lambda c: (c[5], c[0], c[0] == CODE_TIER and bool(INVOICE_CODE_RE.match(c[3]))
+                                   and (c[5], longest_digits(c[3])) in codes, c[1], c[2]))
+    if ranked and ranked[0][5] == LAST and any(c[0] == CONTEXT_TIER for c in candidates):
+        return [c[3] for c in ranked if c[3]][:JOBS_MAX], None
+    for tier, page, k, value, line, _ in ranked:
         if value not in jobs:
             jobs.append(value)
             if where is None:
-                where = {"line": line, "page": page}
+                where = {"line": unmarked(line), "page": page}
             if len(jobs) >= JOBS_MAX:
                 break
     return jobs, where
@@ -2186,8 +2632,31 @@ def total(lines):
 
 
 FIELDS_MAX = 200  # form fields read on one page
-FIELD_HIDDEN = 2 | 32  # a widget's /F flags Hidden and NoView (ToggleNoView or not): not shown on the page
+# PDFDocEncoding where it is not Latin-1 (PDF 32000, annex D): 0x18 to 0x1F accents, 0x80 to 0xA0 punctuation, the
+# ligatures and the euro sign; 0x7F, 0x9F and 0xAD are no characters
+PDFDOC = dict(zip(range(0x18, 0x20), (0x2D8, 0x2C7, 0x2C6, 0x2D9, 0x2DD, 0x2DB, 0x2DA, 0x2DC)))
+PDFDOC.update(zip(range(0x80, 0xA1), (0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x192, 0x2044, 0x2039, 0x203A,
+                                      0x2212, 0x2030, 0x201E, 0x201C, 0x201D, 0x2018, 0x2019, 0x201A, 0x2122, 0xFB01,
+                                      0xFB02, 0x141, 0x152, 0x160, 0x178, 0x17D, 0x131, 0x142, 0x153, 0x161, 0x17E,
+                                      None, 0x20AC)))
+PDFDOC.update({0x7F: None, 0xAD: None})
+FIELD_HIDDEN = 2 | 32  # a widget's /F flags Hidden and NoView: not shown on the page
 FIELD_PASSWORD = 1 << 13  # a text field's /Ff flag Password (bit 14): what is typed is not shown
+# the names a form tool gives a field unasked (Acrobat's Text1, "Text Field 3", "undefined_2", LibreOffice's "Text Box
+# 1"), which name nothing: such a field is listed under the label printed over or before its box
+GENERIC_FIELD_RE = re.compile(r"(?i)(?:text|text field|text box|textbox|field|fill|check box|checkbox|dropdown|"
+                              r"combo box|list box|choice|untitled|undefined)[ ._-]*\d*(?:\.\d+)*$")
+
+
+def text_string(value):
+    """A PDF text string as text: UTF-16BE after its byte order mark, UTF-8 after its mark, else PDFDocEncoding."""
+    if not isinstance(value, bytes):
+        return None
+    if value[:2] == b"\xfe\xff":
+        return value[2:].decode("utf-16-be", "replace")
+    if value[:3] == b"\xef\xbb\xbf":
+        return value[3:].decode("utf-8", "replace")
+    return value.decode("latin-1").translate(PDFDOC)
 
 
 def number(value):
@@ -2201,21 +2670,10 @@ def flag(doc, value):
     return int(value) if number(value) else 0
 
 
-def text_string(value):
-    """A PDF text string (UTF-16 with its byte order mark, UTF-8 with its mark, or PDFDocEncoding) as text."""
-    if not isinstance(value, bytes):
-        return None
-    if value[:2] == b"\xfe\xff":
-        return value[2:].decode("utf-16-be", "replace")
-    if value[:3] == b"\xef\xbb\xbf":
-        return value[3:].decode("utf-8", "replace")
-    return value.decode("latin-1")
-
-
-def form_fields(doc, page):
-    """The values typed into a page's text and choice fields (AcroForm widgets in its /Annots; the field's type, value,
-    name and flags may be its parent's), hidden fields and password fields left out: [(rect, name, value)], at most
-    FIELDS_MAX."""
+def form_fields(doc, page, blanks=None):
+    """The values typed into a page's text and choice fields (AcroForm widgets in its /Annots; the field's type,
+    value, names and flags may be its parent's), hidden fields and password fields left out: [(rect, alternate name,
+    name, value)], at most FIELDS_MAX. blanks: a list the boxes left blank are added to (their rects)."""
     out = []
     annots = doc.get(page.get("Annots"))
     if not isinstance(annots, list):
@@ -2226,14 +2684,15 @@ def form_fields(doc, page):
             continue
         if flag(doc, widget.get("F")) & FIELD_HIDDEN:  # (a hidden field, or one not shown on screen)
             continue
-        kind, value, name, secret, node = None, None, None, False, widget
+        kind, value, alt, name, secret, node = None, None, None, None, False, widget
         for _ in range(16):  # (the field's own keys, then its parents')
             if not isinstance(node, dict):
                 break
             kind = kind or doc.get(node.get("FT"))
             if value is None and "V" in node:
                 value = doc.get(node.get("V"))
-            name = name or text_string(doc.get(node.get("TU"))) or text_string(doc.get(node.get("T")))
+            alt = alt or text_string(doc.get(node.get("TU")))
+            name = name or text_string(doc.get(node.get("T")))
             secret = secret or bool(flag(doc, node.get("Ff")) & FIELD_PASSWORD)  # (on the field or any parent)
             node = doc.get(node.get("Parent"))
         if isinstance(node, dict):  # (a tree deeper than the walk: a Password flag may lie above)
@@ -2242,26 +2701,187 @@ def form_fields(doc, page):
             continue
         if isinstance(value, list):  # (a choice field with several chosen)
             value = next((v for v in (doc.get(x) for x in value) if isinstance(v, bytes)), None)
-        text = " ".join((text_string(value) or "").split())[:LINE_MAX]
+        text = " ".join((text_string(value) or "").translate(NORMALISE).split())[:LINE_MAX]
         box = rect(doc, widget.get("Rect"))
         if text and box:
-            out.append((box, " ".join((name or "").split())[:LINE_MAX], text))
+            out.append((box, " ".join((alt or "").split())[:LINE_MAX],
+                        " ".join((name or "").replace("_", " ").split())[:LINE_MAX], text))
+        elif box and blanks is not None and len(blanks) < FIELDS_MAX:
+            blanks.append(box)
         if len(out) >= FIELDS_MAX:
             break
     return out
 
 
+LABEL_WINDOW = 400  # strings looked at for one field's printed label (a label is a few words near its box)
+LABEL_LINES = 8  # baselines read before one field's box, the nearest its value (a label is a line or three)
+LABEL_WORK_MAX = 4000  # strings a page's label search looks at in all (its boxes' windows); past it, a box is listed
+# under its own names (a form has tens of boxes with a few words each; 200 boxes beside 400 strings a page is no form)
+LABELS_SEARCHED = 3  # printed labels a box's value is searched under (its own first), and on one page, LABEL_LINES_MAX
+LABEL_LINES_MAX = 100  # (past it, a box is searched under its own names: the page is read at the cost of its boxes)
+
+
+def label_index(runs):
+    """A page's upright strings by baseline, for printed_label."""
+    upright = sorted((r for r in runs if abs(r[5] - 1.0) < 0.01 and abs(r[6]) < 0.01 and tidy(r[7])),
+                     key=lambda r: r[1])
+    return [r[1] for r in upright], upright
+
+
+def printed_label(box, index, others=()):
+    """The label a form field's box is listed under (printed_labels' first)."""
+    labels = printed_labels(box, index, others)
+    return labels[0] if labels else ""
+
+
+def value_base(box):
+    """The baseline a form field's value is set on in its box (as field_run sets it)."""
+    x0, y0, x1, y1 = box
+    size = max(4.0, min(12.0, 0.7 * (y1 - y0)))
+    return y0 + max(0.0, (y1 - y0 - size) / 2)
+
+
+# (a field whose name or tooltip, or a box whose own label printed before it on its row, is one of these holds no job:
+# Chip, IC, Material, FSC, a tax ID, an item, SKU or article; a heading over a column of boxes never sets one apart)
+NOT_JOB_FIELD_RE = re.compile(r"(?i)(?:chip|ic|material|fsc|vat|ust|tva|iva|btw|mwst|moms|uid|tax|cif|nif|nie|nipc|"
+                              r"item|sku|article|artikel)\b")
+# (a VAT, tax, chip or material label on its row sets apart any box but a job's; an item or FSC label only a box a form
+# tool named on its own, "Text1", with no tooltip)
+STRONG_FIELD_RE = re.compile(r"(?i)(?:chip|ic|material|vat|ust|tva|iva|btw|mwst|moms|uid|tax|cif|nif|nie|nipc)\b")
+# a field named or described as a job, order, PO, ticket or reference ("JobNo", "Order No", "PO", "customerPO", a
+# tooltip "Job reference"), or a box whose own label holds such a word anywhere ("Item / Job No.:", "Article / Order
+# No.:"): its value is the job, whatever else is printed near its box
+FIELD_JOB_RE = re.compile(r"(?:\b|(?<=[a-z])(?=[A-Z]))(?i:job|order|ticket|docket|auftrag|commande|pedido|ordine|"
+                          r"ref(?:erence)?\b)|(?:\b|(?<=[a-z]))PO(?![a-z])|\bpo\b|\bP\.O\.")
+# a column heading over a box that names its job number ("Job number", "Job ref", "Order No.", or "Job", "Order",
+# "PO", "Ticket" alone): it is the box's label, before a row's label to its left ("Item 1:", "Front:")
+JOB_NUMBER_LABEL_RE = re.compile(r"(?i)\b(?:job|order|proof|ref(?:erence)?|po|ticket)\s*(?:no\b|nr\b|number\b|#|id\b|"
+                                 r"ref(?:erence)?\b)|^(?:job|order|po|ticket)\b\W*$")
+
+
+def printed_labels(box, index, others=()):
+    """The labels printed for a form field's box (printed_label_parts' first)."""
+    return printed_label_parts(box, index, others)[0]
+
+
+def printed_label_parts(box, index, others=(), bases=None):
+    """The labels printed for a form field's box, the one it is listed under first; the one set over the box and the
+    one before it on its row ("", none): the words set just before the box
+    on its line (a label set on two lines before it, "Job" over "number:", reads as one), and the words on the nearest
+    line over the box that start within it (from a little before its left edge). The label before the box is its own,
+    unless the one over it is a job number label (a job, order, proof, reference, PO or ticket number, No., Nr., # or
+    ID) and the one before is none (a grid's column "Job number" over the box, its row's "Front:" before it; an "Order
+    form" heading over a box is no label for it). Lines before the box read as one label only when the upper ones end
+    in no colon ("Job" over "number:"); else each line is a label of its own, the first ending in a colon first ("Job
+    No.:" over a hint "(see order)" or another language's "Auftrags-Nr.:"). On a dense form whose boxes are taller than
+    its rows, a line before the box nearer another box's value (others: the page's other boxes; bases: their values'
+    baselines, value_base's, in the same order) is that box's label.
+    A label is a few words, mostly letters."""
+    keys, upright = index
+    x0, y0, x1, y1 = box
+    lo, hi = bisect.bisect_left(keys, y0 - 12), bisect.bisect_right(keys, y1 + 40)
+    if hi - lo > LABEL_WINDOW:
+        return [], "", ""
+    near = upright[lo:hi]
+    over = [r for r in near if y1 - 0.2 * r[4] <= r[1] <= y1 + 2.5 * r[4] and x0 - r[4] <= r[0] < x1]
+    before = [r for r in near if y0 - 0.3 * r[4] <= r[1] <= y1 and r[2] <= x0 + 0.5 * r[4] and x0 - r[2] <= 8 * r[4]]
+    mine = value_base(box)
+    below = above = None  # (the nearest other values under and over this box's, of the boxes its width overlaps)
+    for b, base in zip(others, bases if bases is not None else (value_base(b) for b in others)):
+        if b[0] < x1 and x0 < b[2] and b != box:
+            if base < mine and (below is None or base > below):
+                below = base
+            elif base > mine and (above is None or base < above):
+                above = base
+
+    def nearer_mine(r):  # (no other box's value is nearer this line than this box's: none nearer than those two)
+        d = abs(r[1] - mine)
+        return (below is None or d <= abs(r[1] - below)) and (above is None or d <= abs(r[1] - above))
+    before = [r for r in before if nearer_mine(r)]
+    over_label = before_label = ""
+    if over:
+        low = min(over, key=lambda r: r[1])
+        over_label = words_label(sorted((r for r in over if abs(r[1] - low[1]) <= 0.5 * low[4]), key=lambda r: r[0]))
+    if before:
+        baselines = []  # (each baseline before the box, top to bottom)
+        for r in sorted(before, key=lambda r: -r[1]):
+            if not baselines or abs(baselines[-1][0] - r[1]) > 0.5 * r[4]:
+                baselines.append((r[1], r[4]))
+        if len(baselines) > LABEL_LINES:  # (the work's bound: the lines nearest the box's value)
+            keep = set(sorted(range(len(baselines)), key=lambda i: abs(baselines[i][0] - mine))[:LABEL_LINES])
+            baselines = [b for i, b in enumerate(baselines) if i in keep]
+        lines = []  # (the words on each that run up to the box)
+        for base, size in baselines:
+            i = bisect.bisect_left(keys, base - 0.5 * size, lo, hi)
+            j = bisect.bisect_right(keys, base + 0.5 * size, lo, hi)
+            line = sorted((q for q in upright[i:j] if q[2] <= x0 + 0.5 * q[4]), key=lambda q: q[0])
+            k = len(line) - 1
+            while k > 0 and line[k][0] - line[k - 1][2] <= line[k][4]:
+                k -= 1
+            lines.append((base, size, line[k:]))
+        texts = [words_label(words) for _, _, words in lines]
+        if (1 < len(lines) <= 3 and all(a[0] - b[0] <= 1.6 * a[1] for a, b in zip(lines, lines[1:])) and all(texts)
+                and not any(t.endswith(":") for t in texts[:-1]) and is_label(" ".join(texts).rstrip(":"))):
+            before_labels = [" ".join(texts)]
+        else:  # (one label a line: the first ending in a colon, else the one ending nearest the box, then the rest)
+            ending = max(range(len(lines)), key=lambda i: max(r[2] for r in lines[i][2]))
+            first = next((i for i, t in enumerate(texts) if t.endswith(":")), ending)
+            before_labels = [texts[first]] + [t for i, t in enumerate(texts) if i != first]
+        before_labels = [t for t in before_labels if t]
+        before_label = before_labels[0] if before_labels else ""
+    else:
+        before_labels = []
+    if over_label and before_label and JOB_NUMBER_LABEL_RE.search(over_label) and \
+            not JOB_NUMBER_LABEL_RE.search(before_label):
+        return [over_label] + before_labels, over_label, before_label
+    return (before_labels + [over_label] if over_label else before_labels), over_label, before_label
+
+
+def words_label(words):
+    """Strings on one line, left to right, joined into their words if they read as a label ("Job number"), else ""."""
+    pieces, end = [], None
+    for r in words:
+        pieces.append((r[0] - end if end is not None else 0.0, r[0], r[2], r[4], r[7]))
+        end = r[2] if end is None else max(end, r[2])
+    label = join_cell(pieces)[3] if pieces else ""
+    return label if label and is_label(label.rstrip(":")) else ""
+
+
+def field_name(field, label):
+    """The name a field is listed under: its alternate (user-facing) name, else its own name, unless that is one a
+    form tool gives unasked, then the label printed for it."""
+    _, alt, name, _ = field
+    if alt:
+        return alt
+    if name and not GENERIC_FIELD_RE.match(name):
+        return name
+    return label or name
+
+
 def field_run(field):
     """A form field's value as a run of text where its widget stands, so it reads beside the label printed there."""
-    (x0, y0, x1, y1), name, text = field
+    (x0, y0, x1, y1), _, _, text = field
     size = max(4.0, min(12.0, 0.7 * (y1 - y0)))
-    base = y0 + max(0.0, (y1 - y0 - size) / 2)
-    return (x0 + 2, base, x0 + 2 + 0.5 * size * len(text), base, size, 1.0, 0.0, text)
+    base = value_base(field[0])
+    # (set apart as a word of its own: text printed up to the box's edge never runs into the value typed in it)
+    return (x0 + 2, base, x0 + 2 + 0.5 * size * len(text), base, size, 1.0, 0.0, " " + text)
 
 
-def field_line(field):
+def box_mark(box):
+    """Where a form box with no value on the line stands (a blank box, or one set apart): a mark of its own, so the
+    label printed before it reads as the box's, never as the label of what is printed beyond the box."""
+    size = max(4.0, min(12.0, 0.7 * (box[3] - box[1])))
+    base = value_base(box)
+    return (box[0] + 2, base, box[0] + 2 + 0.5 * size, base, size, 1.0, 0.0, " " + BOX_MARK)
+
+
+def name_words(name):
+    """A field's name as its words: "customerPO" is "customer PO", "PurchaseOrderNo" "Purchase Order No"."""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
+
+
+def field_line(name, text):
     """A form field as a line of sheet_text: its name as the label, then its value."""
-    _, name, text = field
     if not name:
         return text
     return "%s %s" % (name, text) if name.endswith(":") else "%s: %s" % (name, text)
@@ -2374,13 +2994,62 @@ def read_file(path, emit=None):
             pass
         runs, art_runs = reader.runs, reader.artifacts
         reader.runs, reader.artifacts = [], []  # (dropped with this page, before the next is read)
-        fields = []
+        fields, blanks = [], []
         try:
-            fields = form_fields(doc, page)
+            fields = form_fields(doc, page, blanks)
         except (PDFError, ValueError, TypeError, IndexError, RecursionError):
             pass
-        field_runs = [field_run(f) for f in fields]
-        field_lines = [field_line(f) for f in fields]
+        index = label_index(runs + art_runs) if fields else ([], [])
+        field_lines, field_search, field_made, field_runs, marks = [], [], [], [], [box_mark(b) for b in blanks]
+        boxes = [f[0] for f in fields]
+        # (the labels of each box: one search a box's place, the sparsest windows first, within the page's budget; a
+        # window past LABEL_WINDOW is not searched and costs nothing)
+        bases, places, found, work = [value_base(b) for b in boxes], {}, {}, 0
+        for b in boxes:
+            if tuple(b) not in places:
+                places[tuple(b)] = (bisect.bisect_right(index[0], b[3] + 40) - bisect.bisect_left(index[0], b[1] - 12), b)
+        for place, (size, b) in sorted(places.items(), key=lambda p: p[1][0]):
+            work += size if size <= LABEL_WINDOW else 0
+            found[place] = printed_label_parts(b, index, boxes, bases) if work <= LABEL_WORK_MAX else ([], "", "")
+        parts = [found[tuple(f[0])] for f in fields]
+        searched, label_lines = set(), 0
+        for f, (labels, over, before) in zip(fields, parts):  # (listed under one name; searched under its name and
+            # tooltip and each label printed for it). Words over the box are its label only when they hold no digit
+            # (no printed value) and head no column (the next box down has a label of its own), or name a job.
+            (x0, y0, x1, _), under = f[0], None
+            for g, (labels_g, _, _) in zip(fields, parts):
+                below = g is not f and g[0][0] < x1 and x0 < g[0][2] and g[0][3] <= y0
+                if below and (under is None or g[0][3] > under[0][3]):
+                    under = (g[0], labels_g)
+            over_ok = bool(over) and not re.search(r"\d", over) and (
+                under is None or bool(under[1]) or bool(JOB_NUMBER_LABEL_RE.search(over)))
+            listed = [n for n in labels if n != over or over_ok]
+            field_lines.append(field_line(field_name(f, listed[0] if listed else ""), f[3]))
+            own = [n for n in (f[1], f[2]) if n and not GENERIC_FIELD_RE.match(n)]
+            job_named = any(FIELD_JOB_RE.search(n) for n in own + [before])
+            job_heading = bool(over_ok and JOB_NUMBER_LABEL_RE.search(over))  # (a job column's heading over the box)
+            if not (job_named or job_heading) and (any(NOT_JOB_FIELD_RE.match(n) for n in own) or bool(
+                    before) and (STRONG_FIELD_RE.match(before) or not own and NOT_JOB_FIELD_RE.match(before))):
+                marks.append(box_mark(f[0]))  # (its label's value is the box: what stands beyond it is read)
+                continue  # (a field named Chip, IC, Material, FSC, VAT or Item, or a box labelled so on its row: no job)
+            field_runs.append(field_run(f))
+            for n in own:  # (a job field's one-word name, "customerPO", "PurchaseOrderNo", read as its words, second)
+                words = name_words(n)
+                if words != n and FIELD_JOB_RE.search(n) and field_line(words, f[3]) not in field_search + field_made:
+                    field_made.append(field_line(words, f[3]))
+            # (its name, tooltip and the labels printed before its box rank as v1.0.1's reading of a row; a heading
+            # over the box, a column's, ranks second unless the field is named or described as a job, order or PO)
+            labels = [n for n in listed if job_named or n != over][:LABELS_SEARCHED]
+            more = labels[1:] if label_lines < LABEL_LINES_MAX else []  # (a box's name, tooltip and first label
+            for n in [n for n in (f[1], f[2]) if n] + labels[:1] + more:  # always; its others while they last)
+                if field_line(n, f[3]) not in searched:
+                    searched.add(field_line(n, f[3]))
+                    field_search.append(field_line(n, f[3]))
+                    label_lines += n in more
+            if over_ok and not job_named and field_line(over, f[3]) not in field_search + field_made:
+                field_made.append(field_line(over, f[3]))
+        del index
+        headers = header_lines(runs + art_runs)
         rows = layout_rows(runs)
         arts = ["   ".join(c[3] for c in row)[:LINE_MAX] for row in layout_rows(art_runs)][:PAGE_LINES_MAX]
         kit = is_kit_page(rows)
@@ -2410,15 +3079,32 @@ def read_file(path, emit=None):
         # a tagged Word or LibreOffice export) above all of the page's own text first; then the page's text, its
         # artifacts and its form fields laid out together, so each stands where it is (a header under the page's
         # title, an InDesign parent page's labels beside the page's values, a field beside its printed label); then
-        # its artifacts on their own and its fields by name, so that no page is too long for its footer
-        search = text
-        if art_runs or field_runs:
+        # the page's own lines, its artifacts and its fields each on their own, so that every line sheet_text shows
+        # is searched however many rows the page and its artifacts make together
+        # (then, ranked second, the lines the check makes up: a table's job column, a form box under its printed labels)
+        # (a form box with no value there, blank or set apart, stands on its line as a mark: a label's value is its box)
+        search, printed = text, None
+        if art_runs or field_runs or marks:
             top = max((max(r[1], r[3]) for r in runs), default=None)
             above = [r for r in art_runs if top is None or min(r[1], r[3]) > top]
-            search = (row_lines(above) + row_lines(runs + art_runs + field_runs) + row_lines(art_runs)
-                      + field_lines)
+            search = (row_lines(above) + row_lines(runs + art_runs + field_runs + marks) + text + row_lines(art_runs)
+                      + field_search)
+            if fields:  # (the lines the page prints as they are: a job label v1.0.1 did not know ranks with its own
+                printed = set(text) | set(row_lines(art_runs))  # there, not on a line with a form's value)
         del runs, art_runs
-        jobs = ranker.add(i, search, kit)
+        made = headers + field_made
+        # (each line searched once with the line over it: the same line under the same line gives nothing new, so a
+        # page that repeats its lines in its layouts is searched at the cost of its distinct lines)
+        every, lines, above, seen = search + made, [], [], set()
+        for n, line in enumerate(every):
+            over = every[n - 1] if n else None
+            if n < len(search):
+                if (line, over) in seen:
+                    continue
+                seen.add((line, over))
+            lines.append(line)
+            above.append(over)
+        jobs = ranker.add(i, lines, kit, len(made), above, printed)
         arts = within(arts, EMIT_MAX - sent)
         legend = within(legend, EMIT_MAX - sent - total(arts))
         shown_fields = within(field_lines, EMIT_MAX - sent - total(arts) - total(legend))
@@ -2550,7 +3236,9 @@ def assemble(path, head, records, end, lost=None):
     sheet = {}
     # the job number: each page's candidates in reading order (artifacts where they stand), ranked by their label
     jobs, where = best_jobs(candidates)
-    if jobs:
+    if jobs and where is None:  # (a proof round on a sheet with another labelled number: no job number)
+        sheet["other_references"] = jobs[:5]
+    elif jobs:
         sheet["job_number"] = jobs[0]
         sheet["job_number_line"] = where
         if len(jobs) > 1:
@@ -2787,23 +3475,27 @@ def limit_memory(proc, megabytes):
     return job
 
 
+def memory_cap(megabytes):
+    """The hook a Linux worker runs as it starts, before any of its own code: its address space capped (RLIMIT_AS)."""
+    def cap():
+        try:
+            import resource
+            resource.setrlimit(resource.RLIMIT_AS, (megabytes * 1024 * 1024, megabytes * 1024 * 1024))
+        except (ImportError, ValueError, OSError):
+            pass  # (no limit could be set: the meter alone)
+    return cap
+
+
 def start_limited(cmd, megabytes):
-    """Start the worker. On Linux its address space is capped as it starts (RLIMIT_AS); on Windows the parent puts it
-    in a job object (limit_memory) before it reads anything."""
-    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "stdin": subprocess.PIPE}
-    if os.name == "nt":
-        kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW: no console window when run without one
-    elif sys.platform.startswith("linux"):
-        def cap():
-            try:
-                import resource
-                resource.setrlimit(resource.RLIMIT_AS, (megabytes * 1024 * 1024, megabytes * 1024 * 1024))
-            except (ImportError, ValueError, OSError):
-                pass  # (no limit could be set: the meter alone)
-        kwargs["preexec_fn"] = cap
-    # macOS and the BSDs: RLIMIT_AS is not enforced on macOS, and a process there maps gigabytes of shared libraries
-    # (a limit near 1 GB could stop it starting), so no memory limit is set: the in-process meter alone bounds memory
-    return subprocess.Popen(cmd, **kwargs)
+    """Start the worker. On Linux its address space is capped as it starts (RLIMIT_AS); on Windows it starts with no
+    console window and the parent puts it in a job object (limit_memory) before it reads anything. On macOS and the
+    BSDs no memory limit is set: RLIMIT_AS is not enforced on macOS, and a process there maps gigabytes of shared
+    libraries (a limit near 1 GB could stop it starting), so the in-process meter alone bounds memory."""
+    windows = os.name == "nt"
+    flags = 0x08000000 if windows else 0  # CREATE_NO_WINDOW
+    hook = memory_cap(megabytes) if not windows and sys.platform.startswith("linux") else None
+    return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=flags, preexec_fn=hook)
 
 
 def check_limited(path, time_limit=TIME_LIMIT, megabytes=MEMORY_LIMIT_MB):

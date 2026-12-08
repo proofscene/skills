@@ -99,7 +99,8 @@ the proof is being prepared until the 3D proof lands on it. A retry never makes 
 - Every `send --file` answer carries the PDF's `sha256`; keep it with the order. Once the link is live, a retry
   answers `"already_attached": true, "published": true` (exit 0, nothing sent) only with `--expect-sha256` set to
   that stored hash, the same bytes (under any file name), and no `--password`, `--title` or `--client` that
-  differs from the live link's (the password is tried on the link itself: `"password_opens"`).
+  differs from the live link's (the password is tried on the link itself, `"password_opens"`, unless the PDF already
+  differs: no try is spent against the link's lockout).
   Anything else exits 11 with `link_live` and `differs`: `pdf` (no hash, another hash, another file, or a PDF sent by
   `--url`: for the same order there is nothing to do, the link already shows its proof; for a corrected proof,
   delete the live proof in the 3D Proof Studio (`studio_url`) and send it again with the same `--proof-id`, or send

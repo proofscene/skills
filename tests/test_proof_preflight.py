@@ -1,5 +1,6 @@
 """proof_preflight.py: the no-key proof check. Every PDF here is built in memory (the repo holds no PDF); the live test
-reads the hosted sample proof sheet."""
+reads the hosted sample proof sheet. 1.0.4 ships the job-number reader rounds 20 to 31 built (in tools/ until then):
+its tests are these, the parity test holds everything else in the report to v1.0.3's."""
 import json
 import os
 import re
@@ -492,44 +493,6 @@ def test_help_and_version():
 
 
 # ---------------------------------------------------------------- the hosted sample, live
-
-
-def test_the_skill_says_what_uploadable_means_and_to_answer_the_checklist_from_the_text():
-    """Round 13: the check reports facts and the sheet's text; the agent answers the checklist from the text."""
-    body = open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read()
-    flat = " ".join(body.split())
-    assert "`uploadable: true` means Proofscene takes the file as it is (32 MB or less, no password)." in flat
-    assert "Answer each item from `sheet_text`: its `lines`, its `artifacts`" in flat
-    assert "quoting the line that answers it" in flat
-    assert "Tell the person what the check found" in flat and "then only what is genuinely missing" in flat
-    for gone in ("`to_add`", "`sheet.found`", "`carries`", "`empty_fields`", "`unprinted", "`finishes_named`"):
-        assert gone not in flat, gone
-    # the only ready left is a job's status in the API (queued, running, syncing, then ready or error)
-    assert not re.search(r"\bready\b", flat.replace("`ready` or `error`", "").replace("job_not_ready", ""))
-
-
-def test_the_skill_says_how_to_read_a_legend_a_cut_page_and_an_outlined_page():
-    """Review 14 #2, #5 and #6: the kit's legend is not the sheet's effects; text past a cut and an outlined page's
-    empty text never make a block missing; an outlined page is looked at, or its checklist confirmed by the person."""
-    flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
-    assert "set apart as `kit_legend`: it is a key, not the sheet's effects, which are its numbered lines" in flat
-    assert ("A page marked `truncated` was cut where the check stopped reading, and one marked `not_read` (listed in "
-            "`pages_not_read`) was not read (`sheet_text_note` says why): do not report blocks missing from text past "
-            "the cut.") in flat
-    # review 15 #2: one rule for every block, whatever the page holds; review 16 #4: artifacts carry job numbers
-    assert ("A page in `pages_without_text` or `pages_with_little_text` has its words, or most of them, drawn as "
-            "outlines or an image (`text_note`), and a watermark, header or footer the PDF marks as such is set apart "
-            "as `artifacts`: a header or footer there often carries the job number, and `sheet` reads it from there "
-            "too.") in flat
-    assert ("Before telling the person a block is missing, view the page itself if you can read PDFs or images; if "
-            "you cannot, say the check did not find that block in the sheet's text and ask them to confirm it. Never "
-            "call a block missing from `sheet_text` alone.") in flat
-    ref = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "references", "proof-sheets.md"),
-                        encoding="utf-8").read().split())
-    assert "`pages_without_text`" in ref and "`pages_with_little_text`" in ref
-    assert ("Before telling the shop a block is missing, look at the page itself when you can read PDFs or images; "
-            "when you cannot, say the check did not find that block in the sheet's text and ask them to confirm it. A "
-            "block is never missing from `sheet_text` alone") in ref
 
 
 def test_words_and_lines_come_from_where_the_glyphs_land(tmp_path):
@@ -1864,25 +1827,15 @@ def test_objects_inside_object_streams_are_found_when_the_table_is_rebuilt(tmp_p
     assert code == 0 and r["sheet"]["job_number"] == "PS-2612-OBJ-02" and r["repaired"] is True, r
 
 
-def test_the_skill_says_artifacts_answer_the_checklist_too():
-    """Review 17 #9: InDesign marks a parent page's items as artifacts, so a sign-off block on the parent page is in
-    `artifacts`, not `lines`: the checklist is answered from both. Round 19: and from a fillable form's `fields`."""
-    flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
-    assert ("Answer each item from `sheet_text`: its `lines`, its `artifacts` (InDesign sets a parent page's items, "
-            "such as a sign-off block, apart as artifacts) and its `fields` (the values typed into a fillable form, "
-            "each after its field's name), quoting the line that answers it.") in flat
-    ref = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "references", "proof-sheets.md"),
-                        encoding="utf-8").read().split())
-    assert "Answer each checklist item from those lines, the page's `artifacts` and its form `fields`" in ref
     # (what same_as means in each list: test_the_skill_says_what_same_as_means_in_each_list)
 
 
 def test_the_corpus_gate_compares_every_generated_proof_with_its_stored_facts(tmp_path, capsys):
     """Review 17 #8: the gate compared nothing unless it was given a baseline revision, and a new flag was only
-    printed. It compares each generated proof with the facts and flags stored for it (tools/proof_corpus_expected.json,
-    every ordinary case), so a lost fact or a changed flag fails it by default."""
+    printed. It compares each generated proof with the facts and flags stored for it (tools/proof_corpus_expected/,
+    a file for each ordinary case), so a lost fact or a changed flag fails it by default."""
     c = corpus()
-    stored = json.load(open(c.EXPECTED, encoding="utf-8"))
+    stored = c.load_expected(c.EXPECTED)
     assert set(stored) == {name for name, _, _ in c.ORDINARY}
     # (dense230-long-footer is stored truncated: a cut that is meant is in the stored flags, not a failure)
     cases = ["--cases", "header-acrobat-po,raster-one-line,dense230-long-footer", "--work", str(tmp_path / "work")]
@@ -2013,14 +1966,6 @@ def test_a_proof_line_with_a_gap_is_no_job_label_on_other_sheets(tmp_path):
     assert r["sheet"]["job_number"] == "2611/BRM.A", r["sheet"]
 
 
-def test_the_skill_says_what_same_as_means_in_each_list():
-    """Review 18 #4: in page_sizes, same_as means the same size and format only, not the same text."""
-    flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
-    assert ("In `sheet_text` a page marked `same_as` shows the same text as that earlier page; in `page_sizes` (past "
-            "its first 100 pages) `same_as` means the same size and format only.") in flat
-    assert "shows what that earlier page shows" not in flat
-
-
 def test_the_reduced_report_keeps_the_kit_effects(tmp_path):
     """Review 18 #5: the report built from less dropped the kit effects but kept proof_kit true."""
     runs = kit_runs([b"Laser engraving", b"Contactless chip (NFC)"], [b"Laser engraving"])
@@ -2100,12 +2045,15 @@ def test_the_job_number_layout_matrix(tmp_path, cell):
     used (header and footer artifacts where they stand, dense pages of 230 and 650 rows, a page past its 20,000
     characters, a four-panel carton, a header below the body's title, an InDesign template with its labels as
     artifacts and the reverse, a Proof Kit panel, a page with no artifacts, a fillable form with and without printed
-    labels) crossed with every competing body reference (a PO, an order, a ticket, a Ref, a SKU, a VIP-style code, a
-    labelled date, a proof round): each cell's job number, the line it is read from and the other references are
-    stated, and the check gives exactly those. The ranking that satisfies the whole matrix: a Proof Kit panel's Proof
-    value, then a job label, then a proof label, then a reference, order, PO or ticket label, then a bare code; within
-    a tier the page's reading order, a header above the page's own text first, then the page's text and its artifacts
-    laid out together where they stand, then its other artifacts and form fields on their own; a date is no value."""
+    labels; round 20: a footer order number, forms with their labels printed over the boxes, a page whose own text
+    fits but not with its artifacts) crossed with every competing body reference (a PO, an order, a ticket, a Ref, a
+    SKU, a VIP-style code, a labelled date, a plain proof number, a version and a revision mark, an order code shaped
+    like a date): each cell's job number, the line it is read from and the other references are stated, and the check
+    gives exactly those. The ranking that satisfies the whole matrix: a Proof Kit panel's Proof value, then a job
+    label, then a proof label, then a reference, order, PO or ticket label, then a bare code; within a tier the page's
+    reading order, a header above the page's own text first, then the page's text and its artifacts laid out together
+    where they stand, then its own lines, its other artifacts and its form fields on their own; a real calendar date
+    and a version or revision mark are no value."""
     name, make, job, job_line, others = next(c for c in MATRIX if c[0] == cell)
     mod = preflight()
     path = write(tmp_path, "cell.pdf", make())
@@ -2183,6 +2131,65 @@ def test_the_corpus_gate_compares_the_other_references_and_the_job_line(tmp_path
         monkeypatch.setattr(c, "matrix_cells", lambda wrong=wrong: wrong)  # (a cell stated wrongly: the gate fails it)
         assert c.main(["--matrix", "--cases", "parent-labels+po", "--work", str(tmp_path / "work")]) == 1
         assert ", stated (" in capsys.readouterr().out
+
+
+def test_the_skill_says_what_uploadable_means_and_to_answer_the_checklist_from_the_text():
+    """Round 13: the check reports facts and the sheet's text; the agent answers the checklist from the text."""
+    body = open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read()
+    flat = " ".join(body.split())
+    assert "`uploadable: true` means Proofscene takes the file as it is (32 MB or less, no password)." in flat
+    assert "Answer each item from `sheet_text`: its `lines`, its `artifacts`" in flat
+    assert "quoting the line that answers it" in flat
+    assert "Tell the person what the check found" in flat and "then only what is genuinely missing" in flat
+    for gone in ("`to_add`", "`sheet.found`", "`carries`", "`empty_fields`", "`unprinted", "`finishes_named`"):
+        assert gone not in flat, gone
+    # the only ready left is a job's status in the API (queued, running, syncing, then ready or error)
+    assert not re.search(r"\bready\b", flat.replace("`ready` or `error`", "").replace("job_not_ready", ""))
+
+
+def test_the_skill_says_how_to_read_a_legend_a_cut_page_and_an_outlined_page():
+    """Review 14 #2, #5 and #6: the kit's legend is not the sheet's effects; text past a cut and an outlined page's
+    empty text never make a block missing; an outlined page is looked at, or its checklist confirmed by the person."""
+    flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
+    assert "set apart as `kit_legend`: it is a key, not the sheet's effects, which are its numbered lines" in flat
+    assert ("A page marked `truncated` was cut where the check stopped reading, and one marked `not_read` (listed in "
+            "`pages_not_read`) was not read (`sheet_text_note` says why): do not report blocks missing from text past "
+            "the cut.") in flat
+    # review 15 #2: one rule for every block, whatever the page holds; review 16 #4: artifacts carry job numbers
+    assert ("A page in `pages_without_text` or `pages_with_little_text` has its words, or most of them, drawn as "
+            "outlines or an image (`text_note`), and a watermark, header or footer the PDF marks as such is set apart "
+            "as `artifacts`: a header or footer there often carries the job number, and `sheet` reads it from there "
+            "too.") in flat
+    assert ("Before telling the person a block is missing, view the page itself if you can read PDFs or images; if "
+            "you cannot, say the check did not find that block in the sheet's text and ask them to confirm it. Never "
+            "call a block missing from `sheet_text` alone.") in flat
+    ref = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "references", "proof-sheets.md"),
+                        encoding="utf-8").read().split())
+    assert "`pages_without_text`" in ref and "`pages_with_little_text`" in ref
+    assert ("Before telling the shop a block is missing, look at the page itself when you can read PDFs or images; "
+            "when you cannot, say the check did not find that block in the sheet's text and ask them to confirm it. A "
+            "block is never missing from `sheet_text` alone") in ref
+
+
+def test_the_skill_says_artifacts_answer_the_checklist_too():
+    """Review 17 #9: InDesign marks a parent page's items as artifacts, so a sign-off block on the parent page is in
+    `artifacts`, not `lines`: the checklist is answered from both. Round 19: and from a fillable form's `fields`."""
+    flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
+    assert ("Answer each item from `sheet_text`: its `lines`, its `artifacts` (InDesign sets a parent page's items, "
+            "such as a sign-off block, apart as artifacts) and its `fields` (the values typed into a fillable form, "
+            "each after its field's name), quoting the line that answers it.") in flat
+    ref = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "references", "proof-sheets.md"),
+                        encoding="utf-8").read().split())
+    assert "Answer each checklist item from those lines, the page's `artifacts` and its form `fields`" in ref
+    # (what same_as means in each list: test_the_skill_says_what_same_as_means_in_each_list)
+
+
+def test_the_skill_says_what_same_as_means_in_each_list():
+    """Review 18 #4: in page_sizes, same_as means the same size and format only, not the same text."""
+    flat = " ".join(open(os.path.join(SKILLS, "print-proof-to-3d", "SKILL.md"), encoding="utf-8").read().split())
+    assert ("In `sheet_text` a page marked `same_as` shows the same text as that earlier page; in `page_sizes` (past "
+            "its first 100 pages) `same_as` means the same size and format only.") in flat
+    assert "shows what that earlier page shows" not in flat
 
 
 # ---------------------------------------------------------------- 1.0.2: hidden and password form fields stay private
@@ -2285,9 +2292,10 @@ def test_a_visible_field_with_a_toggle_noview_flag_alone_is_still_read(tmp_path)
     assert r["sheet_text"][0].get("fields") == ["Job No: 24187"] and r["sheet"]["job_number"] == "24187", r
 
 
-# ---------------------------------------------------------------- 1.0.2 reads job numbers as v1.0.1 did
+# ---------------------------------------------------------------- 1.0.4: the report is v1.0.3's but for the job number
 
-V101 = "422079e"  # v1.0.1: 1.0.2 ships its job-number search unchanged
+V103 = "v1.0.3"  # the release before the job-number reader shipped: every later round is held to it
+JOB_KEYS = ("job_number", "job_number_line", "link_code", "other_references")
 
 
 def git_show(rev, rel):
@@ -2296,109 +2304,121 @@ def git_show(rev, rel):
 
 
 @pytest.fixture(scope="module")
-def v101_and_now(tmp_path_factory):
-    """v1.0.1's check (from git) and this one, each loaded in this process."""
+def v103_and_now(tmp_path_factory):
+    """v1.0.3's check (from git) and this one, each loaded in this process."""
     import importlib.util
-    if subprocess.run(["git", "-C", os.path.dirname(SKILLS), "cat-file", "-e", V101 + "^{commit}"],
+    if subprocess.run(["git", "-C", os.path.dirname(SKILLS), "rev-parse", "-q", "--verify", V103 + "^{commit}"],
                       capture_output=True).returncode:
-        pytest.skip("v1.0.1 is not in this checkout (a shallow clone)")
-    folder = tmp_path_factory.mktemp("v101")
+        pytest.skip("v1.0.3 is not in this checkout (a shallow clone, or no tags)")
+    folder = tmp_path_factory.mktemp("v103")
     for name in ("proof_preflight.py", "proofscene_proof.py"):
-        (folder / name).write_bytes(git_show(V101, "skills/print-proof-to-3d/scripts/" + name))
+        (folder / name).write_bytes(git_show(V103, "skills/print-proof-to-3d/scripts/" + name))
     mods = []
-    for name, path in (("proof_preflight_v101", str(folder / "proof_preflight.py")), ("proof_preflight_now", SCRIPT)):
+    for name, path in (("proof_preflight_v103", str(folder / "proof_preflight.py")), ("proof_preflight_now", SCRIPT)):
         spec = importlib.util.spec_from_file_location(name, path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         mods.append(mod)
-    assert mods[0].VERSION == "1.0.1" and mods[1].VERSION == "1.0.3"
+    assert mods[0].VERSION == "1.0.3"
     return mods
 
 
-def job_reading(mod, path):
-    """(job_number, link_code, other_references) of one check in this process, and the form field values it read."""
-    seen, real = [], mod.form_fields
-
-    def spy(doc, page):
-        out = real(doc, page)
-        seen.extend(f[-1] for f in out)
-        return out
-    mod.form_fields = spy
-    try:
-        sheet = mod.check(str(path))[0].get("sheet", {})
-    finally:
-        mod.form_fields = real
-    return (sheet.get("job_number"), sheet.get("link_code"), sheet.get("other_references", [])), set(seen)
+def but_the_job_number(report):
+    """A report without what the job-number reader decides: the job number, its line, the link code, the other
+    references, the --slug of the next commands (the link code) and their script's path (the check's folder), and
+    the form fields' names (a field a form tool named is listed under the label printed for it). Each page's form values
+    are kept, sorted, as their letters and digits (v1.0.3 read a value's bytes as Latin-1; 1.0.4 reads them as
+    PDFDocEncoding, the PDF's rule, so "REV–04" is no longer "REV 04")."""
+    report = json.loads(json.dumps(report))
+    for key in JOB_KEYS:
+        report.get("sheet", {}).pop(key, None)
+    step = report.get("next") or {}
+    if isinstance(step.get("with_key"), list):  # (python, the script, then its arguments: the slug left out)
+        args = step["with_key"][2:]
+        if "--slug" in args:
+            del args[args.index("--slug"):args.index("--slug") + 2]
+        step["with_key"] = args
+    step.pop("with_key_shell", None)  # (the same command for the shell, with the script's path)
+    for page in report.get("sheet_text", []):
+        if "fields" in page:
+            page["fields"] = sorted(" ".join(re.findall(r"[A-Za-z0-9]+", line.rsplit(": ", 1)[-1]))
+                                    for line in page["fields"])
+    return report
 
 
 def parity_sheets(source):
-    """(name, PDF bytes) of one set: the corpus gates' generated proofs, their job-number matrices, a sixth of the
-    differential's 2,400 sheets, or the private-field forms."""
-    tools = os.path.join(os.path.dirname(SKILLS), "tools")
-    if tools not in sys.path:
-        sys.path.insert(0, tools)
-    import proof_corpus
-    import proof_corpus_next
+    """(name, PDF bytes, the job it states or None, the job values it holds) of one set: the gate's generated proofs,
+    its job-number matrix, a sixth of the differential's 2,400 sheets, or the private-field forms."""
+    c = corpus()
     if source == "corpus":
-        names = set()
-        for c in (proof_corpus, proof_corpus_next):
-            for name, _, make in c.ORDINARY:
-                if name not in names:
-                    names.add(name)
-                    yield name, make()
+        for name, _, make in c.ORDINARY:
+            yield name, make(), None, set()
     elif source == "matrix":
-        for c in (proof_corpus, proof_corpus_next):
-            for name, make, _, _, _ in c.matrix_cells():
-                yield c.__name__ + ":" + name, make()
+        for name, make, job, _, _ in c.matrix_cells():
+            yield name, make(), job, set()
     elif source.startswith("differential"):
         import proof_differential as d
         part = int(source[-1])
         for i in range(400 * part, 400 * (part + 1)):
-            yield "case-%05d" % i, d.case_pdf(d.make_case(i, 21))
+            case = d.make_case(i, 21)
+            known = {e.read() for e in d.case_elements(case) if e.family in d.JOB_FAMILIES and e.read()}
+            yield "case-%05d" % i, d.case_pdf(case), None, known
     else:
         for kind in sorted(PRIVATE_FIELDS):
             for visible in (True, False):
-                yield "%s-%s" % (kind, visible), private_form(kind, visible)
+                yield "%s-%s" % (kind, visible), private_form(kind, visible), "24187" if visible else None, set()
 
 
 @pytest.mark.parametrize("source", ["corpus", "matrix"] + ["differential%d" % k for k in range(6)] + ["private"])
-def test_the_job_number_link_code_and_references_are_v1_0_1s(tmp_path, v101_and_now, source):
-    """1.0.2 ships v1.0.1's job-number search: on every generated proof of the corpus gates (tools/proof_corpus.py
-    and the next reader's tools/proof_corpus_next.py), every cell of both job-number matrices and the differential's
-    2,400 sheets (tools/proof_differential.py), the job number, link code and other references are v1.0.1's exactly.
-    The one exception is a sheet where v1.0.1 printed a hidden or password field's value: there 1.0.2 prints none of
-    it (the private-field forms, each such a sheet, show the exception is taken only there)."""
-    old_mod, now_mod = v101_and_now
+def test_the_report_is_v1_0_3s_but_for_the_job_number(tmp_path, v103_and_now, source):
+    """1.0.4 ships the job-number reader rounds 20 to 31 built (in tools/ until then; v1.0.3 read job numbers as
+    v1.0.0 did). On every generated proof of the gate (tools/proof_corpus.py), every cell of its job-number matrix,
+    the differential's 2,400 sheets (tools/proof_differential.py) and the private-field forms, everything the report
+    says but the job number (its line, the link code, the other references, the send command's --slug) and the names
+    form fields are listed under is v1.0.3's exactly: page sizes, faces, fonts, to_fix, uploadable, the checklist, the
+    sheet's lines, artifacts and form values, its flags. The job number regresses nowhere: where v1.0.3 reads the
+    job a matrix cell states, or a Job, Docket or Auftrag value of a differential sheet, this check reads the same;
+    and no private field's value or name appears in either report."""
+    old_mod, now_mod = v103_and_now
     path = tmp_path / "sheet.pdf"
-    differ, private_sheets, count, jobs = [], 0, 0, 0
-    for name, data in parity_sheets(source):
+    differ, lost, count, held, gained = [], [], 0, 0, 0
+    for name, data, stated, known in parity_sheets(source):
         path.write_bytes(data)
-        old, old_values = job_reading(old_mod, path)
-        now, now_values = job_reading(now_mod, path)
+        old, now = old_mod.check(str(path))[0], now_mod.check(str(path))[0]
         count += 1
-        jobs += old[0] is not None
-        hidden = old_values - now_values  # (values v1.0.1 read that 1.0.2 holds private)
-        printed = [v for v in [old[0]] + list(old[2]) if v and any(v in h for h in hidden)]
-        if printed:
-            private_sheets += 1
-            assert not any(v and any(v in h for h in hidden) for v in [now[0], now[1]] + list(now[2])), (name, now)
-        elif old != now:
-            differ.append((name, old, now))
+        if but_the_job_number(old) != but_the_job_number(now):
+            differ.append(name)
+        old_job, now_job = old.get("sheet", {}).get("job_number"), now.get("sheet", {}).get("job_number")
+        right = (stated,) if stated else tuple(known) if old_job in known else ()
+        if right and old_job in right:
+            held += 1
+            if now_job != old_job:
+                lost.append((name, old_job, now_job))
+        gained += bool(stated) and old_job != stated and now_job == stated
+        if source == "private":
+            for report in (old, now):
+                text = json.dumps(report)
+                assert SECRET not in text and "Internal ref" not in text and "Portal password" not in text, name
     path.unlink()
     assert not differ, (len(differ), differ[:10])
-    assert count >= {"corpus": 20, "matrix": 1400, "private": 2 * len(PRIVATE_FIELDS)}.get(source, 400), count
-    assert jobs * 4 >= count * 3, (jobs, count)  # (most sheets have a job number to compare)
-    assert private_sheets == (2 * len(PRIVATE_FIELDS) if source == "private" else 0), private_sheets
+    assert not lost, (len(lost), lost[:10])
+    assert count >= {"corpus": 20, "matrix": 1200, "private": 2 * len(PRIVATE_FIELDS)}.get(source, 400), count
+    if source in ("matrix", "private"):
+        assert held * 4 >= count, (held, count)  # (many cells hold a job v1.0.3 reads to hold this check to)
+    elif source != "corpus":
+        assert held * 8 >= count, (held, count)  # (a sheet holds a Job, Docket or Auftrag value v1.0.3 reads 1 in 5)
+    if source == "matrix":
+        assert gained >= 100, gained  # (and the reader reads cells v1.0.3 did not: rounds 20 to 31)
 
 
-def test_the_shipped_checks_gate_tests_the_shipped_check():
-    """1.0.2: tools/proof_corpus.py and its stored facts gate the skill's check; the next job-number reader in tools/
-    has its own gate (tools/proof_corpus_next.py) and differential, which test it and never the skill's."""
+def test_the_gate_and_the_differential_test_the_skills_check():
+    """1.0.4: tools/ holds no second reader. tools/proof_corpus.py (with its stored facts) and tools/proof_differential.py
+    test the skill's check, and the differential reads it against v1.0.3 from git, the baseline later rounds are held
+    to."""
     c = corpus()
     tools = os.path.join(os.path.dirname(SKILLS), "tools")
-    import proof_corpus_next
     import proof_differential
-    assert os.path.samefile(c.CHECK, SCRIPT) and c.EXPECTED.endswith("proof_corpus_expected.json")
-    for other in (proof_corpus_next.CHECK, proof_differential.CHECK):
-        assert os.path.samefile(other, os.path.join(tools, "proof_preflight_next.py")), other
-    assert proof_corpus_next.EXPECTED == os.path.join(tools, "proof_corpus_next_expected")
+    assert os.path.samefile(c.CHECK, SCRIPT) and os.path.samefile(proof_differential.CHECK, SCRIPT)
+    assert c.EXPECTED == os.path.join(tools, "proof_corpus_expected") and os.path.isdir(c.EXPECTED)
+    assert proof_differential.BASE == V103
+    assert not [n for n in os.listdir(tools) if n.endswith(".py") and "next" in n]

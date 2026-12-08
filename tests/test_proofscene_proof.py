@@ -895,6 +895,31 @@ def test_a_send_retry_with_another_password_is_not_taken_for_the_live_link(run, 
     assert not any(t[2] for t in tries) and len(api.state.jobs) == 1
 
 
+def test_a_send_retry_with_another_pdf_spends_no_password_try_on_the_live_link(run, api, PDF, tmp_path):
+    """Review 114: a retry whose PDF differs from the live link's is answered already (exit 11, link_live, "pdf"), yet
+    its password was still tried on the link, spending one of the viewer's tries (20 wrong a quarter hour lock the
+    link). With the PDF known to differ, the password is not tried: password_opens is null and differs names the pdf."""
+    pid = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url).json["proof"]["id"]
+    s = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
+            key="k_ok", base=api.url)
+    assert s.code == 0 and s.json["proof"]["protected"] is True
+    corrected = tmp_path / "v2.pdf"
+    corrected.write_bytes(minimal_pdf("Sample proof, corrected"))
+    before = len(password_tries(api))
+    for extra in (["--expect-sha256", s.json["sha256"]], []):  # (another file under the first hash, and no hash)
+        other = run("proofscene_proof", "send", "--file", corrected, "--proof-id", pid, "--publish", "--password",
+                    "other-pass", *extra, *FAST, key="k_ok", base=api.url)
+        assert other.code == 11 and other.json["error"] == "link_live" and other.json["differs"] == ["pdf"], other.out
+        assert other.json["password_opens"] is None and "password" not in other.json["message"].lower(), other.out
+    assert len(password_tries(api)) == before, password_tries(api)
+    # a link that says it has no password differs in its password too, known without a try
+    open_pid, _ = live_link(run, api, PDF)
+    other = run("proofscene_proof", "send", "--file", corrected, "--proof-id", open_pid, "--publish", "--password",
+                "harbor", *FAST, key="k_ok", base=api.url)
+    assert other.code == 11 and other.json["differs"] == ["pdf", "password"], other.out
+    assert other.json["password_opens"] is False and len(password_tries(api)) == before, other.out
+
+
 def test_a_reserve_retry_with_another_password_does_not_reuse_the_live_link(run, api, PDF):
     pid = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url).json["proof"]["id"]
     assert run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--password", "harbor", *FAST,
