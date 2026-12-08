@@ -3174,9 +3174,10 @@ def _drawing_key(data, ext):
             dropped = {"id", "role", "focusable", "tabindex", "lang", "version"} | (set() if styled else {"class"})
 
             def norm(value):
-                # (the style scope is a hash of the whole file, ids and titles included: it is not what it shows)
-                value = svg_sanitize._SCOPE_TOKEN_RE.sub("ps-scope", value)
-                return re.sub(r"#([\w.:-]+)", lambda m: "#" + names.get(m.group(1), m.group(1)), value)
+                # (an id is named by its place first, as written, scope and all; then the style scope, a hash of the
+                # whole file with its ids and titles, which is not what it shows)
+                value = re.sub(r"#([\w.:-]+)", lambda m: "#" + names.get(m.group(1), m.group(1)), value)
+                return svg_sanitize._SCOPE_TOKEN_RE.sub("ps-scope", value)
 
             def attrs(el):
                 return tuple(sorted((svg_sanitize._split(k)[1], norm(v)) for k, v in el.attrib.items()

@@ -1,11 +1,11 @@
 # Changelog
 
-## 1.0.3 (2026-12-07)
+## 1.0.3 (2026-12-08)
 
 - **company-logo-finder**: every logo is ready to inline beside any other. A logo's classes and ids are renamed for
   it, so logos that share names such as `.st0` or Illustrator's `SVGID_1_` gradient keep their own colors and
   gradients side by side, and its other rules reach only its own drawing (the shapes a `<use>` draws included), so the
-  page's own elements keep their styles. On its own, each of the 371 SVG files of the test corpus draws exactly as in
+  page's own elements keep their styles. On its own, each of the 697 SVG files of the test corpora draws exactly as in
   1.0.2 in Chromium, Firefox, WebKit and both of ImageMagick's SVG readers, and a clean logo cleaned again stays as
   it is. Inlined, a logo keeps its place in the page: a fixed, sticky or absolute position and a z-index are left to
   the page (a hidden sprite sheet keeps its absolute position), as are the page-wide names of counters, anchors, view

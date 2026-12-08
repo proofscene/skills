@@ -12,7 +12,8 @@ the file is renamed with a suffix from a hash of the clean file (.st0 is .st0-ps
 attributes and its rules alike), a rule that styles by type, id or attribute is held to the file's root and what it
 holds, :root means that root, and @keyframes names carry the same suffix. So `.st0`, `path` or `body` in one logo
 never reaches the page or another logo beside it. Declarations that would lift the logo's box out of its place in the
-page (position, its offsets, z-index) or join the page's counters, anchors or view transitions by name are removed.
+page (fixed or sticky position, absolute on a root that has a size, z-index) or join the page's counters, anchors or
+view transitions by name are removed; relative and static position keep their offsets, as the logo draws on its own.
 
 find_logo.py and svg_recolor.py use this module; it also runs on its own:
 

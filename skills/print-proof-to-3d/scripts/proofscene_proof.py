@@ -76,7 +76,7 @@ EPILOG = """exit codes:
       command without --password
   12  404 not found
   13  400, 411, 415 or 422 refused (the message says why)
-  14  502 or 503: try again in a minute; or a password that could not be tried on the live link just then (no
+  14  502, 503 or 504: try again in a minute; or a password that could not be tried on the live link just then (no
       answer, a 5xx or a pause after many tries: password_untried): run the "next" command, the same command, again
       in a few minutes
 

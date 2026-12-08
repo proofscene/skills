@@ -1308,6 +1308,19 @@ def test_the_same_logo_twice_is_one_drawing_whatever_its_scope():
     assert a != b and fl._drawing_key(a, "svg") == fl._drawing_key(b, "svg")
 
 
+def test_the_same_logo_twice_with_its_own_ids_is_one_drawing():
+    # review114 #1: a header logo and its JSON-LD copy (React useId, SVGO prefixIds, Figma clip0_...) name their
+    # gradient apart; once each id carries its file's scope, a url(#) to it is still the same drawing
+    svg = (SVG_HEAD + '<defs><linearGradient id="%s"><stop offset="0" stop-color="#e31837"/>'
+           '<stop offset="1" stop-color="#1a1a1a"/></linearGradient><clipPath id="%s"><rect width="9" height="9"/>'
+           '</clipPath></defs><path fill="url(#%s)" clip-path="url(#%s)" d="M0 0h9v9H0z"/></svg>')
+    a, b = (fl.clean_svg((svg % (g, c, g, c)).encode())[0] for g, c in (("hdr-g", "clip0_1_2"), (":r1:", "clip0_9_9")))
+    assert a != b and fl._drawing_key(a, "svg") == fl._drawing_key(b, "svg")
+    # a different gradient is still another picture
+    other = fl.clean_svg((svg % ("hdr-g", "clip0_1_2", "hdr-g", "clip0_1_2")).replace("#e31837", "#0055a4").encode())[0]
+    assert fl._drawing_key(other, "svg") != fl._drawing_key(a, "svg")
+
+
 def test_cleaning_a_file_sized_by_width_and_height_twice_keeps_its_scope():
     svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.a{fill:#123456}</style>'
            '<rect class="a" width="10" height="10"/></svg>')
