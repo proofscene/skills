@@ -3002,8 +3002,8 @@ def test_a_text1_box_labelled_item_is_still_set_apart(tmp_path):
 
 @pytest.mark.parametrize("rows, job, others", [
     # what 1.0.2 adds ranks after every candidate kind v1.0.1 read
-    # (round 31, review 108 #3: a job label v1.0.1 did not know, Docket or Auftrag, ranks with v1.0.1's own)
-    (["PROOF", "Docket: 55123", "Order No.: 118742", "Qty: 1000"], "55123", ["118742"]),
+    (["PROOF", "Docket: 55123", "Order No.: 118742", "Qty: 1000"], "118742", ["55123"]),
+    # (round 31, review 108 #3: a job label v1.0.1 did not know that names a number ranks first, after v1.0.1's Job)
     (["PROOF", "Auftrags-Nr.: 31191", "HH-24187 Harbor Hotel"], "31191", ["HH-24187"]),
     (["PROOF", cols26("JOB NO.", "CUSTOMER", "DATE"), cols26("31192", "Harbor Hotel", "30.11.2026"),
       "Customer PO: 4500012345"], "4500012345", ["31192"]),
@@ -3594,8 +3594,12 @@ def test_a_lone_job_code_after_a_document_word_or_before_its_name_is_read(tmp_pa
     ("DE-KL-24187   Kestrel Lodge (German version)", "KL-24187"), ("PROOF-PG-75473   Politechnika", "PG-75473"),
     ("PROOF-SID-HKC-24187   Kestrel Lodge", "SID-HKC-24187"),
     # (initials joined to a code's own letters stay whole, as round 25 read them)
-    ("SID-HKC-24187   Kestrel Lodge", "SID-HKC-24187"), ("HH-KC-2418   Harbor Hotel", "HH-KC-2418")],
-    ids=["sample", "proof", "language", "proof-pg", "word-then-initials", "initials", "initials-two"])
+    ("SID-HKC-24187   Kestrel Lodge", "SID-HKC-24187"), ("HH-KC-2418   Harbor Hotel", "HH-KC-2418"),
+    # (and before letters that touch the digits, as v1.0.1 read them: found by the round's fresh review)
+    ("SAMPLE-SF79416   Seabreeze Ferries", "SF79416"), ("DE-KL24187   Kestrel Lodge", "KL24187"),
+    ("PROOF-HH24187   Harbor Hotel", "HH24187"), ("SID-HKC24187   Kestrel Lodge", "SID-HKC24187")],
+    ids=["sample", "proof", "language", "proof-pg", "word-then-initials", "initials", "initials-two", "sample-joined",
+         "language-joined", "proof-joined", "initials-joined"])
 def test_a_word_joined_by_a_hyphen_before_a_codes_letters_is_no_part_of_it(tmp_path, line, job):
     """Review 108 #1 (7 regressions, one class): round 25 read letter groups joined by hyphens as one code, so a word of
     up to six capitals before a customer's code ("SAMPLE-SF-79416", "PROOF-KL-24187", "DE-KL-24187" for the German
@@ -3629,8 +3633,8 @@ def test_a_dense_forms_label_search_is_bounded(tmp_path, pages):
     """Review 108 #2: the search for the labels printed beside a form box had no bound: a page of 200 boxes beside 399
     label strings took 2.2 s (the shipped check 0.3 s), and 40 such pages ran past the time limit with most pages left
     unread. A box reads the label lines nearest its value (LABEL_LINES), a page's search looks at LABEL_WORK_MAX
-    strings in all and searches LABEL_LINES_MAX label lines, and a line is searched once: the page reads in about the
-    time the shipped check takes, and every page it reads is read."""
+    strings in all (the sparsest windows first) and searches a box's other labels while LABEL_LINES_MAX last, and a
+    line is searched once: the page reads in about the time the shipped check takes, and every page it reads is read."""
     import importlib.util
     path = write(tmp_path, "dense.pdf", dense_form31(pages))
     spec = importlib.util.spec_from_file_location("shipped_dense", os.path.join(SKILLS, "print-proof-to-3d", "scripts",
@@ -3655,33 +3659,37 @@ def test_a_dense_forms_label_search_is_bounded(tmp_path, pages):
     (["Kartenwerk Rhein GmbH", "Auftrags-Nr.: 24187", "Ihre Bestell-Nr.: PO-88213", "Datum: 07.12.2026"], "24187"),
     (["Docket No.: 24187", "Die No.: ST-1234", "Material: 350gsm SBS"], "24187"),
     (["Job Bag No.: 85220891", "Customer Code: CL-7100"], "85220891"),
-    (["Kunde: KD-4471 Hotel Adler", "Druckauftrag: 24187"], "24187"),
-    (["Order No.: 4471", "Docket No.: 24187"], "24187"),
-    # (v1.0.1's own job label still ranks first, and a table's job column still ranks second: decision A, review 106's
-    # repro 4)
-    (["Job No.: 31205", "Docket No.: 24187"], "31205"),
+    (["Kunde: KD-4471 Hotel Adler", "Druckauftrag Nr.: 24187"], "24187"),
+    (["Order No.: 4471", "Docket No.: 24187"], "24187"), (["Proof No.: 4471", "Docket #: 24187"], "24187"),
+    # (v1.0.1's own job label still ranks first, wherever it stands, and a table's job column still ranks second:
+    # decision A, review 106's repro 4)
+    (["Job No.: 31205", "Docket No.: 24187"], "31205"), (["Docket No.: D-5512", "Job No.: 24187"], "24187"),
     (["ARTWORK PROOF", cols26("Customer", "JOB NO.", "Date"), cols26("Harbor Hotel", "24187", "06/12/2026"),
       "Your PO: 4500012345"], "4500012345")],
-    ids=["auftrag-po", "docket-die", "job-bag-account", "druckauftrag-customer", "docket-order", "job-first",
-         "job-column-po"])
+    ids=["auftrag-po", "docket-die", "job-bag-account", "druckauftrag-customer", "docket-order", "docket-proof",
+         "job-first", "job-after", "job-column-po"])
 def test_a_job_label_v1_0_1_did_not_know_ranks_with_its_own(tmp_path, rows, job):
     """Review 108 #3 (581 sheets): the next reader found the job under its new job labels but ranked it after anything
     v1.0.1 read, so a customer's PO code, a die number, an account code beat "Auftrags-Nr.", "Docket No.", "Job Bag
-    No.", "Druckauftrag". A job label v1.0.1 did not know ranks with v1.0.1's job label (tier 1, first rank); a table's
-    job column and the rest the next reader adds still rank second."""
+    No.", "Druckauftrag Nr.". A job label v1.0.1 did not know that names a number (No., Nr., Nummer, N°, #), printed
+    with its value, ranks first, right after v1.0.1's own Job label (NEW_JOB_TIER); a table's job column and the rest
+    the next reader adds still rank second."""
     assert job_of(tmp_path, "joblabel", rows_pdf(rows + FOOT26))[0] == job
 
 
-@pytest.mark.parametrize("label", ["Fertigungsauftrag:", "Fertigungsauftrags-Nr.:", "Vorgang:", "Vorgangsnummer:",
-                                   "Nr zlecenia:", "Numer zlecenia:", "Ordine di produzione:", "Ordine produzione:",
-                                   "Is Emri No:", "N° dossier :", "Nº dossier:", "Ordem de produção:",
-                                   "Ordem de producao:", "Productienummer:", "Productie nr.:"])
-def test_more_job_labels_production_orders_vorgang_zlecenia_is_emri_dossier(tmp_path, label):
+@pytest.mark.parametrize("label, first", [
+    ("Fertigungsauftrag:", False), ("Fertigungsauftrags-Nr.:", True), ("Vorgang:", False), ("Vorgangsnummer:", True),
+    ("Nr zlecenia:", True), ("Numer zlecenia:", True), ("Zlecenie nr:", True), ("Ordine di produzione:", False),
+    ("Ordine produzione:", False), ("Is Emri No:", True), ("N° dossier :", True), ("Nº dossier:", True),
+    ("Ordem de produção:", False), ("Ordem de producao:", False), ("Productienummer:", True), ("Productie nr.:", True)])
+def test_more_job_labels_production_orders_vorgang_zlecenia_is_emri_dossier(tmp_path, label, first):
     """Review 108 #4 (462 sheets): Fertigungsauftrag, Vorgang, Nr zlecenia, Ordine di produzione, İş Emri No, N°
-    dossier, Ordem de produção and Productienummer (and their spellings) are job labels, ranked with v1.0.1's job label:
-    their value is the job over a customer's code."""
-    rows = ["Kunde: KD-4471", label + " 24187", "Menge: 5000"]
+    dossier, Ordem de produção and Productienummer (and their spellings) are job labels: their value is the job where
+    nothing v1.0.1 read is on the sheet, and, where the label names a number, over a customer's code too."""
+    rows = ["Kunde: Hotel Adler", label + " 24187", "Menge: 5000"]
     assert job_of(tmp_path, "label31", rows_pdf(rows + FOOT26))[0] == "24187"
+    rows = ["Kunde: KD-4471", label + " 24187", "Menge: 5000"]
+    assert job_of(tmp_path, "label31-code", rows_pdf(rows + FOOT26))[0] == ("24187" if first else "KD-4471")
 
 
 def test_a_turkish_work_order_label_reads_as_a_job_label():
@@ -3697,6 +3705,10 @@ def test_a_turkish_work_order_label_reads_as_a_job_label():
      form_bt(40, 778, b"Docket:") + form_bt(40, 600, b"Order No.: PS-89085"), "PS-89085"),
     ("auftrag-box-qty", form_widget(20, b"5000", b"108 774 300 788"),
      form_bt(40, 778, b"Auftrag:") + form_bt(40, 600, b"Job reference: PS-70057"), "PS-70057"),
+    ("docket-no-box-chip", form_widget(20, b"NTAG213", b"108 774 300 788"),
+     form_bt(40, 778, b"Docket No.:") + form_bt(40, 600, b"Order No.: PS-89085"), "PS-89085"),
+    ("auftrags-nr-box-qty", form_widget(20, b"5000", b"108 774 300 788"),
+     form_bt(40, 778, b"Auftrags-Nr.:") + form_bt(40, 600, b"Ticket: TK-70057"), "TK-70057"),
     # (a Docket label the page prints with its value ranks with v1.0.1's job label, on a form page too)
     ("printed-docket-po-box", form_widget(20, b"PO-88213", b"108 774 300 788"),
      form_bt(40, 778, b"Your PO:") + form_bt(40, 600, b"Docket No.: 24187"), "24187")],
@@ -3717,3 +3729,48 @@ def test_a_docket_column_in_a_table_ranks_second_as_a_job_column_does(tmp_path):
     rows = ["ARTWORK PROOF", cols26("Customer", "DOCKET NO.", "Date"), cols26("Harbor Hotel", "24187", "06/12/2026"),
             "Your PO: 4500012345"]
     assert job_of(tmp_path, "docket-col", rows_pdf(rows + FOOT26))[0] == "4500012345"
+
+
+@pytest.mark.parametrize("rows, job", [
+    (["Vielen Dank f\xfcr Ihren Auftrag. 5000 Karten werden gedruckt.", "Job No.: 24187"], "24187"),
+    (["Productie: 1000 stuks", "Order: 4500012345"], "4500012345"),
+    (["Vorgang: 250 Karten", "HH-24187 Harbor Hotel"], "HH-24187"),
+    (["Trabajo: 500 tarjetas PVC", "Ref: HH-24187"], "HH-24187"),
+    (["Please quote this docket. 250 cards per box", "Order No.: 118742"], "118742"),
+    (["Delivery  docket: 88123", "PO: 4500012345"], "4500012345"),
+    (["Delivery    docket No.: 88123", "PO: 4500012345"], "4500012345")],
+    ids=["auftrag-sentence", "productie-qty", "vorgang-qty", "trabajo-qty", "docket-sentence", "delivery-two-spaces",
+         "delivery-gap-no"])
+def test_a_new_job_label_ranks_first_only_when_it_names_a_number(tmp_path, rows, job):
+    """Round 31's fresh review: ranked first under any of its forms, a job label v1.0.1 did not know read a quantity
+    over the job the shipped check reads ("Ihren Auftrag. 5000 Karten", "Productie: 1000 stuks", "Vorgang: 250"), and a
+    delivery docket set two spaces or a column gap apart was a label. Only a label that names a number ranks first
+    (No., Nr., Nummer, N\xb0, #), and "Delivery docket" is no label whatever the spaces: each sheet reads as the shipped
+    check reads it."""
+    assert job_of(tmp_path, "number-word", rows_pdf(rows + FOOT26))[0] == job
+
+
+@pytest.mark.parametrize("case", ["tall-boxes", "many-boxes"])
+def test_a_forms_label_budget_spares_its_ordinary_boxes(tmp_path, case):
+    """Round 31's fresh review: the label budget was charged for windows too crowded to be searched (page-tall boxes
+    beside 450 strings), and a page's label lines were spent in the order the boxes are listed, so a job box listed
+    after 99 labelled boxes lost its "Job No.:" label to the customer's PO. A window past LABEL_WINDOW costs nothing,
+    the sparsest windows are searched first, and a box's own label is always searched."""
+    content = form_bt(40, 782, b"Job No.:") + form_bt(40, 773, b"(see order)", 7)
+    widgets = {}
+    if case == "tall-boxes":
+        content += b"".join(form_bt(420, 60 + k, b"n%d" % k, 0.8) for k in range(450))
+        content += form_bt(40, 600, b"Customer PO: 4500123987")
+        for k in range(9):
+            widgets.update(form_widget(20 + k, b"see notes", b"%d 40 %d 790" % (400 + k, 590 - k)))
+        widgets.update(form_widget(29, b"24187", b"108 770 300 792"))
+    else:
+        content += form_bt(40, 740, b"Customer PO: 4500123987")
+        for k in range(99):
+            col, row = divmod(k, 60)
+            x, y = 330 + col * 130, 700 - row * 11
+            content += form_bt(x - 40, y + 2, b"Guest %s:" % bytes([65 + k % 26, 65 + k // 26]), 7)
+            widgets.update(form_widget(20 + k, b"x%d" % k, b"%d %d %d %d" % (x, y, x + 80, y + 9)))
+        widgets.update(form_widget(119, b"24187", b"108 770 300 792"))
+    code, r, _ = run(write(tmp_path, case + ".pdf", form_pdf(widgets, content)))
+    assert r["sheet"].get("job_number") == "24187", r["sheet"]

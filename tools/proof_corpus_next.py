@@ -520,22 +520,23 @@ def m_table(reference):
 
 
 # The ranking every cell holds to, from strong to weak. First, every kind v1.0.1 read: a Proof Kit panel's Proof value
-# (tier 0); a job label (1, and a job label v1.0.1 did not know, docket, job bag or Auftrag, on a line the page prints
-# with its value); a proof label (2); a reference, order, PO or ticket label (3); a bare code set with hyphens (4), on
-# the page's lines, its rows with form values in place, and a form field's name, tooltip or the label printed before
-# its box. Then what the next reader adds (10 + its tier): a docket, job bag or Auftrag label beside a form box (11), a
-# commande, pedido or ordine label (13), a table's job column (11), a heading printed over a form box (its tier + 10),
-# a bare code joined by an en or em dash (14). Last, a proof round (25: a number of three digits or fewer under a
-# proof label, the job only on a sheet with no other labelled number). Within a tier the first in the page's reading order. A code joined
-# by dashes holding the first-rank job as a piece is that job kept whole. No candidate at all: the first word after a
-# Chip, IC, Material or FSC label, an FSC licence code, a tax ID, an item's, SKU's or article's number, a postal code in
-# an address, a chip model named whole (but under a Job or Order label), a real calendar date, a version or revision
-# mark under a proof label or unlabelled (or shaped like one under a Ref or PO label), a bare word joined to a year or a
-# month date ("FEST-2026", "06-DEC-2026"). A code shaped like a date that cannot be one ("26.11.0042") is a job number.
-# An en or em dash after letters or digits joins a code-like part (capitals and digits) holding a digit or leading on to
-# another dash ("PS-2610-ALD-01", "HH-KC-24187" whole), else it ends the value ("24187-Harbor", "24187-HARBOR HOTEL",
-# "2610-ALD" end at the digits). Rising numbers of as many digits are a range read as its first number ("4471-4480"),
-# unless the first is a year ("2026-4471" stays whole).
+# (tier 0); a job label (1; then a job label v1.0.1 did not know that names a number, Docket No., Job Bag No. or
+# Auftrags-Nr., on a line the page prints with its value, 1.5); a proof label (2); a reference, order, PO or ticket
+# label (3); a bare code set with hyphens (4), on the page's lines, its rows with form values in place, and a form
+# field's name, tooltip or the label printed before its box. Then what the next reader adds (10 + its tier): a docket,
+# job bag or Auftrag label beside a form box (11), a commande, pedido or ordine label (13), a table's job column (11), a
+# heading printed over a form box (its tier + 10), a bare code joined by an en or em dash (14). Last, a proof round (25:
+# a number of three digits or fewer under a proof label, the job only on a sheet with no other labelled number). Within
+# a tier the first in the page's reading order. A code joined by dashes holding the first-rank job as a piece is that
+# job kept whole. No candidate at all: the first word after a Chip, IC, Material or FSC label, an FSC licence code, a
+# tax ID, an item's, SKU's or article's number, a postal code in an address, a chip model named whole (but under a Job
+# or Order label), a real calendar date, a version or revision mark under a proof label or unlabelled (or shaped like
+# one under a Ref or PO label), a bare word joined to a year or a month date ("FEST-2026", "06-DEC-2026"). A code shaped
+# like a date that cannot be one ("26.11.0042") is a job number. An en or em dash after letters or digits joins a
+# code-like part (capitals and digits) holding a digit or leading on to another dash ("PS-2610-ALD-01", "HH-KC-24187"
+# whole), else it ends the value ("24187-Harbor", "24187-HARBOR HOTEL", "2610-ALD" end at the digits). Rising numbers of
+# as many digits are a range read as its first number ("4471-4480"), unless the first is a year ("2026-4471" stays
+# whole).
 MATRIX_LAYOUTS = [
     # (name, maker(reference line), job number, the line it is read from, its tier, whether it comes before a body
     # reference in reading order)
@@ -624,8 +625,8 @@ MATRIX_REFERENCES = [
     ("proof-four", "Proof No.: 4471", "4471", 2),
     ("rev-dash", "Proof: REV\u201304", None, None),
     ("letters-dash", "Job No.: HH\u2013KC\u201331193", "HH\u2013KC\u201331193", 11),
-    ("docket", "Docket No.: 31190", "31190", 1),  # (round 31: a job label v1.0.1 did not know ranks with its own)
-    ("auftrag", "Auftrags-Nr.: 31191", "31191", 1),
+    ("docket", "Docket No.: 31190", "31190", 1.5),  # (round 31: a job label v1.0.1 did not know, naming a number:
+    ("auftrag", "Auftrags-Nr.: 31191", "31191", 1.5),  # first, right after v1.0.1's Job label)
     ("vat", "VAT No. GB123456789", None, None),
     ("postal", "D-80331 Muenchen", "D-80331", 4),
     ("item", "Item: KC-100", None, None),

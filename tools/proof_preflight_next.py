@@ -1856,12 +1856,17 @@ JOB_LABEL_RE = re.compile(r"(?i)\b(job[ -]?bag|job[ -]?ticket|job[ -]?docket|job
 # a job label (a job, docket, job bag, job docket, Auftrag, Druckauftrag, Fertigungsauftrag, Vorgang, N° (de)
 # dossier, Commessa, Ordine di produzione, Opdracht, Productienummer, Nº de trabajo, Ordem de produção, Nr zlecenia,
 # İş Emri: what the shop calls the job), then a proof label (N° BAT too); a reference, order (commande, pedido, ordine,
-# Bestell-Nr.), PO or ticket label is 3 ("Delivery docket" is a delivery note). A job label v1.0.1 did not know ranks
-# with v1.0.1's own on a line the page prints with its value (review 108: "Auftrags-Nr.: 24187" is the job over a
-# customer's "Bestell-Nr.: PO-88213", "Docket No." over a die number, "Job Bag No." over an account code); beside a
-# form's box or over a table's column, where v1.0.1 read no such label, it ranks second
+# Bestell-Nr.), PO or ticket label is 3 ("Delivery docket" is a delivery note). A job label v1.0.1 did not know that
+# names a number ranks first, right after v1.0.1's own Job label (NEW_JOB_TIER), on a line the page prints with its
+# value (review 108: "Auftrags-Nr.: 24187" is the job over a customer's "Bestell-Nr.: PO-88213", "Docket No." over a die
+# number, "Job Bag No." over an account code); a label naming no number ("Auftrag." ending a sentence, "Vorgang: 250
+# Karten"), and one beside a form's box or over a table's column, where v1.0.1 read no such label, ranks second
 JOB_TIERS = {"job": 1, "jobbag": 1, "jobticket": 1, "jobdocket": 1, "worksorder": 1, "docket": 1, "druckauftrag": 1,
              "auftrag": 1, "auftrags": 1, "proof": 2}
+NEW_JOB_TIER = 1.5  # (a job label v1.0.1 did not know, naming a number, on a printed line: after v1.0.1's Job label)
+# a number word in a label or just before it: No., Nr., Nummer, Number, Numer, N°, Nº, N., # ("Auftrags-Nr.", "Docket
+# No.", "Productienummer", "N° dossier", "N. commessa"; not "Auftrag." ending a sentence, nor "Vorgang: 250 Karten")
+NUMBER_WORD_RE = re.compile(r"(?i)n[°º]|#|\bn\.|\b(?:no|nr|numer)\b|nummer|number|nr\b")
 LABEL_KIND_RE = re.compile(r"(?P<proof>n[°º]bat)|(?P<job>dossier|commessa|opdracht|trabajo|fertigungsauftrag|vorgang|"
                            r"zlecen|produzione|emr|ordemdeprodu|productie)")  # (a label of a known kind)
 
@@ -2048,7 +2053,7 @@ def job_value(value):
 # a word joined by a hyphen before a code's own letter group: four letters or more, or a language's code (an
 # artwork's variant), not initials ("SAMPLE-", "PROOF-", "DE-" before "KL-24187"; "SID-" before "HKC-24187" is the code's)
 HYPHEN_WORD_RE = re.compile(r"(?:[A-Z]{4,6}|DE|EN|FR|IT|ES|NL|PL|PT|TR|DA|SV|NO|FI|CS|HU|RO|EL|RU|ZH|JA|KO)"
-                            r"-(?=[A-Z]+-)")
+                            r"-(?=[A-Z]+(?:-|$))")  # (head is the token's letters and dashes: "$" is its digits)
 
 
 def code_start(token):
@@ -2448,7 +2453,7 @@ class JobRanker(object):
         the check made up (a table's job column read as label and value, a form box under each label printed for it):
         what they give ranks second. above: the line over each (by default the one before it in lines). printed: the
         lines the page prints as they are, no form value among them (by default all): a job label v1.0.1 did not know
-        ranks with its own there."""
+        that names a number ranks first there, right after v1.0.1's Job label."""
         new, mine = [], len(lines) - made
         if kit:
             for k, line in enumerate(lines[:mine]):
@@ -2467,6 +2472,8 @@ class JobRanker(object):
                     continue
                 if label.startswith("r") and NOT_JOB_WORD_RE.search(line[:m.start(1)]):
                     continue  # ("Chip Ref:", "Material Ref:": the chip's or material's reference, no Ref label)
+                if word == "docket" and re.search(r"(?i)\bdelivery\s+$", line[:m.start(1)]):
+                    continue  # ("Delivery  docket", a column gap or two spaces apart: a delivery note, no label)
                 if label == "proof":  # (a Job, Order, PO, Ticket or Ref label's value is the job whatever it is)
                     if k not in spans:
                         spans[k] = not_job_spans(line)
@@ -2479,8 +2486,10 @@ class JobRanker(object):
                 rank = FIRST if m.start(2) in old else SECOND
                 if rank == FIRST:
                     tier = old[m.start(2)]
-                elif tier == 1 and word != "job" and k < mine and (printed is None or line in printed):
-                    rank = FIRST  # (a job label v1.0.1 did not know, printed with its value: Docket, Auftrag, Job Bag)
+                elif (tier == 1 and word != "job" and k < mine and (printed is None or line in printed)
+                      and NUMBER_WORD_RE.search(line[max(0, m.start(1) - 6):m.start(2)])):
+                    rank, tier = FIRST, NEW_JOB_TIER  # (a job label v1.0.1 did not know, naming a number, printed with
+                    # its value: "Docket No.", "Auftrags-Nr.", "Job Bag No."; after v1.0.1's own Job label)
                 if tier == 2 and value.isdigit() and len(value) <= 3:
                     tier, rank = ROUND_TIER, LAST
                 if self.keep(rank, tier, value):
@@ -2512,8 +2521,9 @@ class JobRanker(object):
                 value = job_value(token)
                 if re.match(r"[–—][A-Z][A-Z0-9-]*\d", token[len(value):]):
                     pos = start + len(value) + 1  # (a code of its own after the job number's dash is read too)
-                if value in self.found.get((FIRST, CODE_TIER), ()):
-                    continue  # (read already at the first rank: no later reading of it ranks higher)
+                second = self.found.get((SECOND, CODE_TIER), ())
+                if value in self.found.get((FIRST, CODE_TIER), ()) and (value in second or len(second) >= JOBS_MAX):
+                    continue  # (kept already at both ranks, or the second is full: no reading of it adds anything)
                 if (not re.search(r"[A-Z]", value) or not re.search(r"\d{3}", value) or is_date(value)
                         or VERSION_MARK_RE.match(value) or CHIP_MODEL_RE.fullmatch(value)
                         or (MONTH_DATE_RE.match(value) and re.search(r"\d{1,2}[-–—]$", line[:start]))
@@ -2760,7 +2770,7 @@ def printed_labels(box, index, others=()):
     return printed_label_parts(box, index, others)[0]
 
 
-def printed_label_parts(box, index, others=()):
+def printed_label_parts(box, index, others=(), bases=None):
     """The labels printed for a form field's box, the one it is listed under first; the one set over the box and the
     one before it on its row ("", none): the words set just before the box
     on its line (a label set on two lines before it, "Job" over "number:", reads as one), and the words on the nearest
@@ -2770,7 +2780,8 @@ def printed_label_parts(box, index, others=()):
     form" heading over a box is no label for it). Lines before the box read as one label only when the upper ones end
     in no colon ("Job" over "number:"); else each line is a label of its own, the first ending in a colon first ("Job
     No.:" over a hint "(see order)" or another language's "Auftrags-Nr.:"). On a dense form whose boxes are taller than
-    its rows, a line before the box nearer another box's value (others: the page's other boxes) is that box's label.
+    its rows, a line before the box nearer another box's value (others: the page's other boxes; bases: their values'
+    baselines, value_base's, in the same order) is that box's label.
     A label is a few words, mostly letters."""
     keys, upright = index
     x0, y0, x1, y1 = box
@@ -2781,11 +2792,17 @@ def printed_label_parts(box, index, others=()):
     over = [r for r in near if y1 - 0.2 * r[4] <= r[1] <= y1 + 2.5 * r[4] and x0 - r[4] <= r[0] < x1]
     before = [r for r in near if y0 - 0.3 * r[4] <= r[1] <= y1 and r[2] <= x0 + 0.5 * r[4] and x0 - r[2] <= 8 * r[4]]
     mine = value_base(box)
-    rivals = sorted({value_base(b) for b in others if b != box and b[0] < x1 and x0 < b[2]})
+    below = above = None  # (the nearest other values under and over this box's, of the boxes its width overlaps)
+    for b, base in zip(others, bases if bases is not None else (value_base(b) for b in others)):
+        if b[0] < x1 and x0 < b[2] and b != box:
+            if base < mine and (below is None or base > below):
+                below = base
+            elif base > mine and (above is None or base < above):
+                above = base
 
-    def nearer_mine(r):  # (no other box's value is nearer this line than this box's)
-        k = bisect.bisect_left(rivals, r[1])
-        return all(abs(r[1] - mine) <= abs(r[1] - rivals[j]) for j in (k - 1, k) if 0 <= j < len(rivals))
+    def nearer_mine(r):  # (no other box's value is nearer this line than this box's: none nearer than those two)
+        d = abs(r[1] - mine)
+        return (below is None or d <= abs(r[1] - below)) and (above is None or d <= abs(r[1] - above))
     before = [r for r in before if nearer_mine(r)]
     over_label = before_label = ""
     if over:
@@ -2991,14 +3008,16 @@ def read_file(path, emit=None):
         index = label_index(runs + art_runs) if fields else ([], [])
         field_lines, field_search, field_made, field_runs, marks = [], [], [], [], [box_mark(b) for b in blanks]
         boxes = [f[0] for f in fields]
-        parts, found, work = [], {}, 0  # (the labels of each box: one search a box's place, within the page's budget)
-        for f in fields:
-            place = tuple(f[0])
-            if place not in found:
-                x0, y0, x1, y1 = f[0]
-                work += bisect.bisect_right(index[0], y1 + 40) - bisect.bisect_left(index[0], y0 - 12)
-                found[place] = printed_label_parts(f[0], index, boxes) if work <= LABEL_WORK_MAX else ([], "", "")
-            parts.append(found[place])
+        # (the labels of each box: one search a box's place, the sparsest windows first, within the page's budget; a
+        # window past LABEL_WINDOW is not searched and costs nothing)
+        bases, places, found, work = [value_base(b) for b in boxes], {}, {}, 0
+        for b in boxes:
+            if tuple(b) not in places:
+                places[tuple(b)] = (bisect.bisect_right(index[0], b[3] + 40) - bisect.bisect_left(index[0], b[1] - 12), b)
+        for place, (size, b) in sorted(places.items(), key=lambda p: p[1][0]):
+            work += size if size <= LABEL_WINDOW else 0
+            found[place] = printed_label_parts(b, index, boxes, bases) if work <= LABEL_WORK_MAX else ([], "", "")
+        parts = [found[tuple(f[0])] for f in fields]
         searched, label_lines = set(), 0
         for f, (labels, over, before) in zip(fields, parts):  # (listed under one name; searched under its name and
             # tooltip and each label printed for it). Words over the box are its label only when they hold no digit
@@ -3027,12 +3046,12 @@ def read_file(path, emit=None):
             # (its name, tooltip and the labels printed before its box rank as v1.0.1's reading of a row; a heading
             # over the box, a column's, ranks second unless the field is named or described as a job, order or PO)
             labels = [n for n in listed if job_named or n != over][:LABELS_SEARCHED]
-            labels = labels if label_lines + len(labels) <= LABEL_LINES_MAX else []
-            label_lines += len(labels)
-            for n in [n for n in (f[1], f[2]) if n] + labels:
+            more = labels[1:] if label_lines < LABEL_LINES_MAX else []  # (a box's name, tooltip and first label
+            for n in [n for n in (f[1], f[2]) if n] + labels[:1] + more:  # always; its others while they last)
                 if field_line(n, f[3]) not in searched:
                     searched.add(field_line(n, f[3]))
                     field_search.append(field_line(n, f[3]))
+                    label_lines += n in more
             if over_ok and not job_named and field_line(over, f[3]) not in field_search + field_made:
                 field_made.append(field_line(over, f[3]))
         del index
