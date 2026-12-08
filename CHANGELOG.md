@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.4 (2026-12-08)
+
+- **print-proof-to-3d**: the proof check finds the job number the way print shops label it: Docket No., Job Bag No.,
+  Auftrags-Nr., Fertigungsauftrag, N° de dossier, Commessa, Ordine di produzione, Opdrachtnummer, Nr zlecenia, İş Emri
+  No, Ordem de produção and Nº de trabajo, a table's job column, a form box under its printed label, and codes set
+  with en or em dashes. A job label that names a number ranks right after Job No., above a customer's PO, a die number
+  or an account code. Dates, chip models, FSC licence codes, tax IDs, item and SKU numbers, postal codes, version
+  marks and a word joined before a customer's code (SAMPLE-, PROOF-, DE-) are never taken as the job, and form values
+  are read as the PDF encodes them. On 4,039 test sheets it reads the right job on 3,139, up from 2,309. A send retry
+  whose PDF differs from the live link's spends no password try on the link.
+- **company-logo-finder**: more hand-made logos draw exactly as their file does. Class rules inside `@media screen`
+  keep their colors in ImageMagick, shapes inside a `<symbol>` drawn by `<use>` take their type rules in every
+  browser, attribute selectors on ids and links (`[id="r"]`, `use[href="#r"]`) keep selecting their elements,
+  gradients drawn through `<use>` keep their stop colors in ImageMagick, a hidden sprite sheet is recognised by the
+  size that applies to it, and a file with thousands of attribute selectors cleans in about a second.
+- NVIDIA SkillSpector 2.12.0 and 2.13.7 (static analysis, as skill directories run it) score company-logo-finder 35,
+  3d-logo-animation 16 and print-proof-to-3d 35, each under the directories' gate of 50.
+- For development: `tools/` holds the gates that compare the shipped job-number reader with v1.0.3's.
+
 ## 1.0.3 (2026-12-08)
 
 - **company-logo-finder**: every logo is ready to inline beside any other. A logo's classes and ids are renamed for

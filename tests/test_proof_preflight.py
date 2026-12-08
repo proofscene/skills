@@ -489,7 +489,7 @@ def test_help_and_version():
     assert proc.returncode == 0 and "exit codes:" in proc.stdout and "No key" in proc.stdout
     assert "--worker" not in proc.stdout and "--time-limit" not in proc.stdout  # (the worker's flags are for tests)
     proc = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
-    assert proc.stdout.strip() == "proof_preflight.py 1.0.3"
+    assert proc.stdout.strip() == "proof_preflight.py 1.0.4"
 
 
 # ---------------------------------------------------------------- the hosted sample, live
