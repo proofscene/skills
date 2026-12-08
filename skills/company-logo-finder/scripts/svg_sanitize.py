@@ -480,7 +480,18 @@ class _ClassValues(list):
     def __init__(self, pairs, deadline=None):
         list.__init__(self, pairs)
         self.room, self.deadline = MAX_CLASS_ATTR_TEXT, deadline
-        self.tokens = [(frozenset(class_tokens(before)), frozenset(class_tokens(after))) for before, after in pairs]
+        self.tokens = None
+
+    def token_sets(self):
+        """[(classes before, classes after)] of each value, read once, the first time a selector needs them."""
+        if self.tokens is None:
+            tokens = []
+            for n, (before, after) in enumerate(self):
+                if n % TIME_CHECK_EVERY == 0:
+                    _in_time(self.deadline)
+                tokens.append((frozenset(class_tokens(before)), frozenset(class_tokens(after))))
+            self.tokens = tokens
+        return self.tokens
 
 
 MAX_SELECTOR_COPIES = 64  # selectors one selector may be written as, for the s flag over several values (_expand)
@@ -577,7 +588,7 @@ def _class_attr(inside, scope, classes):
         # (a whole class: the same class renamed, when it takes the same elements renamed as before, which it does
         # unless the file already had a class ending with a scope)
         token = _renamed(want, scope)
-        sets = getattr(classes, "tokens", None)
+        sets = classes.token_sets() if isinstance(classes, _ClassValues) else None
         if (all((want in b) == (token in a) for b, a in sets) if sets is not None and flag not in ("i", "I") else
                 all(_attr_matches(before, op, want, flag) == _attr_matches(after, op, token, flag)
                     for before, after in classes)):
@@ -994,7 +1005,9 @@ def scope_styles(root, deadline=None):
 
     before = [(marked(el.get("class")), el) for el in elements if el.get("class") is not None]
     member = "-" + _SCOPE_MARK
-    for value, el in before:
+    for n, (value, el) in enumerate(before):
+        if n % TIME_CHECK_EVERY == 0:
+            _in_time(deadline)
         # (each class renamed where it stands, its spaces and repeats kept, so a value [class="..."] matched in the
         # file is matched by no other value once renamed)
         value = _CLASS_TOKEN_RE.sub(lambda m: _renamed(m.group(), _SCOPE_MARK), value).translate(_BREAKS_AS_TABS)
