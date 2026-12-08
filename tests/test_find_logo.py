@@ -1099,7 +1099,7 @@ def test_every_rule_of_a_clean_svg_selects_only_inside_its_own_root(css):
     for selector, _ in rules:
         # the part the rule styles carries one of the file's own (renamed) classes, or the scope's :where(), at its
         # own level: nothing outside the file can be what it styles
-        subject = last_compound(selector).replace(':where(.%s *,[class*="%s"])' % (scope[0], scope[0]), "\x00")
+        subject = last_compound(selector).replace(SS._scope_where(scope[0]), "\x00")
         assert re.search(r"\.[\w-]*%s(?![\w-])|\x00" % scope[0], top_level(subject)), (css, selector)
         assert ":root" not in selector.lower() and "&" not in selector, selector
 
@@ -1219,6 +1219,27 @@ def test_a_logo_cannot_lift_itself_over_the_page():
     assert "position" not in fl.svg_sanitize.sanitize(sized.encode())[0].decode()
 
 
+@pytest.mark.parametrize("svg", [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute;top:0;left:0;width:100vw;'
+    'height:100vh" viewBox="0 0 100 100"><rect width="100" height="100" fill="#e00"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" viewBox="0 0 100 100"><style>svg{position:absolute;'
+    'top:0;left:0;width:100vw;height:100vh}</style><rect width="100" height="100" fill="#e00"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute;top:0;left:0;'
+    'overflow:visible" viewBox="0 0 100 100"><rect width="3000" height="3000" fill="#e00"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute;min-width:100vw;'
+    'min-height:100vh"><rect width="100" height="100" fill="#e00"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute;padding:50vh 50vw">'
+    '<rect width="100" height="100" fill="#e00"/></svg>',
+], ids=["style-size", "sheet-size", "overflow", "min-size", "padding"])
+def test_a_root_of_no_size_is_one_by_what_applies(svg):
+    """review114 #6: width="0" height="0" kept position:absolute while the root's own style made it the size of the
+    page (style="width:100vw;height:100vh", or a style sheet), or drew past it (overflow:visible): it covered the page.
+    A root is of no size by the width and height that apply, with nothing else giving it room and nothing drawn past
+    it; only then does it keep position:absolute."""
+    text = fl.svg_sanitize.sanitize(svg.encode())[0].decode()
+    assert "position" not in text, text
+
+
 def test_a_logo_never_joins_the_page_s_counters_anchors_or_view_transitions():
     """Final review of 1.0.3: svg{counter-increment:sec 40} renumbered the page's next heading and svg{anchor-name}
     took the page's tooltip anchor, by name, whatever selected the logo."""
@@ -1331,7 +1352,7 @@ def test_cleaning_a_file_sized_by_width_and_height_twice_keeps_its_scope():
 def test_scoping_reads_selectors_as_a_browser_does():
     scope = "ps-0123456789"
     # a no-break space is part of a name in CSS, not a space between two
-    where = ':where(.ps-0123456789 *,[class*="ps-0123456789"])'
+    where = ':where(.ps-0123456789 *,[class*="ps-0123456789"],[class*="ps-0123456789"] *)'
     assert SS.scope_selector("svg\u00a0path", scope) == ["svg\u00a0path" + where]
     # :scope, :root and a top-level & are the root (review107 #3: `& rect` drew black)
     assert SS.scope_selector(":scope > g", scope) == [".ps-0123456789 > g" + where]
@@ -1646,6 +1667,11 @@ USE_TYPE_CASES = {
                     '<use href="#r"/>', "r"),
     "symbol": ('<style>path{fill:#ee0000}</style><symbol id="s" viewBox="0 0 10 10"><path d="M0 0h10v10H0z"/></symbol>'
                '<use href="#s" width="50" height="50"/>', "s"),
+    # (review114 #3: an element with no attribute inside a <symbol>, its copy drawn black in Chromium and Firefox)
+    "bare-g": ('<style>g{fill:#ee0000}</style><defs><symbol id="s" viewBox="0 0 50 50"><g><path d="M0 0h50v50H0z"/>'
+               '</g></symbol></defs><use href="#s" width="50" height="50"/>', "s"),
+    "bare-g-child": ('<style>rect{fill:#ee0000}</style><defs><g id="s"><g><rect width="50" height="50"/></g></g></defs>'
+                     '<use href="#s"/>', "s"),
 }
 
 
@@ -1658,6 +1684,84 @@ def test_a_type_id_or_attribute_rule_reaches_the_shapes_a_use_draws(case):
     clean = fl.clean_svg((SVG_HEAD + body + "</svg>").encode())[0]
     fills = [d.get("fill") for d in drawn_by_use(clean, target) if d.get("fill") or d.get("width")]
     assert fills and set(fills) == {"#ee0000"}, (case, clean)
+
+
+def test_only_the_element_a_use_names_carries_the_scope_s_own_class():
+    """review114 #3 and #5: every element with attributes and no class carried -SCOPE; the stops of a gradient then
+    took no stop-color in MSVG, and a bare element inside a <symbol> none in Chromium and Firefox. The element a <use>
+    names carries it (its copy sits outside the root); what is inside it is reached as inside the scope."""
+    clean = fl.clean_svg((SVG_HEAD + '<style>stop{stop-color:#ee0000}rect{stroke:#000}</style><defs><linearGradient '
+                          'id="g"><stop offset="0"/><stop offset="1"/></linearGradient><rect id="r" fill="url(#g)" '
+                          'width="9" height="9"/><g id="unused"><rect width="1" height="1"/></g></defs><use href="#r"/>'
+                          '</svg>').encode())[0]
+    root = ET.fromstring(clean)
+    marked = [el.tag.split("}")[1] + "#" + (el.get("id") or "").split("-ps-")[0] for el in root.iter()
+              if el is not root and el.get("class")]
+    assert marked == ["rect#r"], (marked, clean)
+    where = SS._scope_where(root.get("class"))
+    assert where.endswith(',[class*="%s"] *)' % root.get("class")) and where in clean.decode(), clean
+
+
+def test_a_rule_for_browsers_inside_an_at_media_librsvg_applies_is_one_librsvg_skips():
+    """review114 #2: @media screen{path{fill:#111}.st0{fill:#e30613}}: the copy for browsers, path:where(), stood in
+    the block, and librsvg 2.40 drops the rest of a block at a :where() it cannot parse: .st0 drew #111. That copy is
+    @media screen{@supports (--SCOPE:1){...}}, the class rule stays in a block of its own, as written."""
+    text = fl.clean_svg((SVG_HEAD + '<style>@media screen{path{fill:#111}.st0{fill:#e30613}}</style><path class="st0" '
+                         'd="M0 0h9v9H0z"/><path d="M1 1h2v2H1z"/></svg>').encode())[0].decode()
+    sheet = re.search(r"<style>(.*)</style>", text).group(1)
+    for prelude, body in SS._css_blocks(sheet):
+        if prelude.strip() == "@media screen":
+            for inner, rules in SS._css_blocks(body):
+                assert inner.startswith("@supports (--ps-") or ":where(" not in inner, (inner, sheet)
+    assert re.search(r"@media screen\{\.st0-ps-[0-9a-f]{10}\{fill:#e30613\}\}", sheet), sheet
+    assert re.search(r"@media screen\{@supports \(--ps-[0-9a-f]{10}:1\)\{path:where\(", sheet), sheet
+    # (read as a browser reads it: .st0 still wins over path, the screen rule applies)
+    root = ET.fromstring(text)
+    first = next(el for el in root.iter() if el.tag.endswith("}path"))
+    assert SS.Styles(root).declared(first)["fill"] == "#e30613"
+    assert fl.clean_svg(text.encode())[0].decode() == text
+
+
+@pytest.mark.parametrize("selector,matches", [
+    ('[id="r"]', ["r"]), ("[id^=SVGID]", ["SVGID_1_", "SVGID_2_"]), ("[id$=_]", ["SVGID_1_", "SVGID_2_"]),
+    ('use[href="#r"]', ["u"]), ('[*|href="#r"]', ["u", "x"]), ('[href^="#S"]', ["v"]), ('[id="R" i]', ["r"]),
+    ('[aria-labelledby="r"]', ["t"]), ('[id="nothing"]', []),
+], ids=["id-eq", "id-caret", "id-dollar", "href", "any-ns-href", "href-caret", "id-i", "aria", "none"])
+def test_an_attribute_selector_on_a_renamed_attribute_selects_what_it_did(selector, matches):
+    """review114 #4: [id="r"], [id^=SVGID], use[href="#r"] and [*|href] selected nothing once ids and references took
+    the scope. They are read on the file's own values, as attribute selectors on class are."""
+    body = ('<style>%s{opacity:.5}</style><defs><rect id="r" width="9" height="9"/><rect id="SVGID_1_" width="1" '
+            'height="1"/><rect id="SVGID_2_" width="1" height="1"/></defs><use id="u" href="#r"/><use id="x" '
+            'xlink:href="#r"/><use id="v" href="#SVGID_1_"/><rect id="t" aria-labelledby="r" width="1" height="1"/>'
+            % selector)
+    clean = fl.clean_svg((SVG_HEAD + body + "</svg>").encode())[0]
+    assert fl.clean_svg(clean)[0] == clean
+    top, im, browser = sheet_parts(clean)
+    assert im == [(selector, "opacity:.5")], im  # (librsvg 2.40 reads no attribute selector: as written)
+    written = browser[0][0]
+    root = ET.fromstring(clean)
+
+    def holds(el, part):
+        m = re.fullmatch(r'\[(\*\|)?([\w-]+)="([^"]*)"\]', part)
+        keys = [k for k in el.attrib if k.split("}")[-1] == m.group(2) and (m.group(1) or not k.startswith("{"))]
+        return any(el.get(k) == m.group(3) for k in keys)
+
+    subject = re.sub(r":where\(\.ps-.*$", "", written)
+    tag = re.match(r"[a-z]*", subject).group()
+    parts = re.findall(r'\[[^\]]*\]', subject)
+    got = sorted(el.get("id").split("-ps-")[0] for el in root.iter() if el.get("id") and parts
+                 and (not tag or el.tag.endswith("}" + tag)) and any(holds(el, part) for part in parts))
+    assert got == sorted(matches), (selector, written, got)
+
+
+def test_an_attribute_selector_is_never_written_to_select_more_than_it_did():
+    """review114 #4: a file that carries its own scope and an id that comes out as one it already had (r-SCOPE and r)
+    is read as it is: [id="r"] written as [id="r-SCOPE"] would select both."""
+    clean = fl.clean_svg((SVG_HEAD.replace("<svg ", '<svg class="ps-0123456789" ', 1) + '<style>[id="r"]{opacity:.5}'
+                          '</style><rect id="r-ps-0123456789" width="9" height="9"/><rect id="r" width="1" height="1"/>'
+                          '</svg>').encode())[0]
+    top, im, browser = sheet_parts(clean)
+    assert browser and browser[0][0].startswith('[id="r"]'), browser
 
 
 def sheet_parts(clean):
@@ -1720,6 +1824,15 @@ IM_CASES = {
     # (librsvg 2.40 applies no rule to an element with no attribute at all: the g stays without one)
     "bare_group": ("g{fill:#E4002B} .a{fill:#0057B8}",
                    '<g><rect class="a" width="50" height="50"/><rect x="50" width="50" height="50"/></g>'),
+    # (review114 #2: inside @media screen, librsvg 2.40 dropped .st0 after the copy for browsers' :where())
+    "media_screen_mixed": ("@media screen{path{fill:#111}.st0{fill:#e30613}}",
+                           '<path class="st0" d="M0 0h50v50H0z"/><path d="M50 0h50v50H50z"/>'),
+    "media_all_mixed": ("@media all{rect.b{fill:#00e}.a{fill:#e30613}rect{stroke:#0a0;stroke-width:4}}",
+                        '<rect class="a" width="50" height="50"/><rect class="b" x="50" width="50" height="50"/>'),
+    # (review114 #5: MSVG takes the stop-color of the stops a <use> draws from any rule at the top level, and failed,
+    # "unrecognized color (null)", once stop{} was inside @media)
+    "stop_bare_use": ("stop{stop-color:#e00}", '<defs><linearGradient id="g"><stop offset="0"/><stop offset="1"/>'
+                      '</linearGradient><rect id="r" fill="url(#g)" width="50" height="50"/></defs><use href="#r"/>'),
 }
 
 
@@ -1738,8 +1851,8 @@ def test_imagemagick_draws_a_cleaned_logo_as_it_drew_the_file(tmp_path, case, re
         (tmp_path / name).write_bytes(data)
         r = subprocess.run(["magick", "-background", "none", "%s:%s" % (reader, tmp_path / name), "-format", "%#",
                             "info:"], capture_output=True, text=True, timeout=120)
-        sums.append(r.stdout.strip())
-    assert sums[0] and sums[0] == sums[1], (case, reader, clean)
+        sums.append(r.stdout.strip() if r.returncode == 0 else "exit %d: %s" % (r.returncode, r.stderr.strip()))
+    assert sums[0] and sums[0] == sums[1], (case, reader, sums, clean)
 
 
 @pytest.mark.parametrize("body,selects", [
@@ -1872,6 +1985,18 @@ def test_the_s_flag_chromium_and_webkit_drop_stays_where_it_was():
     host = rules("rect, :host([class^=a s]){fill:#ee0000}", two)
     hosts = [p for p in SS._split_top(host[0], ",") if p.startswith(":host(")]
     assert [re.match(r":host\(%s\)" % (value % c), p) is not None for p, c in zip(hosts, "bc")] == [True, True], host
+
+
+@pytest.mark.parametrize("rule", ['[class~="zz%d" i]', '[class^="zz%d"]', '[class~="zz%d"]', '[class*="zz%d" i]'])
+def test_many_attribute_selectors_over_many_class_values_are_read_in_time(rule):
+    """review114 #7: 3,000 [class~=x i] over 30,000 class values took 495 s (each selector read every value, in lower
+    case each time): every file's attribute selectors read at most MAX_ATTR_READS values in all, then are read near.
+    The file is cleaned, never refused, in about the time v1.0.2 took."""
+    css = "".join((rule % i) + "{fill:#ee0000}" for i in range(3000))
+    shapes = "".join('<rect class="c%d" width="1" height="1"/>' % i for i in range(30000))
+    started = time.monotonic()
+    clean, info = fl.clean_svg((SVG_HEAD + "<style>%s</style>%s</svg>" % (css, shapes)).encode(), time.monotonic() + 20)
+    assert clean is not None and time.monotonic() - started < 20, info
 
 
 def test_a_file_whose_rules_would_take_too_long_or_too_much_room_is_read_in_time():

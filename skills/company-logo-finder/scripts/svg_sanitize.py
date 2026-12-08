@@ -7,13 +7,14 @@ WebP pictures embedded as data: in <image>), CSS @import, url() to anything but 
 behaviors, and animation that rewrites a link or a handler are all removed. A DTD or entities make the file refused.
 Text inside the file is kept as drawing data only.
 
-The file's own style sheet styles the file's own drawing, also inlined in a page beside other logos: every class of
-the file is renamed with a suffix from a hash of the clean file (.st0 is .st0-ps-<10 hex digits>, in its class
-attributes and its rules alike), a rule that styles by type, id or attribute is held to the file's root and what it
-holds, :root means that root, and @keyframes names carry the same suffix. So `.st0`, `path` or `body` in one logo
-never reaches the page or another logo beside it. Declarations that would lift the logo's box out of its place in the
-page (fixed or sticky position, absolute on a root that has a size, z-index) or join the page's counters, anchors or
-view transitions by name are removed; relative and static position keep their offsets, as the logo draws on its own.
+The file's own style sheet styles the file's own drawing, also inlined in a page beside other logos: every class and
+id of the file is renamed with a suffix from a hash of the clean file (.st0 is .st0-ps-<10 hex digits>, in its
+attributes, its references and its rules alike), a rule that styles by type, id or attribute is held to the file's
+root and what it holds, :root means that root, and @keyframes names carry the same suffix. So `.st0`, `path` or `body`
+in one logo never reaches the page or another logo beside it. Declarations that would lift the logo's box out of its
+place in the page (fixed or sticky position, absolute on a root that has a size or draws past it, z-index) or join the
+page's counters, anchors or view transitions by name are removed; relative and static position keep their offsets, as
+the logo draws on its own.
 
 find_logo.py and svg_recolor.py use this module; it also runs on its own:
 
@@ -124,7 +125,8 @@ CSS_KEYFRAMES = {"keyframes", "-webkit-keyframes"}
 # order), and the page-wide names an element takes part in by name, whatever selected it: counters (the page's
 # numbered headings and lists), anchors, view transitions and scroll and view timelines. No SVG shape is drawn by any
 # of them. position keeps relative and static (offsets with them, as the logo draws on its own); absolute only on a
-# root of no width or height (a hidden sprite sheet: nothing to lay over the page); fixed and sticky never.
+# root of no size that draws nothing past its box (a hidden sprite sheet: nothing to lay over the page, _of_no_size);
+# fixed and sticky never.
 PAGE_LAYOUT = {"z-index", "counter-reset", "counter-increment", "counter-set", "anchor-name", "anchor-scope",
                "view-transition-name", "view-transition-class", "scroll-timeline", "scroll-timeline-name",
                "view-timeline", "view-timeline-name", "timeline-scope"}
@@ -459,18 +461,26 @@ def sanitize_stylesheet(text, _depth=0, absolute=False):
 # - a rule whose every selector styles by a class of the element it styles (.st0, .g .st0) is that rule renamed, of
 #   the weight it had: every renderer reads it, and it reaches the shapes a <use> draws, which carry the class;
 # - any other rule (by type, id or attribute, :root, :scope or &) is written twice, at its own place: for browsers,
-#   inside @supports (--SCOPE:1), held to the file by :where(.SCOPE *,[class*="SCOPE"]) on the part it styles, which
-#   weighs nothing (every element of the file with attributes and no class then carries the class -SCOPE, so the
-#   copies a <use> draws are reached too; librsvg styles no element without an attribute, so none gets one), :root and :scope as .SCOPE, & as :where(.SCOPE), an attribute selector on class read on
-#   the file's own class values (_class_attr); and as written (names renamed) inside @media SCOPE, a media type no
-#   browser applies and ImageMagick's librsvg 2.40 does, which reads neither @supports nor :where(): it reads the rule
-#   as it read the file's own. A rule inside @media with a condition librsvg does not apply (a feature, only, not)
-#   or inside @supports is written once, for browsers, where it stands. ImageMagick's own MSVG reads no rule inside
-#   an at-rule, so it reads the class rules as before and the others as before: not at all.
+#   inside @supports (--SCOPE:1), held to the file by :where(.SCOPE *,[class*="SCOPE"],[class*="SCOPE"] *) on the part
+#   it styles, which weighs nothing, :root and :scope as .SCOPE, & as :where(.SCOPE), an attribute selector on class,
+#   id, href or any other attribute the scope renames read on the file's own values (_class_attr, _renamed_attr); and as
+#   written (names renamed) inside @media SCOPE, a media type no browser applies and ImageMagick's librsvg 2.40 does,
+#   which reads neither @supports nor :where(): it reads the rule as it read the file's own. The copy a <use> draws
+#   sits outside the root and carries only its own attributes: the element a <use> names carries the class -SCOPE
+#   when it has no class (review114 #3: no other element gets one, as librsvg 2.40 styles an element without an
+#   attribute only once it has one), and what is inside it is reached as inside an element of the scope. Inside an
+#   @media librsvg applies (media types only), the copy for browsers is @media ...{@supports (--SCOPE:1){...}}, as
+#   librsvg drops the rest of a block at a :where() it cannot parse (review114 #2). A rule inside @media with a
+#   condition librsvg does not apply (a feature, only, not) or inside @supports is written once, for browsers, where
+#   it stands. ImageMagick's own MSVG reads no rule inside an at-rule; at the top level it reads a class rule on an
+#   element whose class is that class, and of any other rule only its stop-color, whatever the selector (the last one
+#   is the color of the stops a <use> draws that have none): a rule written twice that sets stop-color leaves it at
+#   its place in a rule of the class _-SCOPE (or __-SCOPE...), which no element carries (review114 #5).
 SCOPE_RE = re.compile(r"ps-[0-9a-f]{10}")
 # a scope where any file carries one (a class, a suffix of a class or id, a selector, a keyframes name's suffix)
 _SCOPE_TOKEN_RE = re.compile(r"(?<!\w)ps-[0-9a-f]{10}(?![\w-])")
-_SCOPE_WHERE_RE = re.compile(r':where\(\.(ps-[0-9a-f]{10}) \*,\[class\*="\1"\]\)')
+# (1.0.3 wrote it without the last part: a file it cleaned is read the same)
+_SCOPE_WHERE_RE = re.compile(r':where\(\.(ps-[0-9a-f]{10}) \*,\[class\*="\1"\](?:,\[class\*="\1"\] \*)?\)')
 _ROOT_WHERE_RE = re.compile(r":where\(\.(ps-[0-9a-f]{10})\)")  # a top-level & (_root_is_scope)
 # the two places a rule is written twice (see above): for librsvg (one rule in each), and for browsers
 _IM_COPY_RE = re.compile(r"@media[ \t\n\r\f]+ps-[0-9a-f]{10}[ \t\n\r\f]*$", re.I)
@@ -495,6 +505,9 @@ _CLASS_TOKEN_RE = re.compile(r"[^ \t\n\r\f]+")
 _BREAKS_AS_TABS = {10: 9, 12: 9, 13: 9}
 MAX_CLASS_ATTR_TEXT = 262144  # characters one file's attribute selectors on class are written as exactly, in all
 MAX_SELECTOR_COPIES = 64  # selectors one selector is written as, for the s flag over several values (_expand)
+# values one file's attribute selectors are read on, in all (each selector reads every value of its attribute once):
+# past it a selector is read near (review114 #7: 3,000 [class~=x i] over 30,000 class values took 495 s)
+MAX_ATTR_READS = 3000000
 # what an id is referred to by, besides href: url(#id) anywhere, an animation's begin and end, aria-* lists
 _URL_REF_RE = re.compile(r"""url\([ \t\n\r\f]*(['"]?)#([^'")\s]+)\1[ \t\n\r\f]*\)""", re.I)
 _SYNC_REF_RE = re.compile(r"(?<![\w.-])([A-Za-z_][\w-]*)(?=\.)")
@@ -514,18 +527,39 @@ class _ClassValues(list):
     def __init__(self, pairs, deadline=None):
         list.__init__(self, pairs)
         self.room, self.deadline = MAX_CLASS_ATTR_TEXT, deadline
-        self.tokens = None
+        self.reads = MAX_ATTR_READS
+        self.tokens = self.lowered = None
+        self.attrs = None  # (_AttrValues: the file's other attributes the scope renames)
+        self.unused = None  # (a class no element carries, _-SCOPE, __-SCOPE...: MSVG's stop-color, see SCOPE_RE)
 
-    def token_sets(self):
-        """[(classes before, classes after)] of each value, read once, the first time a selector needs them."""
+    def read(self, count):
+        """Whether count more values can be read within MAX_ATTR_READS (and they are counted); the clock is looked at."""
+        _in_time(self.deadline)
+        if count > self.reads:
+            self.reads = 0
+            return False
+        self.reads -= count
+        return True
+
+    def lower(self):
+        """[(value before, value after)] in ASCII lower case, read once, for the i flag."""
+        if self.lowered is None:
+            self.lowered = [(b.translate(_ASCII_LOWER), a.translate(_ASCII_LOWER)) for b, a in self]
+        return self.lowered
+
+    def token_sets(self, folded=False):
+        """[(classes before, classes after)] of each value (in ASCII lower case when folded, for the i flag), read once,
+        the first time a selector needs them."""
         if self.tokens is None:
+            self.tokens = {}
+        if folded not in self.tokens:
             tokens = []
-            for n, (before, after) in enumerate(self):
+            for n, (before, after) in enumerate(self.lower() if folded else self):
                 if n % TIME_CHECK_EVERY == 0:
                     _in_time(self.deadline)
                 tokens.append((frozenset(class_tokens(before)), frozenset(class_tokens(after))))
-            self.tokens = tokens
-        return self.tokens
+            self.tokens[folded] = tokens
+        return self.tokens[folded]
 
 
 def _attr_text(value, op="=", flag=""):
@@ -541,7 +575,7 @@ def _attr_text(value, op="=", flag=""):
 
 
 def _scope_where(scope):
-    return ':where(.%s *,[class*="%s"])' % (scope, scope)
+    return ':where(.%s *,[class*="%s"],[class*="%s"] *)' % (scope, scope, scope)
 
 
 def _root_is_scope(selector, scope):
@@ -624,25 +658,35 @@ def _class_attr(inside, scope, classes, near=False):
     once per value (_expand): inside :is() a browser would drop only that part."""
     m = _CLASS_ATTR_RE.match(inside)
     if not m:
-        return "[" + inside + "]"
+        return _renamed_attr(inside, scope, classes)
     op, flag = m.group(1), m.group(5) or ""
     want = next((v for v in m.group(2, 3, 4) if v is not None), "")
     if near or getattr(classes, "room", 1) <= 0:
         return _near_class_attr(op, want, flag, scope)
+    if op and isinstance(classes, _ClassValues) and not classes.read(2 * len(classes)):
+        return _near_class_attr(op, want, flag, scope)
     strict = flag if flag in ("s", "S") else ""
     text = None
-    if op == "~=" and want and not any(c in want for c in _CSS_SPACE):
+    # (with the i flag, the values in lower case, read once, and the selector's: read without it; ~= on each value's
+    # classes, read once)
+    folded = flag in ("i", "I") and isinstance(classes, _ClassValues)
+    pairs, look, match = ((classes.lower(), want.translate(_ASCII_LOWER), "") if folded else (classes, want, flag))
+    sets = classes.token_sets(folded) if op == "~=" and isinstance(classes, _ClassValues) else None
+    whole = op == "~=" and want and not any(c in want for c in _CSS_SPACE)
+    if sets is not None:
+        hits = [whole and look in b for b, _ in sets]
+    else:
+        hits = [_attr_matches(before, op, look, match) for before, _ in pairs]
+    if whole:
         # (a whole class: the same class renamed, when it takes the same elements renamed as before, which it does
         # unless the file already had a class ending with its scope)
-        token = _renamed(want, scope)
-        sets = classes.token_sets() if isinstance(classes, _ClassValues) else None
-        if (all((want in b) == (token in a) for b, a in sets) if sets is not None and flag not in ("i", "I") else
-                all(_attr_matches(before, op, want, flag) == _attr_matches(after, op, token, flag)
-                    for before, after in classes)):
+        token, renamed = _renamed(want, scope), _renamed(look, scope)
+        if (all(hit == (renamed in a) for hit, (_, a) in zip(hits, sets)) if sets is not None else
+                all(hit == _attr_matches(after, op, renamed, match) for hit, (_, after) in zip(hits, pairs))):
             text = _attr_text(token, "~=", flag)
     if text is None:
         found = [t for t in (_attr_text(after, "=", strict) for after in dict.fromkeys(
-            after for before, after in classes if _attr_matches(before, op, want, flag))) if t]
+            after for hit, (_, after) in zip(hits, classes) if hit)) if t]
         if len(found) > 1 and strict:
             text = found
         else:
@@ -657,6 +701,60 @@ def _class_attr(inside, scope, classes, near=False):
             size = len(text)
         classes.room -= size
     return text
+
+
+# an attribute selector on any attribute: [id="r"], [*|href^="#"], [fill*=url i]
+_ATTR_SELECTOR_RE = re.compile(r"""^[ \t\n\r\f]*(?:(\*|[\w-]*)\|)?([\w-]+)[ \t\n\r\f]*(?:([~|^$*]?=)[ \t\n\r\f]*"""
+                               r"""(?:"([^"]*)"|'([^']*)'|([^ \t\n\r\f"']+))[ \t\n\r\f]*(?:([iIsS])[ \t\n\r\f]*)?)?$""")
+
+
+class _AttrValues:
+    """The values of the file's attributes other than class that the scope renames (ids, href, url(#) references,
+    begin and end, aria-* lists, style), before and after, by element: [{(namespace, name): (before, after)}]."""
+
+    def __init__(self, before, elements):
+        self.rows, self.changed = [], set()
+        for values, el in zip(before, elements):
+            row = {}
+            for key, value in el.attrib.items():
+                if key == "class":
+                    continue
+                name = _split(key)
+                row[name] = (values.get(key, value), value)
+                if row[name][0] != value:
+                    self.changed.add(name[1])
+            self.rows.append(row)
+
+
+def _renamed_attr(inside, scope, classes):
+    """An attribute selector (its inside) on an attribute whose values the scope renames (review114 #4: [id="r"] and
+    use[href="#r"] matched nothing once ids were r-SCOPE), read on the file's own values: the values after of the
+    elements it matched ([id="r-SCOPE"], or :is() of several, of the same weight), or one no element has; as it is
+    when nothing it names was renamed, with the s flag, past MAX_ATTR_READS, or when what it is written as would
+    select another element too."""
+    attrs = getattr(classes, "attrs", None)
+    m = _ATTR_SELECTOR_RE.match(inside)
+    if attrs is None or not m or not m.group(3) or m.group(2) not in attrs.changed or (m.group(7) or "") in ("s", "S"):
+        return "[" + inside + "]"
+    ns, name, op, flag = m.group(1), m.group(2), m.group(3), m.group(7) or ""
+    if ns not in (None, "", "*") or not classes.read(len(attrs.rows)):
+        return "[" + inside + "]"
+    want = next((v for v in m.group(4, 5, 6) if v is not None), "")
+    found, rows = {}, []
+    for row in attrs.rows:
+        pairs = [pair for (uri, local), pair in row.items() if local == name and (ns == "*" or not uri)]
+        hit = [after for before, after in pairs if _attr_matches(before, op, want, flag)]
+        found.update((after, True) for after in hit)
+        rows.append((bool(hit), [after for _, after in pairs]))
+    if any(hit != any(after in found for after in afters) for hit, afters in rows):
+        return "[" + inside + "]"
+    head = ("*|" if ns == "*" else "") + name
+    texts = [t for t in (_attr_text(after).replace("[class", "[" + head, 1) if _attr_text(after) else None
+                         for after in found) if t]
+    if len(texts) != len(found):
+        return "[" + inside + "]"
+    return (texts[0] if len(texts) == 1 else ":is(%s)" % ",".join(texts) if texts
+            else '[%s="%s %s"]' % (head, scope, scope))
 
 
 # functions whose argument is a selector list (an item of it may be one of several); in :nth-child() and
@@ -872,8 +970,8 @@ def scope_selector(selector, scope, classes=()):
     changes nothing: the file's own scope's :where() is taken off and put back (another scope's stays, renamed: what
     a logo drawn into this one styled, it still styles alone)."""
     out = []
-    own = _scope_where(scope)
-    for each in _rename_names(_root_is_scope(selector.strip().replace(own, ""), scope), scope, classes):
+    own = _SCOPE_WHERE_RE.sub(lambda m: "" if m.group(1) == scope else m.group(), selector.strip())
+    for each in _rename_names(_root_is_scope(own, scope), scope, classes):
         scoped = _scope_one(each, scope)
         if not scoped:
             return []
@@ -1005,16 +1103,21 @@ def _scope_pieces(css, scope, names, deadline, classes, mode):
                 continue
             media = re.match(r"@media\b(.*)$", head, re.I | re.S)
             if mode == "top" and media and _plain_media(media.group(1)):
-                # (librsvg applies it: its own rules stay in it, a copy for librsvg goes beside it)
-                run = []
+                # (librsvg applies it: its own rules stay in it, a copy for librsvg goes beside it, and the copy for
+                # browsers in @supports inside it, which librsvg skips whole: a :where() it cannot parse would cost it
+                # the rest of the block)
+                run, held = [], None
                 for where, text in _scope_pieces(body, scope, names, deadline, classes, "plain") + [("end", "")]:
-                    if where == "rule":
-                        run.append(text)
-                        continue
-                    if run:
-                        pieces.append(("rule", "%s{%s}" % (prelude, "".join(run))))
+                    now = where if where in ("rule", "browser") else None
+                    if run and now != held:
+                        inner = "".join(run)
+                        pieces.append(("rule", "%s{%s}" % (prelude, inner if held == "rule" else
+                                                           "@supports (--%s:1){%s}" % (scope, inner))))
                         run = []
-                    if where != "end":
+                    held = now
+                    if now:
+                        run.append(text)
+                    elif where != "end":
                         pieces.append((where, text))
                 continue
             inner = "".join(text for _, text in _scope_pieces(body, scope, names, deadline, classes,
@@ -1037,9 +1140,13 @@ def _scope_pieces(css, scope, names, deadline, classes, mode):
             continue
         if not any(_SCOPE_WHERE_RE.search(s) or _ROOT_WHERE_RE.search(s) for s in selectors):
             # (as written, for librsvg: a rule a cleaned file already holds for browsers had none)
+            stops = ";".join(d for d in _split_top(decls, ";") if d.partition(":")[0].strip().lower() == "stop-color")
+            if mode == "top" and stops:
+                # (MSVG's stop-color, see SCOPE_RE: a rule at the top level of a class no element carries)
+                pieces.append(("rule", ".%s{%s}" % (getattr(classes, "unused", None) or "_-" + scope, stops)))
             pieces.append(("im", "%s{%s}" % (",".join(_rename_names(s.strip(), scope, raw=True)[0] for s in selectors),
                                              decls)))
-        pieces.append(("browser" if mode == "top" else "rule", text))
+        pieces.append(("browser" if mode in ("top", "plain") else "rule", text))
     return pieces
 
 
@@ -1102,6 +1209,9 @@ def scope_styles(root, deadline=None):
 
     styled = [el for el in elements if el.get("style")]
     before = [(marked(el.get("class")), el) for el in elements if el.get("class") is not None] if sheets else []
+    # (every other attribute's value as the file's attribute selectors read it, when a sheet holds one)
+    values = ([{key: marked(value) for key, value in el.attrib.items() if key != "class"} for el in elements]
+              if any("[" in el.text for el in sheets) else None)
     taken = {}  # value once renamed: the value it was
     member = "-" + mark
     for n, (value, el) in enumerate(before):
@@ -1132,6 +1242,9 @@ def scope_styles(root, deadline=None):
     elif root.get("class") is None:
         root.set("class", mark)
     classes = _ClassValues([(value, el.get("class")) for value, el in before], deadline)
+    carried = {c for value, el in before for c in class_tokens(el.get("class"))}
+    classes.unused = next(name for name in ("%s-%s" % ("_" * k, mark) for k in range(1, len(carried) + 2))
+                          if name not in carried)
     # ids, and everything that refers to one
     known = set()
     for el in elements:
@@ -1158,16 +1271,19 @@ def scope_styles(root, deadline=None):
     names = {}
     for el in sheets:
         names.update(_keyframe_names(el.text, mark))
-    for el in sheets:
-        el.text = scope_stylesheet(el.text, mark, names, deadline, classes)
     for el in styled:
         el.set("style", _rename_url_refs(_rename_animations(marked(el.get("style")), names), mark))
+    if values is not None:
+        classes.attrs = _AttrValues(values, elements)
+    for el in sheets:
+        el.text = scope_stylesheet(el.text, mark, names, deadline, classes)
     if any(_scope_where(mark) in el.text for el in sheets):
-        # (a rule held to the file reaches an element by a class it carries, so that the copy a <use> draws of it,
-        # which carries its attributes but sits outside the root, is reached too; an element with no attribute at all
-        # is left without one: librsvg 2.40 applies no style sheet rule to such an element, and would to it then)
+        # (a rule held to the file reaches the copy a <use> draws, which carries the attributes of the element it names
+        # but sits outside the root, by the class that element carries, and what is inside it as inside the scope)
+        used = {value[1:] for el in elements if local_name(el) == "use"
+                for key, value in el.attrib.items() if _split(key)[1] == "href" and value.startswith("#")}
         for el in elements:
-            if el is not root and el.get("class") is None and el.attrib and local_name(el) != "style":
+            if el is not root and el.get("class") is None and el.get("id") in used:
                 el.set("class", member)
     scope = "ps-" + hashlib.sha256(serialize(root).encode("utf-8")).hexdigest()[:10]
     for el in sheets:
@@ -1226,6 +1342,34 @@ def _zero_length(text):
     text = text[:-1] if text.endswith("%") else text
     m = _LENGTH_RE.match(text) if len(text) <= MAX_NUMBER_CHARS else None
     return bool(m) and float(m.group(1)) == 0
+
+
+# a width or height declared (not stroke-width, max-width or min-width), and what gives a box room besides them
+_SIZE_DECL_RE = re.compile(r"(?i)(?<![\w-])(width|height)[ \t\n\r\f]*:")
+_BOX_ROOM_RE = re.compile(r"(?i)(?<![\w-])(?:min-width|min-height|min-inline-size|min-block-size|inline-size|block-size|"
+                          r"padding|border)[\w-]*[ \t\n\r\f]*:")
+_OVERFLOW_DECL_RE = re.compile(r"(?i)(?<![\w-])overflow(?:-x|-y|-inline|-block)?[ \t\n\r\f]*:[ \t\n\r\f]*([\w-]*)")
+
+
+def _of_no_size(root):
+    """Whether the root <svg> is of no size and draws nothing past it, by what applies (review114 #6: width="0"
+    height="0" with style="width:100vw;height:100vh" is the size of the page): a width or a height of zero by its own
+    style attribute, or by its attribute when its style attribute does not set it, and in either case no style sheet
+    of the file sets it; nothing anywhere giving it room (a minimum or logical size, padding, a border); and no
+    overflow but hidden or clip anywhere (what overflows a box of no size is drawn on the page)."""
+    style = root.attrib.get("style") or ""
+    sheets = "".join(el.text or "" for el in root.iter() if isinstance(el.tag, str) and local_name(el) == "style")
+    if _BOX_ROOM_RE.search(style) or _BOX_ROOM_RE.search(sheets):
+        return False
+    for text in (style, sheets, "overflow:" + (root.attrib.get("overflow") or "hidden")):
+        if any(m.group(1).lower() not in ("hidden", "clip") for m in _OVERFLOW_DECL_RE.finditer(text)):
+            return False
+    in_sheets = {m.group(1).lower() for m in _SIZE_DECL_RE.finditer(sheets)}
+    own = declarations(style)
+    for k in ("width", "height"):
+        if k not in in_sheets and _zero_length(own[k] if k in own else root.attrib.get(k)):
+            return True
+    return False
 
 
 def _fmt(n):
@@ -1484,12 +1628,9 @@ class Styles:
 
     def _inside(self, el, scope):
         """The element is one of the scope's file (the scope's :where()): a class it carries holds the scope, or it is
-        inside the root that carries the class scope."""
-        if any(scope in c for c in self._class_set(el)):
-            return True
-        el = self.parents.get(el)
+        inside an element one of whose classes does (the root, or the element a <use> names)."""
         while el is not None:
-            if scope in self._class_set(el):
+            if any(scope in c for c in self._class_set(el)):
                 return True
             el = self.parents.get(el)
         return False
@@ -2417,10 +2558,7 @@ def serialize(root):
 
 def sanitize_tree(root, deadline=None):
     """Return (clean root, info) for a parsed SVG root; SvgTimeLimit past the deadline (time.monotonic())."""
-    # (no size by its attributes or its own style attribute, as a hidden sprite sheet is written)
-    own = declarations(root.attrib.get("style"))
-    count = _Counter(deadline, absolute=any(_zero_length(root.attrib.get(k)) or _zero_length(own.get(k))
-                                            for k in ("width", "height")))
+    count = _Counter(deadline, absolute=_of_no_size(root))
     clean = _copy(root, count)
     box = parse_viewbox(clean.attrib.get("viewBox"))
     if box is None:
