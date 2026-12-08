@@ -27,10 +27,11 @@ this check reads from it (RULES says why), and every difference --out writes lis
 after". On top of the rules, promises hold whatever v1.0.0 did: no value a rule sets aside on the sheet's words (a chip,
 material, FSC, VAT, item or date label before it, a named chip model, a version mark, a postal code inside an address, a
 real date) is read; a proof round is never above another value, and is the job only on a sheet with no other labelled
-number; what the next reader adds (a Docket or Auftrag label, a table's job column, a heading over a form box, a code
-joined by an en or em dash that v1.0.1 read nothing of, a value v1.0.1 set aside as a date) is the job only when nothing
-v1.0.1 read is on the sheet, so a sheet with a Job label's value v1.0.1 read reads one, and a sheet with only a Docket,
-Auftrag or job-column value reads that; and on every sheet where v1.0.0's job is the sheet's known job (a Job, Docket,
+number; a Docket or Auftrag label's value on a line the sheet prints ranks with v1.0.1's Job label (round 31); what else
+the next reader adds (a Docket or Auftrag label before a form box, a table's job column, a heading over a form box, a
+code joined by an en or em dash that v1.0.1 read nothing of, a value v1.0.1 set aside as a date) is the job only when
+nothing v1.0.1 read is on the sheet, so a sheet with a printed Job, Docket or Auftrag value reads one, and a sheet with
+only a job-column value reads that; and on every sheet where v1.0.0's job is the sheet's known job (a Job, Docket,
 Auftrag or job-column value), this check's is the same. A labelled Job, Order or PO value v1.0.0 read is still read
 unless its own element's rule says otherwise. --self-test runs the gate on this check (it must pass) and on mutants of
 it, each of which it must fail. Python 3.9+ standard library; it needs git for the two earlier revisions. Exit codes: 0
@@ -135,7 +136,8 @@ RULES = {
     "dashes": "a value with an en or em dash, which v1.0.0 cut at the dash, is read whole by the dash rules (a word "
               "joined by another dash, or a code of letters and a digit after the number's digits, no part of it)",
     "forms": "a form box's value is read under the label printed before or over the box, or its field's name",
-    "labels": "a Docket or Auftrag label's value, which v1.0.0 did not read, is read, ranked after what v1.0.1 read",
+    "labels": "a Docket or Auftrag label's value, which v1.0.0 did not read, is read, ranked with v1.0.1's Job label "
+              "on a line the sheet prints, after what v1.0.1 read beside a form box",
     "tables": "a table's job column (a heading with a number word in a row of headings, over one code) is read, "
               "ranked after what v1.0.1 read",
 }
@@ -304,7 +306,8 @@ class Element(object):
         if self.family == "jobcol":
             out.append((SECOND, 1))
         elif self.family in LABELLED:
-            out.append((FIRST if self.v101_label() else SECOND, TIERS.get(self.family, 3)))
+            new_job = self.family in ("docket", "auftrag") and self.kind == "line"  # (printed with its value)
+            out.append((FIRST if self.v101_label() or new_job else SECOND, TIERS.get(self.family, 3)))
         if CODE.match(value) and not self.code_vetoed(value) and self.family != "jobcol":
             out.append((FIRST if self.v101_code() else SECOND, 4))
         return sorted(set(out))
