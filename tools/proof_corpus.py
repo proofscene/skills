@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The proof check's regression gate for ordinary files: proof_preflight.py on generated ordinary but large proofs,
-each report's facts compared with the facts stored for it in tools/proof_corpus_expected.json, and on the live proof
-sheets, compared with a baseline version of the check (a git revision), with the times.
+each report's facts compared with the facts stored for it (tools/proof_corpus_expected/<case>.json), and on the live
+proof sheets, compared with a baseline version of the check (a git revision), with the times.
 
     python tools/proof_corpus.py [--matrix]           the generated proofs against their stored facts, and with
                                                       --matrix every cell of the job-number layout matrix against
@@ -35,7 +35,7 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = "skills/print-proof-to-3d/scripts"
 CHECK = os.path.join(ROOT, *SCRIPTS.split("/"), "proof_preflight.py")
-EXPECTED = os.path.join(ROOT, "tools", "proof_corpus_expected.json")
+EXPECTED = os.path.join(ROOT, "tools", "proof_corpus_expected")  # a <case>.json for each generated case
 ORDINARY_SECONDS = 5.0
 CALIBRATION_HERE = 0.15  # seconds the calibration loop takes where the time bounds were set (Windows 11, Python 3.13)
 SLOWDOWN_MAX = 8.0
@@ -117,7 +117,10 @@ SIGN_OFF = ["Approved by: ____________________   Date: ____________",
 
 
 def esc(text):
-    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    """Text as a PDF string for the WinAnsi font: escapes, and an en dash, em dash or trademark sign as WinAnsi's 0x96,
+    0x97 or 0x99."""
+    return (text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)").replace("\u2013", "\x96")
+            .replace("\u2014", "\x97").replace("\u2122", "\x99"))
 
 
 def lines_ops(lines, top=780, font="F1", size=10):
@@ -251,20 +254,21 @@ BODY = ["Harbor Hotel room key card", "Size: 85.6 x 54 mm (CR80), 0.76 mm PVC", 
 HEADER = "Job No.: HH-24187   Customer: Harbor Hotel   Proof 2   30.11.2026"
 
 
-def case_header(style, reference=None):
+def case_header(style, reference=None, header=HEADER):
     """The job line in a header or footer marked as an artifact: Acrobat's Header & Footer, a tagged Word export (body
     in /P marked content, a page-number footer), a LibreOffice export (an /Artifact BMC footer). reference: another
-    labelled reference (a customer PO, an order or ticket number) set in the body, under its first two lines."""
+    labelled reference (a customer PO, an order or ticket number) set in the body, under its first two lines. header:
+    the header's or footer's text."""
     ops = ["0.9 g 40 380 240 150 re f 0.9 g 315 380 240 150 re f"]
     body = BODY[:2] + [reference] + BODY[2:] if reference else BODY
     for k, line in enumerate(body):
         t = "BT /F1 11 Tf 40 %d Td (%s) Tj ET" % (340 - 22 * k, esc(line))
         ops.append("/P <</MCID %d>> BDC %s EMC" % (k, t) if style == "word" else t)
     if style == "libreoffice":
-        ops.append("/Artifact BMC BT /F1 9 Tf 40 20 Td (%s) Tj ET EMC" % esc(HEADER))
+        ops.append("/Artifact BMC BT /F1 9 Tf 40 20 Td (%s) Tj ET EMC" % esc(header))
     else:
         ops.append("/Artifact <</Attached [/Top] /Type /Pagination /Subtype /Header>> BDC "
-                   "BT /F1 9 Tf 40 810 Td (%s) Tj ET EMC" % esc(HEADER))
+                   "BT /F1 9 Tf 40 810 Td (%s) Tj ET EMC" % esc(header))
     if style == "word":
         ops.append("/Artifact <</Attached [/Bottom] /Type /Pagination /Subtype /Footer>> BDC "
                    "BT /F1 9 Tf 290 20 Td (1) Tj ET EMC")
@@ -307,13 +311,33 @@ def case_dense(rows, where="footer", reference=None, long_lines=False, size=3, l
     return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
 
 
+def case_dense_art(rows=590, art_rows=40, reference=None):
+    """A dense page whose own text fits sheet_text (rows short lines of 1.2 pt type at 1.35 pt leading, the job line
+    the last of them) and whose parent-page artifacts (art_rows dieline labels, set between the body's baselines)
+    add rows of their own, so the page and its artifacts laid out together run past the rows a page keeps.
+    reference: a customer PO or the like set under the first line."""
+    lines = ["Harbor Hotel welcome pack carton, 120 x 80 x 40 mm"]
+    lines += ["%s %d kJ" % (LANGS[k % len(LANGS)], 1000 + k) for k in range(rows - 2)] + [HEADER]
+    if reference:
+        lines.insert(1, reference)
+    ops = ["BT /F1 1.2 Tf 30 %.3f Td (%s) Tj ET" % (805 - 1.35 * k, esc(line)) for k, line in enumerate(lines)]
+    step = max(1, len(lines) // max(1, art_rows))
+    ops += ["/Artifact BMC BT /F1 1.2 Tf 30 %.3f Td (Dieline %d: cut line) Tj ET EMC" % (805 - 1.35 * (step * j + 0.5),
+                                                                                        j + 1)
+            for j in range(art_rows)]
+    return one_page(stream(b"", "\n".join(ops).encode("latin-1")), catalog=b" /MarkInfo << /Marked true >>")
+
+
 def case_carton(rows=120, reference=None):
     """A carton proof's dieline: four panels side by side, each with its own text at its own leading (rows short lines
-    each), the job line stamped by Acrobat's Header & Footer as a footer artifact. reference: a line in panel 1."""
+    each), the job line stamped by Acrobat's Header & Footer as a footer artifact. reference: a line of its own over
+    the panels (in a panel it would share a row with the other panels' lines, and be read with them)."""
     ops = ["0.5 w 20 20 m 575 20 l 575 820 l 20 820 l h S"]
+    if reference:
+        ops.append("BT /F1 6 Tf 25 810 Td (%s) Tj ET" % esc(reference))
     for panel in range(4):
         leading, x = 3.0 + 0.4 * panel, 25 + 140 * panel
-        head = ["Panel %d" % (panel + 1)] + ([reference] if reference and panel == 0 else [])
+        head = ["Panel %d" % (panel + 1)]
         for k in range(rows):
             lang = LANGS[(k + panel) % len(LANGS)]
             head.append("%s  Energy %d kJ / %d kcal per 100 g" % (lang, 1000 + k, 240 + k) if panel % 2 else
@@ -327,7 +351,7 @@ def case_carton(rows=120, reference=None):
 
 # ---------------------------------------------------------------- the job-number layout matrix
 #
-# Every layout a review has used for the job number (rounds 16 to 19), each crossed with every competing reference a
+# Every layout a review has used for the job number (rounds 16 to 25), each crossed with every competing reference a
 # body can carry. Each layout states its job number and the line it is read from; each reference states what the check
 # also lists in other_references (a date is no job number, so it lists nothing). Every cell must give exactly that.
 
@@ -432,9 +456,86 @@ def m_form(reference, labels=True):
     return data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [20 0 R 21 0 R 22 0 R] >>")
 
 
-# The ranking every cell holds to, from strong to weak: a Proof Kit panel's Proof value (tier 0); a job label (1); a
-# proof label (2); a reference, order, PO or ticket label (3); a bare code (4). Within a tier the first in the page's
-# reading order. A date, and a proof round of three digits or fewer, is no job number at all.
+FORM_OVER = [("Job number", "HH-24187"), ("Customer", "Harbor Hotel"), ("Proof date", "06.12.2026")]
+
+
+def m_form_over(reference, names="generic", where="over"):
+    """A fillable proof form with each label printed over its box (where="before": before it, on its line), with no
+    colon, and the value typed into the box; the fields named as a form tool names them unasked (Text1, Text2, ...)
+    or with the form's own snake_case names (job_number, ...)."""
+    keys = (["Text%d" % (k + 1) for k in range(len(FORM_OVER))] if names == "generic" else
+            ["job_number", "customer_name", "proof_date"])
+    ops = [bt(108, 812 - 40 * k, label, 8) if where == "over" else bt(40, 798 - 40 * k, label, 8)
+           for k, (label, _) in enumerate(FORM_OVER)]
+    if reference:
+        ops.append(bt(40, 600, reference))
+    ops += [bt(40, 400 - 14 * k, line) for k, line in enumerate(SIGN_OFF)]
+    widgets = {}
+    for k, ((_, value), key) in enumerate(zip(FORM_OVER, keys)):
+        widgets[20 + k] = (b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s) /V (%s) /F 4 /Rect [108 %d 300 %d] "
+                           b"/P 3 0 R >>" % (key.encode(), value.encode(), 794 - 40 * k, 808 - 40 * k))
+    data = one_page(stream(b"", "\n".join(ops).encode("latin-1")), extra_objs=widgets,
+                    catalog=b" /AcroForm << /Fields [20 0 R 21 0 R 22 0 R] >>")
+    return data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [20 0 R 21 0 R 22 0 R] >>")
+
+
+FORM_GRID = {
+    # what is printed around the one box (Text1, HH-24187): over it, before it on its line, or both
+    "grid": [(108, 792, "Job number", 8), (40, 778, "Front:", 9)],
+    "value-over": [(40, 792, "Customer", 9), (108, 792, "Harbor Hotel", 9), (40, 778, "Job number", 9)],
+    "heading-edge": [(108, 792, "Order details", 9), (40, 778, "Job number", 9)],
+    "two-line": [(40, 786, "Job", 9), (40, 776, "number:", 9)],
+    # round 23: a taller box, its label over a hint or the same label in a second language, both before it
+    "hint": [(40, 782, "Job No.:", 9), (40, 773, "(see order)", 7)],
+    "bilingual": [(40, 782, "Job No.:", 9), (40, 773, "Auftrags-Nr.:", 9)],
+}
+FORM_RECT = {"hint": b"108 770 300 792", "bilingual": b"108 770 300 792"}  # (else 108 774 300 788)
+
+
+def m_form_grid(reference, variant="grid"):
+    """A fillable form's one box, named Text1 as a form tool names it, with what is printed around it (FORM_GRID): a
+    grid's column label over the box and its row label before it; a row of a label and a printed value over the box
+    and the box's own label before it; a heading over the box at its left edge; a label on two lines before it."""
+    ops = [bt(x, y, text, size) for x, y, text, size in FORM_GRID[variant]]
+    if reference:
+        ops.append(bt(40, 600, reference))
+    ops += [bt(40, 400 - 14 * k, line) for k, line in enumerate(SIGN_OFF)]
+    widget = (b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Text1) /V (HH-24187) /F 4 /Rect [%s] /P 3 0 R >>"
+              % FORM_RECT.get(variant, b"108 774 300 788"))
+    data = one_page(stream(b"", "\n".join(ops).encode("latin-1")), extra_objs={20: widget},
+                    catalog=b" /AcroForm << /Fields [20 0 R] >>")
+    return data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [20 0 R] >>")
+
+
+def m_table(reference):
+    """A sheet whose job number is a table's column: a header row ("JOB NO.   CUSTOMER   DATE", one size with its
+    values) over the row of values; the reference in the body under it."""
+    ops = [bt(40, 800, "JOB NO."), bt(160, 800, "CUSTOMER"), bt(320, 800, "DATE"), bt(40, 786, "31192"),
+           bt(160, 786, "Harbor Hotel"), bt(320, 786, "30.11.2026")]
+    if reference:
+        ops.append(bt(40, 740, reference))
+    ops += [bt(40, 400 - 14 * k, line) for k, line in enumerate(SIGN_OFF)]
+    return one_page(stream(b"", "\n".join(ops).encode("latin-1")))
+
+
+# The ranking every cell holds to, from strong to weak. First, every kind v1.0.1 read: a Proof Kit panel's Proof value
+# (tier 0); a job label (1; then a job label v1.0.1 did not know that names a number, Docket No., Job Bag No. or
+# Auftrags-Nr., on a line the page prints with its value, 1.5); a proof label (2); a reference, order, PO or ticket
+# label (3); a bare code set with hyphens (4), on the page's lines, its rows with form values in place, and a form
+# field's name, tooltip or the label printed before its box. Then what the next reader adds (10 + its tier): a docket,
+# job bag or Auftrag label beside a form box (11), a commande, pedido or ordine label (13), a table's job column (11), a
+# heading printed over a form box (its tier + 10), a bare code joined by an en or em dash (14). Last, a proof round (25:
+# a number of three digits or fewer under a proof label, the job only on a sheet with no other labelled number). Within
+# a tier the first in the page's reading order. A code joined by dashes holding the first-rank job as a piece is that
+# job kept whole. No candidate at all: the first word after a Chip, IC, Material or FSC label, an FSC licence code, a
+# tax ID, an item's, SKU's or article's number, a postal code in an address, a chip model named whole (but under a Job
+# or Order label), a real calendar date, a version or revision mark under a proof label or unlabelled (or shaped like
+# one under a Ref or PO label), a bare word joined to a year or a month date ("FEST-2026", "06-DEC-2026"). A code shaped
+# like a date that cannot be one ("26.11.0042") is a job number. An en or em dash after letters or digits joins a
+# code-like part (capitals and digits) holding a digit or leading on to another dash ("PS-2610-ALD-01", "HH-KC-24187"
+# whole), else it ends the value ("24187-Harbor", "24187-HARBOR HOTEL", "2610-ALD" end at the digits). Rising numbers of
+# as many digits are a range read as its first number ("4471-4480"), unless the first is a year ("2026-4471" stays
+# whole).
 MATRIX_LAYOUTS = [
     # (name, maker(reference line), job number, the line it is read from, its tier, whether it comes before a body
     # reference in reading order)
@@ -457,7 +558,24 @@ MATRIX_LAYOUTS = [
     ("kit-panel", m_kit, "PS-2610-VEL-01", "Proof   PS-2610-VEL-01", 0, True),
     ("body-job", m_body, "HH-24187", "Job ID: HH-24187", 1, False),
     ("form-labels", m_form, "HH-24187", "Job No.:   HH-24187", 1, True),
-    ("form-names", lambda ref: m_form(ref, labels=False), "HH-24187", "Job No: HH-24187", 1, True),
+    ("form-names", lambda ref: m_form(ref, labels=False), "HH-24187", "Job No: HH-24187", 1, False),
+    # round 20: a footer order number under a body reference of its tier (the first in reading order wins); a form
+    # with its labels printed over the boxes; a page whose own text fits but runs past the rows kept with its artifacts
+    ("footer-order", lambda ref: case_header("libreoffice", ref, TITLE_HEADERS["order"]), "2026-0511",
+     TITLE_HEADERS["order"], 3, False),
+    ("form-over", m_form_over, "HH-24187", "Job number   HH-24187", 4, True),
+    ("form-over-named", lambda ref: m_form_over(ref, names="named"), "HH-24187", "job number: HH-24187", 1, False),
+    ("dense590-art40", lambda ref: case_dense_art(590, 40, ref), "HH-24187", HEADER, 1, False),
+    # round 22: one box with a grid's labels, a value row over it, a heading at its edge, a two-line label
+    ("form-grid", lambda ref: m_form_grid(ref, "grid"), "HH-24187", "Front:   HH-24187", 4, True),
+    ("form-value-over", lambda ref: m_form_grid(ref, "value-over"), "HH-24187", "Job number: HH-24187", 1, False),
+    ("form-heading-edge", lambda ref: m_form_grid(ref, "heading-edge"), "HH-24187", "Job number: HH-24187", 1, False),
+    ("form-two-line", lambda ref: m_form_grid(ref, "two-line"), "HH-24187", "Job number: HH-24187", 1, False),
+    # round 23: a label over a hint, and over its second language, before a taller box
+    ("form-hint", lambda ref: m_form_grid(ref, "hint"), "HH-24187", "Job No.: HH-24187", 1, False),
+    ("form-bilingual", lambda ref: m_form_grid(ref, "bilingual"), "HH-24187", "Job No.: HH-24187", 1, False),
+    # round 25: a table's job column (its header over its value, read after the page's own lines)
+    ("table-header", m_table, "31192", "JOB NO: 31192", 11, False),
 ]
 MATRIX_REFERENCES = [
     # (name, the reference's line in the body, the value it gives, its tier; None: no job number at all)
@@ -470,7 +588,48 @@ MATRIX_REFERENCES = [
     ("vip", "Room VIP-00123", "VIP-00123", 4),
     ("proof-id", "Proof ID: PR-5521", "PR-5521", 2),
     ("date", "Proof: 30.11.2026", None, None),
-    ("round", "Proof No.: 002", None, None),
+    ("proof-no", "Proof No.: 482", "482", 25),
+    ("version", "Proof: v2.1", None, None),
+    ("revision", "Proof: R02", None, None),
+    ("order-coded", "Order No.: 26.11.0042", "26.11.0042", 13),
+    # round 21: a short job code under a Job label (no version), a proof round, a range, an en-dash code
+    ("job-short", "Job No.: R482", "R482", 1),
+    ("proof-round", "Proof: 003", "003", 25),
+    ("order-range", "Order No.: 4471\u20134480", "4471", 3),
+    ("ref-endash", "Ref: AB\u201377812", "AB\u201377812", 13),
+    # round 22: a chip, an FSC licence code, a bare chip model (none a job); a year-sequence job with an en dash; an em
+    # dash code
+    ("chip", "Chip: NTAG213", None, None),
+    ("fsc", "FSC C012345", None, None),
+    ("chip-model", "Inlay T5577 125 kHz", None, None),
+    ("job-year", "Job No.: 2026\u20130042", "2026\u20130042", 1),
+    ("job-emdash", "Job No.: KT\u20145521", "KT\u20145521", 11),
+    # round 23: a material or chip value before a job on one line, a chip label with a word after it, a trademarked
+    # FSC code, a year-sequence job above the year, a dash before a word, a chain of numbers
+    ("mat-job", "Material: PVC, Job No.: 31187", "31187", 1),
+    ("chip-order", "Chip: NTAG213 / Order: 4471-22", "4471-22", 3),
+    ("chip-ref", "Chip Ref: NTAG213", None, None),
+    ("fsc-tm", "FSC\u2122 C012345", None, None),
+    ("job-year-gt", "Job No.: 2026\u20134471", "2026\u20134471", 1),
+    ("job-dash-word", "Job No.: 31188\u2013Harbor", "31188", 1),
+    ("order-chain", "Order No.: 4471\u20134480\u20134490", "4471", 3),
+    # round 24: multi-part codes set with en dashes stay whole; a dash after digits before a capitalised word ends
+    ("code-chain", "Job No.: PS\u20132610\u2013ALD\u201301", "PS\u20132610\u2013ALD\u201301", 11),
+    ("digits-chain", "Job No.: 2610\u2013ALD\u201301", "2610\u2013ALD\u201301", 1),
+    ("digits-word", "Job No.: 2610\u2013ALD", "2610", 1),
+    ("digits-caps", "Job No.: 31189\u2014HARBOR HOTEL", "31189", 1),
+    ("letter-chain", "Order No.: A\u2013100\u2013B", "A\u2013100", 13),
+    # round 25: a four-digit proof number, a revision mark set with a dash, letter groups joined by dashes, more job
+    # labels, a printer's VAT ID and postal code, an item's number, a chip model under a Job label
+    ("proof-four", "Proof No.: 4471", "4471", 2),
+    ("rev-dash", "Proof: REV\u201304", None, None),
+    ("letters-dash", "Job No.: HH\u2013KC\u201331193", "HH\u2013KC\u201331193", 11),
+    ("docket", "Docket No.: 31190", "31190", 1.5),  # (round 31: a job label v1.0.1 did not know, naming a number:
+    ("auftrag", "Auftrags-Nr.: 31191", "31191", 1.5),  # first, right after v1.0.1's Job label)
+    ("vat", "VAT No. GB123456789", None, None),
+    ("postal", "D-80331 Muenchen", "D-80331", 4),
+    ("item", "Item: KC-100", None, None),
+    ("job-chip", "Job No.: EM4200", "EM4200", 1),
 ]
 
 
@@ -575,6 +734,10 @@ ORDINARY = [
     ("art-42mb", "one page of 42 MB of vector artwork, then the job lines", case_art),
     ("big-10x5", "10 pages of 5 MB of vector artwork each", case_big),
     ("raster-one-line", "a flattened image sheet with one live line", case_raster),
+    ("form-over-po", "a fillable form, each label printed over its box, the fields named Text1 to Text3, and a PO",
+     lambda: m_form_over(REFERENCES["po"])),
+    ("dense590-art40-po", "591 lines of 1.2 pt type, the job line the last, 40 artifact rows between them, and a PO",
+     lambda: case_dense_art(590, 40, REFERENCES["po"])),
 ]
 
 
@@ -715,6 +878,19 @@ def run_check(script, pdf):
     return proc.returncode, report, seconds
 
 
+SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,58}[A-Za-z0-9]$|^[A-Za-z0-9]{1,2}$")
+
+
+def link_code(job):
+    """The link code a job number makes, by the rule the check documents: the number itself when it is a link code
+    as it stands, else with each run of other characters as a hyphen (26.11.0042 makes 26-11-0042, an en-dash
+    2026-0042 makes 2026-0042), at most 60."""
+    if SLUG_RE.match(job):
+        return job
+    code = re.sub(r"[^A-Za-z0-9_-]+", "-", job).strip("-_")[:60]
+    return code if SLUG_RE.match(code) else None
+
+
 def facts(report):
     """What a report says about the file, as comparable strings."""
     out = set()
@@ -775,11 +951,38 @@ def baseline(rev, folder):
 
 
 def load_expected(path):
+    """The stored facts: a folder of one <case>.json each (as the repository keeps them), or one JSON file of
+    {case: facts}."""
+    if os.path.isdir(path):
+        out = {}
+        for f in sorted(os.listdir(path)):
+            if f.endswith(".json"):
+                with open(os.path.join(path, f), encoding="utf-8") as fh:
+                    out[f[:-5]] = json.load(fh)
+        return out
     try:
         with open(path, encoding="utf-8") as fh:
             return json.load(fh)
     except (OSError, ValueError):
         return {}
+
+
+def store_expected(path, stored):
+    """Write the stored facts back as load_expected reads them: in a folder, a file per case (a case no longer
+    generated loses its file); else one file."""
+    if path.endswith(".json"):
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(stored, fh, indent=1, sort_keys=True, ensure_ascii=False)
+            fh.write("\n")
+        return
+    os.makedirs(path, exist_ok=True)
+    for f in os.listdir(path):
+        if f.endswith(".json") and f[:-5] not in stored:
+            os.remove(os.path.join(path, f))
+    for name, data in stored.items():
+        with open(os.path.join(path, name + ".json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(data, fh, indent=1, sort_keys=True, ensure_ascii=False)
+            fh.write("\n")
 
 
 def main(argv=None):
@@ -788,7 +991,8 @@ def main(argv=None):
     p.add_argument("--fetch", metavar="DIR", help="download the live sheets into DIR and stop")
     p.add_argument("--sheets", metavar="DIR", help="the live sheets (DIR/kit and DIR/demo, from --fetch)")
     p.add_argument("--base", metavar="REV", help="the git revision the live sheets are compared with")
-    p.add_argument("--check", default=CHECK, help="the proof_preflight.py to test (default: this repository's)")
+    p.add_argument("--check", default=CHECK,
+                   help="the proof_preflight.py to test (default: the skill's)")
     p.add_argument("--expected", default=EXPECTED, help="the generated proofs' stored facts (default: %(default)s)")
     p.add_argument("--update-expected", action="store_true", help="store the generated proofs' facts as they are now")
     p.add_argument("--cases", metavar="NAMES", help="only these generated cases (comma-separated)")
@@ -837,6 +1041,11 @@ def main(argv=None):
             groups.append(("matrix", path))
         results, failed, stored = [], 0, {}
         print("%-52s %8s %8s  %s" % ("file", "base s", "now s", "result"))
+        if not args.update_expected:  # (stored facts no case is compared with: a renamed or removed case)
+            for name in sorted(set(expected) - {c[0] for c in ORDINARY}):
+                results.append({"group": "stored", "file": name + ".json", "problems": ["stored facts for no case"]})
+                failed += 1
+                print("%-52s %8s %8s  %s" % ((name + ".json")[:52], "-", "-", "stored facts for no case"))
         for group, path in groups:
             code, report, seconds = run_check(args.check, path)
             name = os.path.basename(path)[:-4]
@@ -848,7 +1057,8 @@ def main(argv=None):
                        sheet.get("other_references", []))
                 job = stated[path][0]
                 slug = report.get("next", {}).get("with_key", [])[-2:]
-                if got != stated[path] or sheet.get("link_code") != job or slug != ["--slug", job]:
+                want = link_code(job) if job else None
+                if got != stated[path] or sheet.get("link_code") != want or slug != ["--slug", want]:
                     problems.append("gave %r, stated %r" % (got, stated[path]))
                 if code != 0:
                     problems.append("exit %d" % code)
@@ -905,11 +1115,9 @@ def main(argv=None):
             for line in (row.get("gained", []) if group == "ordinary" else [])[:10]:
                 print("      gained: " + line[:150])
         if args.update_expected:
-            merged = dict(expected)
+            merged = {name: data for name, data in expected.items() if name in {c[0] for c in ORDINARY}}
             merged.update(stored)
-            with open(args.expected, "w", encoding="utf-8", newline="\n") as fh:
-                json.dump(merged, fh, indent=1, sort_keys=True, ensure_ascii=False)
-                fh.write("\n")
+            store_expected(args.expected, merged)
             print("stored the facts of %d generated cases in %s" % (len(stored), args.expected))
         if args.json:
             with open(args.json, "w", encoding="utf-8") as fh:

@@ -863,7 +863,8 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
     keeps no hash of a PDF, so the caller proves it is the same with --expect-sha256 (the sha256 the first send printed),
     and the link's recorded size agrees (its file name may differ: the same bytes can go up under a new temp name); a
     password, title or client name this send gives must be the live link's (a password is tried on the link itself:
-    password_opens). Anything else exits 11: link_live (live, with what differs) or link_attached (not live yet)."""
+    password_opens; not when the PDF already differs, so no try is spent against the viewer's lockout). Anything else
+    exits 11: link_live (live, with what differs) or link_attached (not live yet)."""
     proof_id = args.proof_id
     try:
         proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(proof_id, safe="")))
@@ -875,7 +876,7 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
         if not (sent_sha256 and expect == sent_sha256 and proof.get("file_size") == sent_size):
             differs.append("pdf")
         opens = None
-        if args.password:
+        if args.password and "pdf" not in differs:  # (a PDF that differs answers already: no try spent on the link)
             # (a link that says it has no password cannot be the one this password was given to)
             opens = False
             if proof.get("protected") is not False:
@@ -900,7 +901,7 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
         if names:
             listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
             message.append(MESSAGES["link_live_settings"] % (listed, "does" if len(names) == 1 else "do"))
-        if args.password and opens in (None, PASSWORD_RETRY):
+        if args.password and opens in (None, PASSWORD_RETRY) and "pdf" not in differs:
             message.append(MESSAGES["password_untried" if opens == PASSWORD_RETRY else "password_unconfirmed"])
         out = {"error": "link_live", "status": 409, "published": True, "differs": differs, "proof": proof_out(proof),
                "studio_url": STUDIO_URL + "?ref=" + REF, "message": " ".join(message)}

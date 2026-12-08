@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The job-number differential: thousands of generated proof sheets, each read by v1.0.0 (the released check, git
-e61bb1e; v1.0.1's differs only in its version line), by an earlier candidate (527aa93) and by this check, the next
-job-number reader (tools/proof_preflight_next.py: development tooling, switched off). Every case where this check's
-job number or other references differ from v1.0.0 is written out with the rule (RULES, below) that explains it; a
-difference no rule explains, a promise a rule makes broken, or a known job not read, fails the run.
+"""The job-number differential: thousands of generated proof sheets, each read by the base, the last release before
+the job-number reader shipped (v1.0.3 from git, --base; its job search is v1.0.0's, which v1.0.1 to v1.0.3 kept, so
+the rules below call its reading v1.0.0's), by an earlier candidate (527aa93) and by this check, the skill's
+proof_preflight.py. Every case where this check's job number or other references differ from the base's is written
+out with the rule (RULES, below) that explains it; a difference no rule explains, a promise a rule makes broken, or a
+known job not read, fails the run. Later rounds keep v1.0.3 as their base: every change since is held to it.
 
     python tools/proof_differential.py [--cases N] [--base REV] [--mid REV] [--out FILE] [--work DIR]
     python tools/proof_differential.py --self-test [--cases N]
@@ -52,10 +53,11 @@ import tempfile
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 SCRIPTS = "skills/print-proof-to-3d/scripts"
-CHECK = os.path.join(TOOLS, "proof_preflight_next.py")  # the next reader (it runs with the skill's API script)
+CHECK = os.path.join(ROOT, *SCRIPTS.split("/"), "proof_preflight.py")  # the skill's check
+BASE = "v1.0.3"  # the released check every difference is explained against (its scripts read from git)
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
-import proof_corpus_next as corpus  # noqa: E402  (the PDF builders the next reader's gate uses)
+import proof_corpus as corpus  # noqa: E402  (the PDF builders the check's gate uses)
 
 FAMILIES = [("job", "Job No.: "), ("docket", "Docket No.: "), ("auftrag", "Auftrags-Nr.: "), ("order", "Order No.: "),
             ("po", "Customer PO: "), ("ticket", "Ticket #: "), ("ref", "Ref: "), ("proof", "Proof No.: "),
@@ -672,7 +674,7 @@ def describe(case):
 
 def run(cases, seed, base, mid, now, work):
     """The differential over generated cases: (counts, rule counts, rows)."""
-    counts = {"cases": 0, "same as v1.0.0": 0, "differ from v1.0.0": 0, "differ from mid": 0, "unexplained": 0}
+    counts = {"cases": 0, "same as the base": 0, "differ from the base": 0, "differ from mid": 0, "unexplained": 0}
     by_rule, rows = {name: 0 for name in RULES}, []
     for i in range(cases):
         case = make_case(i, seed)
@@ -685,9 +687,9 @@ def run(cases, seed, base, mid, now, work):
         counts["differ from mid"] += middle != new
         rules, transforms, why = explain(case, old, new)
         if old == new and why is None:
-            counts["same as v1.0.0"] += 1
+            counts["same as the base"] += 1
             continue
-        counts["differ from v1.0.0"] += old != new
+        counts["differ from the base"] += old != new
         if why is not None:
             counts["unexplained"] += 1
         else:
@@ -755,10 +757,10 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--cases", type=int, default=2400, help="how many sheets (default: %(default)s)")
     p.add_argument("--seed", type=int, default=21, help="the generator's seed (default: %(default)s)")
-    p.add_argument("--base", default="e61bb1e", help="v1.0.0's revision (default: %(default)s)")
+    p.add_argument("--base", default=BASE, help="the released check's revision (default: %(default)s)")
     p.add_argument("--mid", default="527aa93", help="an earlier candidate's revision (default: %(default)s)")
     p.add_argument("--check", default=CHECK,
-                   help="the proof_preflight.py to test (default: tools/proof_preflight_next.py)")
+                   help="the proof_preflight.py to test (default: the skill's)")
     p.add_argument("--out", metavar="FILE", help="write every difference from the base, with its rules, to FILE")
     p.add_argument("--work", metavar="DIR", help="where the sheets are written (default: a temp folder)")
     p.add_argument("--self-test", action="store_true", help="the gate on this check and on its mutants")
