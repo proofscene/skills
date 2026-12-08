@@ -1674,10 +1674,13 @@ def test_a_logo_s_class_rules_beside_others_are_read_where_where_is_not():
      'height="9"/>', True),
     ('<style>[class^=a]{fill:#ee0000}</style><rect class="a&#10;b" width="9" height="9"/>', True),
     ('<style>[class$=b]{fill:#ee0000}</style><rect class="a&#13;b" width="9" height="9"/>', True),
+    # (review112 #1: a line break became a tab, the same value as a tab's once renamed)
+    ('<style>[class="a\tb"]{fill:#ee0000}</style><rect class="a&#10;b" width="9" height="9"/><rect class="a&#9;b" '
+     'width="9" height="9"/>', False),
 ], ids=["ends-with", "ends-with-the-last", "not-starting-with", "ends-with-nothing", "starts-with-two",
         "not-a-substring", "no-class", "colon", "quote", "repeat-not-single", "repeat", "two-spaces",
         "space-first", "planted-scope", "empty-class", "empty-not-a-space", "a-space", "line-feed",
-        "carriage-return"])
+        "carriage-return", "line-feed-not-tab"])
 def test_a_class_attribute_selector_matches_the_same_once_cleaned_and_cleaned_again(body, selects):
     """review108 #3: [class$=a] became [class$="a-ps-X"], then [class$="a-ps-Y-ps-Y"] when cleaned again (as
     svg_recolor does) and matched nothing, and [class$=""] matched every class. Read on the file's own class values, it
@@ -1776,6 +1779,13 @@ def test_the_s_flag_chromium_and_webkit_drop_stays_where_it_was():
     assert re.match(r":where\(%s,%s, rect\)" % (value % "b", value % "c"), inside[0]), inside
     negated = rules("rect:not([class^=a s]){fill:#ee0000}", two)
     assert re.match(r"rect:not\(%s,%s\)" % (value % "b", value % "c"), negated[0]), negated
+    # (review112 #4: in :nth-child() the list follows "of"; ::slotted() and :host() take one compound, so the item
+    # around them is written again)
+    nth = rules("rect:nth-child(1 of [class^=a s]){fill:#ee0000}", two)
+    assert re.match(r"rect:nth-child\(1 of %s,%s\)" % (value % "b", value % "c"), nth[0]), nth
+    host = rules("rect, :host([class^=a s]){fill:#ee0000}", two)
+    hosts = [p for p in SS._split_top(host[0], ",") if p.startswith(":host(")]
+    assert [re.match(r":host\(%s\)" % (value % c), p) is not None for p, c in zip(hosts, "bc")] == [True, True], host
 
 
 def test_a_file_whose_rules_would_take_too_long_or_too_much_room_is_read_in_time():
@@ -1788,6 +1798,16 @@ def test_a_file_whose_rules_would_take_too_long_or_too_much_room_is_read_in_time
     clean, info = fl.clean_svg((SVG_HEAD + "<style>%s</style><path class=\"c\" d=\"M0 0h9v9H0z\"/></svg>" % rules).encode(),
                                time.monotonic() + 10)
     assert clean is not None and time.monotonic() - started < 10, info
+    # (review112 #2, #3: an s-flag selector written once per value was built before it was weighed, and a pseudo-element
+    # was looked for in quadratic time)
+    for css in ("g " * 60000 + "rect" + "[class^=a s]" * 6 + "{fill:red}", "rect" + ":not(#z)" * 60000 + "{fill:red}"):
+        started = time.monotonic()
+        clean, info = fl.clean_svg((SVG_HEAD + "<style>%s</style><rect class=\"ab\" width=\"9\" height=\"9\"/><rect "
+                                    "class=\"ac\" width=\"9\" height=\"9\"/></svg>" % css).encode(), time.monotonic() + 3)
+        assert time.monotonic() - started < 5, css[:40]
+        if " s]" in css:
+            # (64 copies of a 120 KB selector would be 7.7 MB of sheet: weighed before it is written, and refused)
+            assert clean is None and "too many or too complex" in info, info
     many = "".join("[class^=a]{fill:#%06x}" % i for i in range(100))
     shapes = "".join('<rect class="a%d" width="1" height="1"/>' % i for i in range(10000))
     started = time.monotonic()

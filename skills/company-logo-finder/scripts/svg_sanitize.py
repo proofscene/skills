@@ -609,9 +609,34 @@ def _class_attr(inside, scope, classes):
     return text
 
 
+# functions whose argument is a selector list (an item of it may be one of several); in :nth-child() and
+# :nth-last-child() the list follows "of"; any other function (::slotted(), :host(), ...) takes one compound, so the
+# item around it is the one that is written again
+_LIST_FUNCTIONS = (":is", ":where", ":not", ":has", ":-webkit-any", ":-moz-any", ":matches")
+_OF_FUNCTIONS = (":nth-child", ":nth-last-child")
+_FUNCTION_NAME_RE = re.compile(r"::?[A-Za-z-]+$")
+
+
 def _item_bounds(text, at):
-    """(start, end) of the selector item around position at: between the commas or the parentheses that hold it at
-    its own level (outside quotes); the whole text for one at the top level."""
+    """(start, end) of the selector item around position at: between the commas or the parentheses of the selector
+    list that holds it at its own level (outside quotes); the whole text for one at the top level."""
+    start, end, opened = _group_bounds(text, at)
+    if opened >= 0:
+        m = _FUNCTION_NAME_RE.search(text, max(0, opened - 40), opened)
+        name = m.group().lower() if m else ""
+        if name in _OF_FUNCTIONS:
+            of = re.search(r"(?i)[ \t\n\r\f]of[ \t\n\r\f]", text[opened + 1:at])
+            if of and opened + 1 + of.end() > start:
+                start = opened + 1 + of.end()
+            elif not of:
+                return _item_bounds(text, opened)
+        elif name not in _LIST_FUNCTIONS:
+            return _item_bounds(text, m.start() if m else opened)
+    return start, end
+
+
+def _group_bounds(text, at):
+    """(start, end, position of the "(" that opens the group, or -1 at the top level) of the item around at."""
     groups, quote, owner = [[-1, [], len(text)]], None, None
     for i, ch in enumerate(text):
         if i == at:
@@ -632,14 +657,15 @@ def _item_bounds(text, at):
             groups[-1][1].append(i)
     start = max([c for c in owner[1] if c < at] + [owner[0]]) + 1
     end = min([c for c in owner[1] if c > at] + [owner[2] if owner[2] is not None else len(text)])
-    return start, end
+    return start, end, owner[0]
 
 
-def _expand(text, alternatives):
+def _expand(text, alternatives, classes=()):
     """The selectors text is, where it holds the mark \x00N\x00 for alternatives[N] (an s-flag attribute selector
     over several values): the item around each mark written once per alternative, as a list where it stands
     (:not(A) is :not(A1,A2), :is(A) is :is(A1,A2)) or as separate selectors at the top level, each of the same
-    weight as the item was."""
+    weight as the item was. What it would write is counted against the room of classes (a _ClassValues) and
+    MAX_SELECTOR_COPIES before it is written."""
     items = [text]
     for n, options in enumerate(alternatives):
         mark, out = "\x00%d\x00" % n, []
@@ -650,10 +676,16 @@ def _expand(text, alternatives):
                 out.append(item)
                 continue
             start, end = _item_bounds(item, at)
-            copies = [item[start:end].replace(mark, option, 1) for option in options]
-            items[:0] = copies if start == 0 and end == len(item) else [item[:start] + ",".join(copies) + item[end:]]
-            if len(items) + len(out) > MAX_SELECTOR_COPIES or len(item) * len(options) > MAX_CLASS_ATTR_TEXT:
+            top = start == 0 and end == len(item)
+            grows = (end - start) * len(options) + (0 if top else len(item))
+            if isinstance(classes, _ClassValues):
+                _in_time(classes.deadline)
+                classes.room -= grows
+            if (len(items) + len(out) + (len(options) if top else 1) > MAX_SELECTOR_COPIES
+                    or grows > MAX_CLASS_ATTR_TEXT or getattr(classes, "room", 0) < 0):
                 raise SvgError("has style rules too many or too complex to check")
+            copies = [item[start:end].replace(mark, option, 1) for option in options]
+            items[:0] = copies if top else [item[:start] + ",".join(copies) + item[end:]]
         items = out
     return items
 
@@ -700,7 +732,7 @@ def _rename_classes(selector, scope, classes=()):
                 continue
         out.append(ch)
         i += 1
-    return _expand("".join(out), alternatives) if alternatives else ["".join(out)]
+    return _expand("".join(out), alternatives, classes) if alternatives else ["".join(out)]
 
 
 def _subject_at(selector):
@@ -782,7 +814,7 @@ def _scope_one(selector, scope, types):
         return [selector]
     cut = len(subject)
     for i, ch in _top_level(subject):
-        if ch == ":" and (subject.startswith("::", i) or subject[i:].lower().startswith(_PSEUDO_ELEMENTS)):
+        if ch == ":" and (subject.startswith("::", i) or subject[i:i + 16].lower().startswith(_PSEUDO_ELEMENTS)):
             cut = i
             break
     return [selector[:at] + subject[:cut] + _scope_where(scope) + subject[cut:]]
@@ -1005,11 +1037,13 @@ def scope_styles(root, deadline=None):
 
     before = [(marked(el.get("class")), el) for el in elements if el.get("class") is not None]
     member = "-" + _SCOPE_MARK
+    taken = {}  # value once renamed: the value it was
     for n, (value, el) in enumerate(before):
         if n % TIME_CHECK_EVERY == 0:
             _in_time(deadline)
         # (each class renamed where it stands, its spaces and repeats kept, so a value [class="..."] matched in the
-        # file is matched by no other value once renamed)
+        # file is matched by no other value once renamed; one that comes out as another value did gets a space more)
+        was = value
         value = _CLASS_TOKEN_RE.sub(lambda m: _renamed(m.group(), _SCOPE_MARK), value).translate(_BREAKS_AS_TABS)
         tokens = class_tokens(value)
         if el is root:
@@ -1018,6 +1052,8 @@ def scope_styles(root, deadline=None):
             value = member + " " + value  # (a class attribute with no class: one a selector can name, its own)
         elif not any(_CLASS_NAME_RE.fullmatch(c) for c in tokens):
             value += " " + member  # (classes no selector can name: one it can, for its type's rules)
+        while taken.setdefault(value, was) != was:
+            value += " "
         el.set("class", value)
     if root.get("class") is None:
         root.set("class", _SCOPE_MARK)
@@ -1280,6 +1316,8 @@ class Styles:
             for selector_list, body, when in style_rules(el.text):
                 normal, important = declarations(body, False), declarations(body, True)
                 for selector in _split_top(selector_list, ","):
+                    if order % TIME_CHECK_EVERY == 0:
+                        _in_time(self.deadline)
                     # (the scope's :where() is read as what it says: the element is the scope's root or inside it)
                     inside = _SCOPE_WHERE_RE.search(selector)
                     inside = inside.group(1) if inside else None
