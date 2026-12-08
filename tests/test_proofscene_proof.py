@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -1347,3 +1348,25 @@ def test_the_link_check_option_says_what_it_skips(run):
     for command in ("send", "wait", "publish"):
         r = run("proofscene_proof", command, "--help")
         assert r.code == 0 and "--no-link-check" in r.out and "--no-check " not in r.out, (command, r.out)
+
+
+def test_the_error_table_gives_each_error_its_own_exit():
+    """review113 G: SKILL.md's 502 row named password_untried, which is no upstream error. Each status row gives the
+    exit the script returns for that status, and password_untried and password_unconfirmed have rows of their own."""
+    from conftest import load
+
+    pp = load("proofscene_proof")
+    with open(os.path.join(os.path.dirname(SCRIPT), os.pardir, "SKILL.md"), encoding="utf-8") as fh:
+        table = fh.read().split("## 7. Errors", 1)[1].split("\n\n")[1]
+    rows = [[c.strip() for c in line.strip("|").split("|")] for line in table.splitlines()[2:]]
+    for first, meaning, code in rows:
+        statuses = re.findall(r"\b([1-5]\d\d)\b", first.split("`")[0])
+        for status in statuses:
+            assert pp.EXIT[pp.STATUS_EXIT[int(status)]] == int(code), (first, code)
+        if not statuses:
+            assert first in ("`password_untried`", "`password_unconfirmed`"), first
+        if "502" in first:
+            assert "password" not in meaning, meaning
+    own = {first: int(code) for first, _, code in rows}
+    assert own["`password_untried`"] == pp.EXIT["server"] and own["`password_unconfirmed`"] == pp.EXIT["conflict"]
+    assert set(pp.STATUS_EXIT) <= {int(s) for first, _, _ in rows for s in re.findall(r"\b([1-5]\d\d)\b", first)}

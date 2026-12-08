@@ -3,6 +3,7 @@ import inspect
 import json
 import os
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -607,7 +608,9 @@ def test_no_key_symbol_placed_with_an_offset_keeps_its_use(run, site, tmp_path):
     assert any(el.tag.endswith("}symbol") for el in root.iter())
     # SVG 1.1 readers (ImageMagick, older design apps) need xlink:href beside href
     use = [el for el in root.iter() if el.tag.endswith("}use")][0]
-    assert use.get("{http://www.w3.org/1999/xlink}href") == use.get("href") == "#logo-sym"
+    assert use.get("{http://www.w3.org/1999/xlink}href") == use.get("href"), use.attrib
+    assert re.fullmatch(r"#logo-sym-ps-[0-9a-f]{10}", use.get("href")), use.attrib
+    assert any(el.get("id") == use.get("href")[1:] and el.tag.endswith("}symbol") for el in root.iter())
 
 
 def test_no_key_reads_at_most_2_mb_of_the_page(run, site, tmp_path):
@@ -1021,9 +1024,13 @@ def test_clean_svg_keeps_safe_links_paint_and_harmless_animation():
     text = clean.decode("utf-8")
     # (.a is .a-ps-<hash> now, in the rule and the class attribute alike)
     assert re.search(r"\.a-ps-[0-9a-f]{10}\{fill:#123456\}", text) and re.search(r'class="a-ps-[0-9a-f]{10}"', text)
-    for keep in ('href="#p"', 'xlink:href="#p"', "data:image/png;base64", "<animate", "{fill:#123456}",
-                 "prefers-color-scheme", "@keyframes spin", 'fill="url(#g)"', "stroke:url( '#g' )", 'data-name="Layer 1"'):
+    for keep in ("data:image/png;base64", "<animate", "{fill:#123456}", "prefers-color-scheme", "@keyframes spin",
+                 'data-name="Layer 1"'):
         assert keep in text, keep
+    # (ids carry the file's scope too, and what refers to them follows)
+    for keep in (r'id="p-ps-[0-9a-f]{10}"', r'href="#p-ps-[0-9a-f]{10}"', r'xlink:href="#p-ps-[0-9a-f]{10}"',
+                 r'fill="url\(#g-ps-[0-9a-f]{10}\)"', r"stroke:url\('#g-ps-[0-9a-f]{10}'\)"):
+        assert re.search(keep, text), keep
 
 
 # ---------------------------------------------------------------- a logo's style sheet styles only that logo
@@ -1165,8 +1172,8 @@ def test_scoping_keeps_what_every_element_of_the_logo_declares(body):
     old, new = SS.Styles(before), SS.Styles(after)
     for el_old, el_new in zip(before.iter(), after.iter()):
         for conditional in (False, True):
-            want = {k: v for k, v in old.declared(el_old, conditional).items() if k != "class"}
-            got = {k: v for k, v in new.declared(el_new, conditional).items() if k != "class"}
+            want = {k: v for k, v in old.declared(el_old, conditional).items() if k not in ("class", "id")}
+            got = {k: v for k, v in new.declared(el_new, conditional).items() if k not in ("class", "id")}
             assert got == want, (el_old.tag, el_old.attrib, conditional)
 
 
@@ -1185,13 +1192,31 @@ def test_cleaning_a_clean_svg_keeps_its_scope_and_another_drawing_gets_another()
 
 
 def test_a_logo_cannot_lift_itself_over_the_page():
+    """A logo never takes itself out of its place in the page: position fixed, sticky and absolute and z-index go.
+    review113 C: position relative and static stay, with their offsets, as the logo draws on its own (chase.com-2
+    moved 3 px as a picture), and absolute stays on a root of no size (a hidden sprite sheet, nothing to lay over)."""
     svg = (SVG_HEAD + "<style>svg{position:fixed;top:0;left:0;inset:0;inset-block-start:0;z-index:99999;fill:#123456}"
-           "</style><path d=\"M0 0h9v9H0z\" style=\"position:absolute;right:0;bottom:0;z-index:9\"/></svg>")
+           "g{position:sticky}</style><path d=\"M0 0h9v9H0z\" style=\"position:absolute;right:0;bottom:0;z-index:9\"/>"
+           "</svg>")
     clean, info = fl.clean_svg(svg.encode())
     text = clean.decode()
-    for gone in ("position", "top:", "left:", "right:", "bottom:", "inset", "z-index"):
+    for gone in ("position", "z-index"):
         assert gone not in text, (gone, text)
-    assert "fill:#123456" in text and info["removed_unsafe"] == 10 and info["draws"]
+    for kept in ("top:0", "left:0", "inset:0", "inset-block-start:0", "right:0", "bottom:0", "fill:#123456"):
+        assert kept in text, (kept, text)
+    assert info["removed_unsafe"] == 5 and info["draws"], info
+    kept = fl.clean_svg((SVG_HEAD + '<style>svg{position:relative;top:-3px}</style><path d="M0 0h9v9H0z" '
+                         'style="position:static;left:2px"/></svg>').encode())[0].decode()
+    assert "position:relative;top:-3px" in kept and "position:static;left:2px" in kept, kept
+    sprite = ('<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute;z-index:3">'
+              '<symbol id="s" viewBox="0 0 9 9"><path d="M0 0h9v9H0z"/></symbol></svg>')
+    text = fl.svg_sanitize.sanitize(sprite.encode())[0].decode()
+    assert "position:absolute" in text and "z-index" not in text, text
+    sprite = ('<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden">'
+              '<symbol id="s" viewBox="0 0 9 9"><path d="M0 0h9v9H0z"/></symbol></svg>')
+    assert "position:absolute" in fl.svg_sanitize.sanitize(sprite.encode())[0].decode()
+    sized = sprite.replace("width:0;height:0", "width:9px;height:9px")
+    assert "position" not in fl.svg_sanitize.sanitize(sized.encode())[0].decode()
 
 
 def test_a_logo_never_joins_the_page_s_counters_anchors_or_view_transitions():
@@ -1319,9 +1344,13 @@ def test_scoping_reads_selectors_as_a_browser_does():
     assert SS.scope_selector(".--brand", scope) == [".--brand-ps-0123456789"]
     # a selector that starts with a combinator is none
     assert SS.scope_selector("> g", scope) == []
-    # a keyword of the animation shorthand stays a keyword, a name takes the scope
+    # a keyword of the animation shorthand stays a keyword, a name takes the scope: the second "linear" is the name,
+    # as a browser reads it (review113 E: @keyframes ease renamed, "ease 1s ease" still named it ease)
     assert SS._rename_animations("animation:linear 2s linear infinite", {"linear": "linear-x"}) == \
-        "animation:linear 2s linear infinite"
+        "animation:linear 2s linear-x infinite"
+    assert SS._rename_animations("animation:linear 2s infinite", {"linear": "linear-x"}) == "animation:linear 2s infinite"
+    assert SS._rename_animations("animation:ease 1s ease infinite paused, spin 2s", {"ease": "ease-x", "spin": "spin-x"}) \
+        == "animation:ease 1s ease-x infinite paused, spin-x 2s"
     assert SS._rename_animations("animation-name:linear", {"linear": "linear-x"}) == "animation-name:linear-x"
 
 
@@ -1508,10 +1537,11 @@ def test_no_key_a_sprite_style_sheet_s_gradient_comes_with_its_symbol(run, site,
     assert r.code == 0, r.out + r.err
     root = ET.fromstring((out / "acme-rockets.com.svg").read_text(encoding="utf-8"))
     grads = [el for el in root.iter() if el.tag.endswith("}linearGradient")]
-    assert [g.get("id") for g in grads] == ["g1"], ET.tostring(root)
+    assert len(grads) == 1 and re.fullmatch(r"g1(-ps-[0-9a-f]{10})+", grads[0].get("id")), ET.tostring(root)
     styles = fl.svg_sanitize.Styles(root)
     rects = [el for el in root.iter() if el.tag.endswith("}rect")]
-    assert [styles.declared(e).get("fill") for e in rects] == ["url(#g1)", "#00aa00"], ET.tostring(root)
+    assert [styles.declared(e).get("fill") for e in rects] == ["url(#%s)" % grads[0].get("id"), "#00aa00"], \
+        ET.tostring(root)
 
 
 def plain_rule_selectors(svg_text):
@@ -1588,7 +1618,7 @@ def drawn_by_use(clean, target):
     for el in root.iter():
         if el.tag.endswith("}style"):
             shadow.append(copy.deepcopy(el))
-    shadow.append(copy.deepcopy(next(el for el in root.iter() if el.get("id") == target)))
+    shadow.append(copy.deepcopy(next(el for el in root.iter() if (el.get("id") or "").startswith(target + "-ps-"))))
     styles = SS.Styles(shadow)
     return [styles.declared(el) for el in shadow[-1].iter()]
 
@@ -1617,33 +1647,86 @@ def test_a_type_id_or_attribute_rule_reaches_the_shapes_a_use_draws(case):
     assert fills and set(fills) == {"#ee0000"}, (case, clean)
 
 
-def test_a_logo_s_class_rules_beside_others_are_read_where_where_is_not():
-    """review108 #2: librsvg 2.40 (ImageMagick's SVG reader here) and ImageMagick's MSVG drop a whole rule for a
-    :where() they cannot read, so ".a, circle{fill}" lost its .a too. The classes are a rule of their own, and a rule
-    by type that no other rule competes with is written type.class, which they read; one that competes keeps :where()
-    and its weight."""
-    def rules(body):
-        clean = fl.clean_svg((SVG_HEAD + body + "</svg>").encode())[0]
-        root = ET.fromstring(clean)
-        return clean, root, [(sels, b) for el in root.iter() if el.tag.endswith("}style")
-                             for sels, b, _ in SS.style_rules(el.text or "")]
+def sheet_parts(clean):
+    """(rules at the top level, [rules inside @media ps-<hash>], [rules inside @supports (--ps-<hash>:1)]) of a clean
+    SVG's style sheets, each rule as (selector list, body)."""
+    top, im, browser = [], [], []
+    for el in ET.fromstring(clean).iter():
+        if el.tag.endswith("}style"):
+            for prelude, body in SS._css_blocks(el.text or ""):
+                if re.fullmatch(r"@media ps-[0-9a-f]{10}", prelude.strip()):
+                    im += SS._css_blocks(body)
+                elif re.fullmatch(r"@supports \(--ps-[0-9a-f]{10}:1\)", prelude.strip()):
+                    browser += SS._css_blocks(body)
+                else:
+                    top.append((prelude, body))
+    return top, im, browser
 
-    clean, root, found = rules('<style>.a, circle{fill:#ee0000}</style><rect class="a" width="9" height="9"/>')
-    assert [b for sels, b in found if re.fullmatch(r"\.a-ps-[0-9a-f]{10}", sels)] == ["fill:#ee0000"], clean
-    # (a list with a pseudo-class stays one rule: a browser drops all of it for one it does not know, as written)
-    clean, root, found = rules('<style>.a, circle:hovr{fill:#ee0000}</style><rect class="a" width="9" height="9"/>')
-    assert len(found) == 1 and found[0][0].startswith(".a-ps-") and ":hovr" in found[0][0], clean
-    clean, root, found = rules('<style>path{fill:#111111}.a{stroke:#222222}</style><path class="a" d="M0 0h9v9H0z"/>'
-                               '<path d="M1 1h2v2H1z"/>')
-    sels = next(sels for sels, b in found if b == "fill:#111111")
-    assert ":" not in sels and all(re.fullmatch(r"path\.-?[\w-]+", s) for s in sels.split(",")), clean
-    for path in (el for el in root.iter() if el.tag.endswith("}path")):
-        assert set(path.get("class").split()) & {s.split(".", 1)[1] for s in sels.split(",")}, clean
-    # a class rule that sets the same: the type rule keeps the weight it had, so .a still wins
-    clean, root, found = rules('<style>path{fill:#111111}.a{fill:#222222}</style><path class="a" d="M0 0h9v9H0z"/>')
-    assert ":where(" in next(sels for sels, b in found if b == "fill:#111111"), clean
-    path = next(el for el in root.iter() if el.tag.endswith("}path"))
-    assert SS.Styles(root).declared(path)["fill"] == "#222222"
+
+def test_a_rule_by_type_is_written_for_browsers_and_for_librsvg_apart():
+    """review113 A: librsvg 2.40 (ImageMagick's default SVG reader) drops every rule with :where() and drops a
+    .st0 rule's declarations where a path.st0 rule matches too, and MSVG reads a class rule only on an element whose
+    class attribute is that one class: written for browsers alone, a logo with a path{} rule drew black. A class rule
+    stays as it is (renamed); any other is written twice, as written for librsvg inside @media ps-<hash> (a media type
+    no browser applies) and held to the file for browsers inside @supports (--ps-<hash>:1), which librsvg skips."""
+    clean = fl.clean_svg((SVG_HEAD + "<style>.st0{fill:#E30613}.st1{fill:#0057B8}path{stroke:#000;stroke-width:1}"
+                          "</style><path class=\"st0\" d=\"M0 0h5v9H0z\"/><path class=\"st1\" d=\"M5 0h5v9H5z\"/>"
+                          "</svg>").encode())[0]
+    top, im, browser = sheet_parts(clean)
+    assert [re.sub(r"-ps-[0-9a-f]{10}", "", p) for p, _ in top] == [".st0", ".st1"], clean
+    assert im == [("path", "stroke:#000;stroke-width:1")], clean
+    assert len(browser) == 1 and browser[0][0].startswith("path:where("), clean
+    root = ET.fromstring(clean)
+    assert [len(p.get("class").split()) for p in root.iter() if p.tag.endswith("}path")] == [1, 1], clean
+    # a list that holds a class and a type is one rule, for both (librsvg reads it whole, MSVG reads no list)
+    top, im, browser = sheet_parts(fl.clean_svg((SVG_HEAD + "<style>.a, circle{fill:#ee0000}</style><rect class=\"a\" "
+                                                 "width=\"9\" height=\"9\"/></svg>").encode())[0])
+    assert top == [] and re.fullmatch(r"\.a-ps-[0-9a-f]{10},circle", im[0][0]) and len(browser) == 1, (top, im)
+    # rules inside @media with a feature are read by browsers only (librsvg skips that block): written once, there
+    clean = fl.clean_svg((SVG_HEAD + "<style>@media (prefers-color-scheme:dark){path{fill:#fff}}</style><path "
+                          "d=\"M0 0h9v9H0z\"/></svg>").encode())[0].decode()
+    assert "@media ps-" not in clean and "@media (prefers-color-scheme:dark){path:where(" in clean, clean
+    # no :where() where librsvg reads, so it warns of no CSS it cannot parse
+    for prelude, body in top:
+        assert ":where(" not in prelude
+
+
+IM_CASES = {
+    "uncontested": (".st0{fill:#E30613}.st1{fill:#0057B8}path{stroke:#000;stroke-width:1}",
+                    '<path class="st0" d="M0 0h50v50H0z"/><path class="st1" d="M50 0h50v50H50z"/>'),
+    "path_rule": ("path{fill:#0057B8}.accent{fill:#E4002B}", '<path d="M0 0h60v50H0z"/><path class="accent" d="M60 0h40v50H60z"/>'),
+    "evenodd": (".cls-1{fill:#0057B8}path{fill-rule:evenodd}", '<path class="cls-1" d="M0 0h100v50H0z M30 10h40v30H30z"/>'),
+    "id_rule": ("#m{fill:#0057B8}.a{stroke:#E4002B;stroke-width:4}", '<rect id="m" class="a" width="100" height="50"/>'),
+    "svg_rule": ("svg{fill:#0057B8}", '<rect width="100" height="50"/>'),
+    "contested": ("path{fill:#00A651}.st0{fill:#E30613}", '<path class="st0" d="M0 0h50v50H0z"/><path d="M50 0h50v50H50z"/>'),
+    "gradient": (".g{fill:url(#SVGID_1_)}", '<defs><linearGradient id="SVGID_1_"><stop offset="0" stop-color="#E30613"/>'
+                 '<stop offset="1" stop-color="#0057B8"/></linearGradient></defs><rect class="g" width="100" height="50"/>'),
+    # (a rule librsvg cannot parse costs it that rule's own block, never the next rule's)
+    "unparsed_first": ("g:has(.a) rect{fill:#E4002B} rect{fill:#00A651}",
+                       '<g><rect class="a" width="50" height="50"/><rect x="50" width="50" height="50"/></g>'),
+    # (librsvg 2.40 applies no rule to an element with no attribute at all: the g stays without one)
+    "bare_group": ("g{fill:#E4002B} .a{fill:#0057B8}",
+                   '<g><rect class="a" width="50" height="50"/><rect x="50" width="50" height="50"/></g>'),
+}
+
+
+@pytest.mark.skipif(not shutil.which("magick"), reason="ImageMagick is not installed here")
+@pytest.mark.parametrize("case", sorted(IM_CASES))
+@pytest.mark.parametrize("reader", ["MSVG", "RSVG"])
+def test_imagemagick_draws_a_cleaned_logo_as_it_drew_the_file(tmp_path, case, reader):
+    """review113 A: magick in.svg out.png (librsvg 2.40) drew uncontested.svg all black and evenodd.svg without its
+    hole once cleaned. Both of ImageMagick's readers draw the cleaned logo pixel for pixel as they drew the file."""
+    css, body = IM_CASES[case]
+    raw = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50" width="100" height="50"><style>%s</style>%s</svg>' \
+        % (css, body)
+    clean = fl.clean_svg(raw.encode())[0]
+    sums = []
+    for name, data in (("raw.svg", raw.encode()), ("clean.svg", clean)):
+        (tmp_path / name).write_bytes(data)
+        r = subprocess.run(["magick", "-background", "none", "%s:%s" % (reader, tmp_path / name), "-format", "%#",
+                            "info:"], capture_output=True, text=True, timeout=120)
+        sums.append(r.stdout.strip())
+    assert sums[0] and sums[0] == sums[1], (case, reader, clean)
 
 
 @pytest.mark.parametrize("body,selects", [
@@ -1735,26 +1818,16 @@ def test_a_type_rule_another_rule_outweighs_keeps_its_weight(css, body):
     ("text{font-size:20px} .a{font:12px serif}", '<text class="a">A</text>', "font-size:20px"),
     ("rect{border-top-color:#ee0000} .a{border-color:#0000ee}", '<rect class="a" width="9" height="9"/>',
      "border-top-color:#ee0000"),
-    ("rect{fill:#ee0000}", '<rect class="1x" width="9" height="9"/>', None),
-    # (review110 #1: a logical size is a width or a height)
     ("rect{width:100px} .a{inline-size:20px}", '<rect class="a" height="100"/>', "width:100px"),
-    ("rect{height:100px} .a{-webkit-logical-height:20px}", '<rect class="a" width="100"/>', "height:100px"),
     ("text{text-transform:uppercase} .a{-epub-text-transform:none}", '<text class="a">A</text>',
      "text-transform:uppercase"),
-], ids=["font-shorthand", "border-family", "class-no-selector-names", "inline-size", "logical-height", "epub-prefix"])
-def test_a_type_rule_is_heavier_only_when_nothing_of_its_family_competes(css, body, weighed):
-    """review109: properties meet by family (font sets font-size, border-color sets border-top-color), so a type rule
-    stays :where() beside them; and an element whose classes no selector can name (1x) carries -SCOPE, so an
-    uncontested type rule still reaches it in librsvg 2.40."""
-    clean = fl.clean_svg((SVG_HEAD + "<style>%s</style>%s</svg>" % (css, body)).encode())[0]
-    root = ET.fromstring(clean)
-    found = {b: sels for el in root.iter() if el.tag.endswith("}style") for sels, b, _ in SS.style_rules(el.text or "")}
-    if weighed:
-        assert ":where(" in found[weighed], clean
-    else:
-        rect = next(el for el in root.iter() if el.tag.endswith("}rect"))
-        token = next(c for c in rect.get("class").split(" ") if c.startswith("-ps-"))
-        assert found["fill:#ee0000"] == "rect." + token, clean
+], ids=["font-shorthand", "border-family", "inline-size", "epub-prefix"])
+def test_a_type_rule_keeps_the_weight_it_had_for_browsers(css, body, weighed):
+    """review109, review110: a type rule written one class heavier won over a class rule that sets the same thing
+    (font sets font-size, inline-size is a width). For browsers it keeps its weight (:where()), whatever else the file
+    sets; librsvg reads it as written."""
+    top, im, browser = sheet_parts(fl.clean_svg((SVG_HEAD + "<style>%s</style>%s</svg>" % (css, body)).encode())[0])
+    assert [b for _, b in im] == [weighed] and ":where(" in next(p for p, b in browser if b == weighed), (im, browser)
 
 
 def test_the_s_flag_chromium_and_webkit_drop_stays_where_it_was():
@@ -1806,13 +1879,16 @@ def test_a_file_whose_rules_would_take_too_long_or_too_much_room_is_read_in_time
                                     "class=\"ac\" width=\"9\" height=\"9\"/></svg>" % css).encode(), time.monotonic() + 3)
         assert time.monotonic() - started < 5, css[:40]
         if " s]" in css:
-            # (64 copies of a 120 KB selector would be 7.7 MB of sheet: weighed before it is written, and refused)
-            assert clean is None and "too many or too complex" in info, info
+            # (64 copies of a 120 KB selector would be 7.7 MB of sheet: weighed before it is written, and read near;
+            # a rule by type is written twice, for librsvg and for browsers)
+            assert clean is not None and len(clean) < 3 * len(css), info
+    # (review113 F: what 1.0.2 cleaned is never refused: past the room, an attribute selector on class is read near)
     many = "".join("[class^=a]{fill:#%06x}" % i for i in range(100))
-    shapes = "".join('<rect class="a%d" width="1" height="1"/>' % i for i in range(10000))
+    shapes = "".join('<rect class="a%d" width="1" height="1"/>' % i for i in range(20000))
     started = time.monotonic()
-    clean, info = fl.clean_svg((SVG_HEAD + "<style>%s</style>%s</svg>" % (many, shapes)).encode(), time.monotonic() + 10)
-    assert clean is None and "too many or too complex" in info and time.monotonic() - started < 10, info
+    clean, info = fl.clean_svg((SVG_HEAD + "<style>%s</style>%s</svg>" % (many, shapes)).encode(), time.monotonic() + 20)
+    assert clean is not None and time.monotonic() - started < 20, info
+    assert len(clean) < 2 * len((SVG_HEAD + "<style>%s</style>%s</svg>" % (many, shapes)).encode()), len(clean)
 
 
 @pytest.mark.parametrize("css", ["rect{fill:#ee0000}[class^=a s]{fill:#0000ee}", "rect{fill:#ee0000} > rect{fill:#0000ee}",
@@ -1823,6 +1899,101 @@ def test_a_rule_the_sheet_drops_never_weighs_on_a_type_rule(css):
     once = fl.clean_svg((SVG_HEAD + "<style>%s</style><rect class=\"ab\" width=\"9\" height=\"9\"/><rect class=\"ac\" "
                          "width=\"9\" height=\"9\"/></svg>" % css).encode())[0]
     assert fl.clean_svg(once)[0] == once, once
+
+
+def two_gradient_logos():
+    """Two Illustrator logos that both name their gradient SVGID_1_, red and blue, each cleaned."""
+    def logo(color):
+        return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10">'
+                '<style>.st0{fill:url(#SVGID_1_)}#SVGID_2_{opacity:.5}</style><defs><linearGradient id="SVGID_1_">'
+                '<stop offset="0" stop-color="%s"/></linearGradient><linearGradient id="SVGID_2_" xlink:href="#SVGID_1_"/>'
+                '</defs><title id="t">Logo</title><rect class="st0" width="10" height="10" aria-labelledby="t" '
+                'fill="url(#SVGID_1_)"><set attributeName="opacity" to="1" begin="SVGID_2_.end"/></rect>'
+                '<use xlink:href="#SVGID_1_"/></svg>' % color)
+    return [fl.clean_svg(logo(c).encode())[0].decode() for c in ("#E30613", "#0057B8")]
+
+
+def test_a_logo_s_ids_are_its_own_beside_another_logo():
+    """review113 B: two Illustrator logos that both name their gradient SVGID_1_, inlined in one page, gave the second
+    the first one's gradient (in 1.0.2 and 1.0.3). Ids carry the file's scope like classes do, and everything that
+    names one follows: url(#), href, xlink:href, an animation's begin, aria-labelledby, #id in the style sheet."""
+    red, blue = two_gradient_logos()
+    ids = [set(re.findall(r'id="([^"]+)"', x)) for x in (red, blue)]
+    assert not ids[0] & ids[1] and all(re.fullmatch(r"(SVGID_[12]_|t)-ps-[0-9a-f]{10}", i) for i in ids[0] | ids[1])
+    for text, own in zip((red, blue), ids):
+        refs = set(re.findall(r'url\(#([^)]+)\)|href="#([^"]+)"|begin="([^".]+)\.end"|aria-labelledby="([^"]+)"', text))
+        named = {r for group in refs for r in group if r}
+        assert named and named <= own, (named, own, text)
+        assert re.search(r"#SVGID_2_-ps-[0-9a-f]{10}", text.split("</style>")[0]), text
+        assert fl.clean_svg(text.encode())[0].decode() == text
+    # a page with both: each url(#) finds its own gradient, so each draws its own color
+    page = ET.fromstring('<div>%s%s</div>' % (red, blue))
+    found = {el.get("id"): el for el in page.iter() if el.get("id")}
+    for svg, color in zip(page, ("#E30613", "#0057B8")):
+        rect = next(el for el in svg.iter() if el.tag.endswith("}rect"))
+        grad = found[re.search(r"url\(#([^)]+)\)", rect.get("fill")).group(1)]
+        assert grad.find("{http://www.w3.org/2000/svg}stop").get("stop-color") == color
+
+
+def test_logos_cleaned_and_drawn_into_one_file_keep_their_own_classes():
+    """review113 D: two cleaned logos that both had .st0, drawn into one lockup and cleaned again, merged: every
+    ps-<hash> anywhere was taken for the lockup's scope, so .st0-ps-A and .st0-ps-B both became the lockup's .st0. Only
+    the root's own scope is the file's; a raw .ps-0123456789 class on a shape no longer reaches the root either."""
+    a = fl.clean_svg(b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><style>.st0{fill:#E30613}</style>'
+                     b'<rect class="st0" width="9" height="9"/></svg>')[0].decode()
+    b = fl.clean_svg(b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><style>.st0{fill:#0057B8}</style>'
+                     b'<rect class="st0" width="9" height="9"/></svg>')[0].decode()
+    lockup = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 9">%s%s</svg>' % (
+        a.replace("<svg ", '<svg width="9" height="9" ', 1), b.replace("<svg ", '<svg x="9" width="9" height="9" ', 1))
+    clean = fl.clean_svg(lockup.encode())[0]
+    assert fl.clean_svg(clean)[0] == clean
+    root = ET.fromstring(clean)
+    styles = SS.Styles(root)
+    assert [styles.declared(el).get("fill") for el in root.iter() if el.tag.endswith("}rect")] == ["#E30613", "#0057B8"]
+    planted = fl.clean_svg((SVG_HEAD + '<style>.ps-0123456789{fill:#ee0000}</style><rect class="ps-0123456789" '
+                            'width="9" height="9"/><rect x="1" width="1" height="1"/></svg>').encode())[0]
+    root = ET.fromstring(planted)
+    assert "fill" not in SS.Styles(root).declared(root), planted
+
+
+def test_a_rule_that_names_a_scope_itself_is_read_as_written():
+    """review113 leak cases: a rule written with the scope that stood in while the file was scoped
+    (:not(:where(.ps-0000000000 *,[class*="ps-0000000000"]))) was taken for the scope's own and lost its inside, so
+    :not() matched nothing and the logo drew without its rule. A file's own names are never the stand-in."""
+    raw = (SVG_HEAD + '<style>:not(:where(.ps-0000000000 *,[class*="ps-0000000000"])){fill:#ee0000}</style>'
+           '<rect class="ps-0000000000" width="9" height="9"/><rect x="1" width="1" height="1"/></svg>')
+    clean = fl.clean_svg(raw.encode())[0]
+    text = clean.decode()
+    assert ":not()" not in text, text
+    assert re.search(r':not\(:where\(\.ps-0000000000-ps-[0-9a-f]{10} \*,\[class="ps-0000000000-ps-[0-9a-f]{10}"\]\)\)',
+                     text), text
+    assert 'class="ps-0000000000-ps-' in text and fl.clean_svg(clean)[0] == clean
+
+
+@pytest.mark.parametrize("css", [",body{fill:red}", "+{fill:red}", ":root~{fill:red}", "body{}"])
+def test_a_file_whose_sheet_comes_out_empty_is_clean_once_cleaned(css):
+    """review113 fuzz: a sheet whose only rule no browser reads came out empty, and the file cleaned again took a new
+    scope for its ids while its classes kept the first one's."""
+    raw = (SVG_HEAD + '<style>%s</style><g class="a"><rect id="i" class="st0" width="9" height="9"/></g><defs><rect '
+           'id="r" class="st1" width="5" height="5"/></defs><use href="#r"/></svg>' % css)
+    clean = fl.clean_svg(raw.encode())[0]
+    assert fl.clean_svg(clean)[0] == clean, clean
+
+
+def test_a_sheet_is_cut_where_a_broken_string_s_rule_starts():
+    """review113 E: a string broken by a line break dropped the whole sheet; a browser reads every rule before the
+    one that holds it. The sheet is cut there."""
+    assert SS.sanitize_stylesheet(".a{fill:red} .b{font-family:'x\ny'} .c{fill:blue}") == (".a{fill:red}", 1)
+    assert SS.sanitize_stylesheet(".a{fill:red} .b{content:'open") == (".a{fill:red}", 1)
+    clean = fl.clean_svg((SVG_HEAD + "<style>.a{fill:#ee0000} .b{font-family:'x\ny'}</style><rect class=\"a\" "
+                          "width=\"9\" height=\"9\"/></svg>").encode())[0]
+    root = ET.fromstring(clean)
+    rect = next(el for el in root.iter() if el.tag.endswith("}rect"))
+    assert SS.Styles(root).declared(rect).get("fill") == "#ee0000", clean
+    # (review113 E: @keyframes ease was renamed and "animation:ease 1s ease" kept naming ease)
+    text = fl.clean_svg((SVG_HEAD + "<style>@keyframes ease{to{opacity:.5}} .a{animation:ease 1s ease infinite}</style>"
+                         "<rect class=\"a\" width=\"9\" height=\"9\"/></svg>").encode())[0].decode()
+    assert re.search(r"animation:ease 1s ease-ps-[0-9a-f]{10} infinite", text), text
 
 
 def test_classes_are_split_at_ascii_spaces_only():

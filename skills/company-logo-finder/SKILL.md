@@ -89,7 +89,8 @@ in one step, so a project never holds half a logo.
 - The script saves only files that pass: an SVG that parses, has a usable `viewBox` (`checks.has_viewbox`) and draws
   inside it, and a complete PNG whose logo shows on a transparent background (`checks.png_alpha`). Each SVG is rebuilt
   from an allowlist, so it is safe to inline: no scripts, event handlers, links to other files or CSS imports, and its
-  own style rules style its own drawing only, so logos side by side on one page each keep their colors.
+  own style rules, classes and ids belong to its own drawing only, so logos side by side on one page each keep their
+  colors and gradients.
 - `checks.current_color: true` means the SVG paints with `currentColor` and takes the text color around it.
 - To inline any other SVG, clean it first: `python3 scripts/svg_sanitize.py in.svg out.svg`.
 

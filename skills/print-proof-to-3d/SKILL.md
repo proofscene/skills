@@ -134,13 +134,15 @@ password, `check.asks_password`. Give the person the link and, when set, tell th
 | 402 `quota_exceeded` / `link_limit` | Monthly allowance or live-link limit reached | 6 |
 | 403 `verify_required` | The key owner must verify their email | 5 |
 | 404 | Not found (`not_found`, `link_not_found`) | 12 |
-| 409 | Conflict (`slug_taken`, `job_not_ready`, `publish_in_studio`, `link_attached`, `name_required`; `password_unconfirmed`: open the link, enter the password, then run the same command without `--password`) | 11 |
+| 409 | Conflict (`slug_taken`, `job_not_ready`, `publish_in_studio`, `link_attached`, `name_required`) | 11 |
+| `password_unconfirmed` | The live link's password form answered in a way the script does not read: open the link, enter the password, then run the same command without `--password` | 11 |
 | 411 | Length required | 13 |
 | 413 | Over 32 MB; checked locally before upload | 8 |
 | 415 | Wrong file type (`not_pdf`) | 13 |
 | 422 | Unprocessable: the address gave no file (`url_unreachable`, `url_timeout`) | 13 |
 | 429 | 60 proofs per 10 minutes | 7 |
-| 502 | Upstream error: send again in a minute; `password_untried`: run its `next`, the same command, again later | 14 |
+| 502, 503, 504 | Upstream error: send again in a minute | 14 |
+| `password_untried` | The live link could not be asked about the password just then: run its `next`, the same command, again in a few minutes | 14 |
 
 The script's `message` says each one in plain words; pass it on. Never retry a `send` blindly after a timeout:
 use `list` or a reserved `--proof-id` so the proof is not sent twice. An answer that is not what the API sends exits

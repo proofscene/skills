@@ -3116,6 +3116,8 @@ def _load_sprites(cands, args, budget):
         if sheet is None or not frag:
             continue
         ids = {el.get("id"): el for el in sheet.iter() if el.get("id")}
+        # (the clean file's ids carry its scope: #logo is logo-ps-<hash> there, svg_sanitize.scoped_id)
+        frag = svg_sanitize.scoped_id(sheet, frag)
         if frag not in ids:
             continue
         try:
