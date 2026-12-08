@@ -309,7 +309,9 @@ class Element(object):
         if self.family == "jobcol":
             out.append((SECOND, 1))
         elif self.family in LABELLED:
-            if self.family in ("docket", "auftrag") and self.kind == "line":  # (printed with its value, and both
+            if self.family in ("docket", "auftrag") and getattr(self, "inline", False):
+                pass  # (review 115: a job label v1.0.1 did not know, not at the start of its cell, is none)
+            elif self.family in ("docket", "auftrag") and self.kind == "line":  # (printed with its value, and both
                 out.append((FIRST, 1.5))  # labels name a number: first, right after v1.0.1's Job label)
             else:
                 out.append((FIRST if self.v101_label() else SECOND, TIERS.get(self.family, 3)))
@@ -414,7 +416,8 @@ def make_case(i, seed):
     else:
         items = first  # (each element with what follows it on its line: a name after a value is read as one)
         first = [e.placed(ends=k == len(items) - 1 or sep.startswith(","),
-                          after=sep + items[k + 1].text() if k + 1 < len(items) else "") for k, e in enumerate(items)]
+                          after=sep + items[k + 1].text() if k + 1 < len(items) else "",
+                          inline=k > 0 and not sep.strip()) for k, e in enumerate(items)]  # (no cell's start)
     neighbours = []
     pairs = {3: [Element("job", "Job No.: ", "digits", "31205"), Element("none", "", "letter-en",
                                                                         "HH–31205 Harbor Hotel")],
@@ -721,8 +724,8 @@ MUTANTS = {
         ("                if rank == SECOND and WORD_YEAR_RE.fullmatch(value):",
          '                if WORD_YEAR_RE.fullmatch(re.sub("-", "–", value)):')],
     "m10 a bare R482 is a version": [
-        ("or VERSION_MARK_RE.match(value) or CHIP_MODEL_RE.fullmatch(value)",
-         "or VERSION_RE.match(value) or CHIP_MODEL_RE.fullmatch(value)")],
+        ("or (VERSION_MARK_RE.match(value) and not NAME_AFTER_RE.match(line, start + len(value)))",
+         "or (VERSION_RE.match(value) and not NAME_AFTER_RE.match(line, start + len(value)))")],
 }
 
 

@@ -3,6 +3,7 @@ tests, round by round. The PDFs are built in memory with test_proof_preflight's 
 the private form fields are tested there."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -88,7 +89,7 @@ def test_a_fields_text_is_read_as_pdfdocencoding_and_the_job_keeps_its_dash(tmp_
                    b"/Rect [108 736 300 750] >>"}
     code, r, _ = run(write(tmp_path, "pdfdoc.pdf", form_pdf(widgets)))
     assert r["sheet_text"][0]["fields"] == ["Job No: HH\u201324187", "Price: \u20ac 1.20", "Client: K\u00f6ln",
-                                            "Ref: AB-77812"], r  # (a no-break hyphen reads as a hyphen, as on a page)
+                                            "Ref: AB\u201177812"], r  # (review 115: listed as it decodes, as v1.0.3)
     # (round 27: v1.0.1 read nothing of "HH\u201324187", its "HH" too short, so the Ref it read is the job, as in v1.0.1)
     assert (r["sheet"]["job_number"], r["sheet"]["link_code"]) == ("AB-77812", "AB-77812"), r["sheet"]
     assert r["sheet"]["other_references"] == ["HH\u201324187"], r["sheet"]
@@ -125,7 +126,8 @@ def test_hidden_and_password_fields_are_not_read(tmp_path):
 @pytest.mark.parametrize("names, where, shown", [
     ("generic", "over", ["Job number: HH-24187", "Customer: Harbor Hotel", "Proof date: 06.12.2026"]),
     ("generic", "before", ["Job number: HH-24187", "Customer: Harbor Hotel", "Proof date: 06.12.2026"]),
-    ("named", "over", ["job number: HH-24187", "customer name: Harbor Hotel", "proof date: 06.12.2026"])])
+    # (review 115: a field is listed under its own name as the PDF writes it, as v1.0.3 listed it)
+    ("named", "over", ["job_number: HH-24187", "customer_name: Harbor Hotel", "proof_date: 06.12.2026"])])
 def test_a_forms_label_printed_over_its_box_names_the_value(tmp_path, names, where, shown):
     """Review 20 #5: on a form with its labels printed over the boxes, with no colon, and fields named Text1 to Text3
     (as a form tool names them unasked) or job_number, the job was not read and the customer's PO became the link
@@ -1558,14 +1560,15 @@ def test_a_job_label_v1_0_1_did_not_know_ranks_with_its_own(tmp_path, rows, job)
 
 
 @pytest.mark.parametrize("label, first", [
-    ("Fertigungsauftrag:", False), ("Fertigungsauftrags-Nr.:", True), ("Vorgang:", False), ("Vorgangsnummer:", True),
+    ("Fertigungsauftrag:", False), ("Fertigungsauftrags-Nr.:", True), ("Vorgang:", False), ("Vorgangsnummer:", False),
     ("Nr zlecenia:", True), ("Numer zlecenia:", True), ("Zlecenie nr:", True), ("Ordine di produzione:", False),
     ("Ordine produzione:", False), ("Is Emri No:", True), ("N° dossier :", True), ("Nº dossier:", True),
     ("Ordem de produção:", False), ("Ordem de producao:", False), ("Productienummer:", True), ("Productie nr.:", True)])
 def test_more_job_labels_production_orders_vorgang_zlecenia_is_emri_dossier(tmp_path, label, first):
     """Review 108 #4 (462 sheets): Fertigungsauftrag, Vorgang, Nr zlecenia, Ordine di produzione, İş Emri No, N°
     dossier, Ordem de produção and Productienummer (and their spellings) are job labels: their value is the job where
-    nothing v1.0.1 read is on the sheet, and, where the label names a number, over a customer's code too."""
+    nothing v1.0.1 read is on the sheet, and, where the label names a number, over a customer's code too. (Review 115:
+    Vorgang, a CRM's or ERP's case as often as the job, never ranks first.)"""
     rows = ["Kunde: Hotel Adler", label + " 24187", "Menge: 5000"]
     assert job_of(tmp_path, "label31", rows_pdf(rows + FOOT26))[0] == "24187"
     rows = ["Kunde: KD-4471", label + " 24187", "Menge: 5000"]
@@ -1654,3 +1657,158 @@ def test_a_forms_label_budget_spares_its_ordinary_boxes(tmp_path, case):
         widgets.update(form_widget(119, b"24187", b"108 770 300 792"))
     code, r, _ = run(write(tmp_path, case + ".pdf", form_pdf(widgets, content)))
     assert r["sheet"].get("job_number") == "24187", r["sheet"]
+
+
+# ---------------------------------------------------------------- the 1.0.4 review (rel104)
+
+@pytest.mark.parametrize("line, job", [
+    ("Room key card with NFC chip HH-24187", "HH-24187"), ("Printed on white PVC material HH-24187", "HH-24187"),
+    ("Kit with IC HH-24187", "HH-24187"), ("Cards in recycled materials HH-24187 for Harbor Hotel", "HH-24187"),
+    # (a label in label form, or alone in its cell, still sets its value apart)
+    ("Chip: NXP NTAG213", None), ("Material   MR-7781", None), ("Material: MR-7781", None), ("Chip #: HH-24187", None),
+    ("IC Ref.: SLE-4442", None)],
+    ids=["chip-sentence", "material-sentence", "ic-sentence", "materials-sentence", "chip-colon", "material-cell",
+         "material-colon", "chip-hash", "ic-ref"])
+def test_a_chip_ic_or_material_word_in_a_sentence_sets_no_code_apart(tmp_path, line, job):
+    """The 1.0.4 review (rel104, a regression against v1.0.3): a single space after Chip, IC or Material counted as
+    the label's separator, so the code after the word in a sentence was set apart ("Room key card with NFC chip
+    HH-24187" read no job; v1.0.3 read HH-24187). Such a word sets its value apart only in label form (a colon or #)
+    or alone in its cell (a gap of two spaces or more); a chip model is never a job whatever stands before it."""
+    assert job_of(tmp_path, "chip-word", rows_pdf([line] + FOOT26))[0] == job
+
+
+def test_a_chip_ic_or_material_label_two_spaces_before_its_value_still_sets_it_apart():
+    """The same rule on a line as the check reads it: two spaces or more after the word set its cell apart."""
+    mod = load_module()
+    assert mod.job_numbers([(1, "IC  MR-7781")])[0] == [] and mod.job_numbers([(1, "Material  MR-7781")])[0] == []
+    assert mod.job_numbers([(1, "white PVC material HH-24187")])[0] == ["HH-24187"]
+
+
+def test_a_form_values_run_and_a_blank_boxs_mark_are_as_wide_as_their_text():
+    """The 1.0.4 review (n2): a form value stands on its line as a run set apart by a leading space (so text printed up
+    to the box never runs into it), but the run's width was measured without that space, so it ended half a character
+    short of its text (a blank box's mark the same). Each run is as wide as the text it holds, at half its size a
+    character, as every other run of the page is laid out."""
+    mod = load_module()
+    for piece in (mod.field_run(((100.0, 700.0, 300.0, 714.0), "", "Job No", "24187")),
+                  mod.box_mark((100.0, 700.0, 300.0, 714.0))):
+        assert piece[7].startswith(" ") and piece[2] - piece[0] == pytest.approx(0.5 * piece[4] * len(piece[7])), piece
+
+
+def test_the_table_job_column_docstring_names_only_headings_that_make_a_line(tmp_path):
+    """The 1.0.4 review (n3): header_lines' docstring gave "Ref No." as a heading that makes a column line, but round 30
+    confined JOB_HEADER_RE to headings that name the job. Every heading its first sentence quotes makes a line; an
+    order, reference or PO column's heading makes none."""
+    mod = load_module()
+    first = " ".join(mod.header_lines.__doc__.split()).split(" gives ")[0]
+    heads = re.findall(r'"([^"]+)"', first)
+    assert len(heads) >= 3, heads
+    for k, head in enumerate(heads + ["Ref No.", "Bestell-Nr.", "PO No."]):
+        rows = ["ARTWORK PROOF", cols26("Customer", head, "Date"), cols26("Harbor Hotel", "24187", "06/12/2026")]
+        job = job_of(tmp_path, "col-%d" % k, rows_pdf(rows + FOOT26))[0]
+        assert (job == "24187") == (head in heads), (head, job)
+
+
+@pytest.mark.parametrize("rows, job", [
+    # (a customer's job label, another document's, one in a sentence: none; the job is what v1.0.3 reads)
+    (["Unsere Ref.:   KC-1042", "Ihre Auftrags-Nr.:   4500087711"], "KC-1042"),
+    (["Order No.:   SO-77821", "Wir danken für Ihren Auftrag Nr. 4500087711 vom 01.12.2026 und bitten um Freigabe."],
+     "SO-77821"),
+    (["Order No.:   SO-77821", "Despatch Docket No.:   DD-3321"], "SO-77821"),
+    (["Order No.:   SO-77821", "Reprint of previous docket no. 3321 - artwork unchanged except date."], "SO-77821"),
+    (["Order nr.:   77821", "Uw opdrachtnr.:   PO-55120"], "77821"),
+    (["Ordernummer: 77821", "Uw opdrachtnummer: 55120"], "77821"),
+    (["Order No.:   SO-77821", "Customer:   Harbor Hotel   Your Docket No.: 3321"], "SO-77821"),
+    (["Unsere Ref.:   KC-1042", "Kunden-Auftrags-Nr.:   4500087711"], "KC-1042"),
+    (["Proof No.: P-1042", "Vorgang Nr.: 2026-118"], "P-1042"),  # (a CRM's case: no first-rank job label)
+    (["Order No.: SO-77821", "Auftrags-Nr.: 2.500 Stück"], "SO-77821"),  # (a quantity, whatever the label)
+    # (the shop's own job label: the job)
+    (["Unsere Ref.:   KC-1042", "Unsere Auftrags-Nr.:   48213"], "48213"),
+    (["Job-Nr.:   48213", "Stanzform-Nr.:   ST-5521"], "48213"),
+    (["Auftragsbestätigung Nr. AB-55120", "Job-Nr.:   48213"], "48213"),
+    (["Fertigungsauftrag:   48213   Bestell-Nr. Kunde:   4500087711", "Korrektur:   003   Stanzform-Nr.:   ST-5521"],
+     "48213"),
+    (["PO: 4500087711", "Works Order No.: WO-1187"], "WO-1187"),
+    (["Ref.: KC-1042", "Orden de trabajo nº: 48213"], "48213"), (["Nº de trabalho: 48213", "Ref.: KC-1042"], "48213"),
+    (["Tel. 912 345 678   Ref. trabajo:   24187", "CIF: B12345678"], "24187")],
+    ids=["ihre-auftrags-nr", "ihr-auftrag-sentence", "despatch-docket", "previous-docket-sentence", "uw-opdrachtnr",
+         "uw-opdrachtnummer", "your-docket-cell", "kunden-auftrags-nr", "vorgang-crm", "quantity", "unsere-auftrags-nr",
+         "job-nr-die", "job-nr-confirmation", "fertigungsauftrag-die", "works-order-po", "orden-de-trabajo", "trabalho", "ref-trabajo"])
+def test_a_customers_or_another_documents_job_label_is_no_job_label(tmp_path, rows, job):
+    """Review 115 #1 (BLOCKING against v1.0.3) and #6: the first rank for job labels v1.0.1 did not know took a
+    customer's ("Ihre Auftrags-Nr.", "Uw opdrachtnr.") or another document's label ("Despatch Docket No.", "previous
+    docket no."), even in a sentence ("Wir danken für Ihren Auftrag Nr. ..."), over the Order No. or Ref the shop
+    printed. Such a label is a job label only at the start of its cell (after nothing, a number word or the shop's own
+    word: "Unsere", "Our"); after a customer's word, another document's word or in a sentence it is none. Vorgang (a
+    CRM's case as often) and a quantity never rank first. A Job label v1.0.1 could not read ("Job-Nr.") and a Works
+    Order label it read as an Order rank first; a die form's number (Stanzform-Nr.) is no job."""
+    assert job_of(tmp_path, "customer-label", rows_pdf(rows + FOOT26))[0] == job
+
+
+def field_form(objs, fields, annots, content=b"BT ET"):
+    c = corpus()
+    data = c.one_page(c.stream(b"", content), extra_objs=objs,
+                      catalog=b" /AcroForm << /Fields [%s] >>" % b" ".join(b"%d 0 R" % n for n in fields))
+    return data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [%s] >>"
+                        % b" ".join(b"%d 0 R" % n for n in annots))
+
+
+def test_a_field_is_listed_under_v1_0_3s_name_but_a_form_tools(tmp_path):
+    """Review 115 #2: fields were listed under their names with "_" read as a space ("job_number" as "job number",
+    "undefined_4" as "undefined 4"), and under a parent's tooltip before the field's own name ("Order form section" for
+    "JobNo"). A field is listed under the name v1.0.3 listed it under (the nearest tooltip or name, the field's own
+    first, as the PDF writes it); only a form tool's name (Text1, undefined_4) gives way to the label printed for it."""
+    w = b"<< /Type /Annot /Subtype /Widget /FT /Tx %s /F 4 /Rect [%s] >>"
+    objs = {20: w % (b"/T (job_number) /V (CG1042)", b"108 796 300 810"),
+            21: w % (b"/T (undefined_4) /V (Harbor Hotel)", b"108 756 300 770"),
+            22: w % (b"/T (JobNo) /V (HH-24187) /Parent 30 0 R", b"108 716 300 730"),
+            30: b"<< /T (Section1) /TU (Order form section) /Kids [22 0 R] >>"}
+    code, r, _ = run(write(tmp_path, "names.pdf", field_form(objs, [20, 21, 30], [20, 21, 22])))
+    assert r["sheet_text"][0]["fields"] == ["job_number: CG1042", "undefined_4: Harbor Hotel", "JobNo: HH-24187"], r
+    assert r["sheet"]["job_number"] == "CG1042", r["sheet"]  # (searched under its words: a job number field)
+
+
+def test_a_form_value_is_decoded_not_normalised(tmp_path):
+    """Review 115 #3: form values were normalised past decoding (U+2010, U+2212 and a soft hyphen read as "-", a byte
+    order mark or NUL dropped). A value is decoded by the PDF's rules (UTF-16 or UTF-8 after their marks, else
+    PDFDocEncoding) and listed as it decodes, as v1.0.3 listed it."""
+    w = b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s) /V <%s> /F 4 /Rect [108 %d 300 %d] >>"
+    values = {"Ref": "AB\u201077812", "Minus": "PO\u221277812", "Soft": "CG\u00ad1042"}
+    objs = {20 + k: w % (name.encode(), ("FEFF" + value.encode("utf-16-be").hex()).upper().encode(), 796 - 20 * k,
+                         810 - 20 * k) for k, (name, value) in enumerate(values.items())}
+    code, r, _ = run(write(tmp_path, "values.pdf", form_pdf(objs)))
+    assert r["sheet_text"][0]["fields"] == ["%s: %s" % kv for kv in values.items()], r["sheet_text"]
+
+
+def test_a_caption_printed_under_a_box_never_labels_the_box_below(tmp_path):
+    """Review 115 #4: on a form that prints each box's caption under it, every box but the first was listed under the
+    caption of the box over it ("Job No.: 03/12/2026"). A line nearer the bottom of the box over it than the top of the
+    box under it is the upper box's caption, no label of the lower box: the boxes keep v1.0.3's names."""
+    w = b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Text%d) /V (%s) /F 4 /Rect [40 %d 260 %d] >>"
+    values = [b"Harbor Hotel Group", b"4500087711", b"48213", b"03/12/2026"]
+    objs = {20 + k: w % (k + 1, v, 740 - 30 * k, 756 - 30 * k) for k, v in enumerate(values)}
+    content = form_bt(40, 800, b"Proof approval form", 15) + b"".join(
+        form_bt(40, 731 - 30 * k, c, 7) for k, c in enumerate([b"Customer", b"PO Number", b"Job No.", b"Date"]))
+    code, r, _ = run(write(tmp_path, "captions.pdf", form_pdf(objs, content)))
+    assert r["sheet_text"][0]["fields"] == ["Text%d: %s" % (k + 1, v.decode()) for k, v in enumerate(values)], r
+
+
+@pytest.mark.parametrize("line, job", [("REV-118 Harbor Hotel key cards", "REV-118"), ("REV-118", None),
+                                       ("Artwork REV-118, approved", None)])
+def test_a_code_shaped_like_a_revision_with_a_name_after_it_is_the_job_code(tmp_path, line, job):
+    """Review 115's bare codes: "REV-118 Harbor Hotel key cards" was set apart as a revision mark, where v1.0.3 read
+    the customer's code. A code with a name after it is the job code it is (as round 27 decided for chip, material and
+    postal shapes); alone, or in a sentence, a revision mark is still no job."""
+    assert job_of(tmp_path, "rev-name", rows_pdf(["PROOF", line] + FOOT26))[0] == job
+
+
+def test_a_choice_field_under_a_password_parent_the_fields_never_list_stays_private(tmp_path):
+    """Review 115 #7: a Password flag keeps a field private whatever its type, reached by its /Parent chain even where
+    the AcroForm's /Fields lists only the widget (so walking down from /Fields never reaches the parent)."""
+    objs = {21: b"<< /Type /Annot /Subtype /Widget /FT /Ch /V (ZQ-90411) /Opt [(ZQ-90411)] /F 4 /Parent 22 0 R "
+                b"/Rect [108 716 300 730] >>",
+            22: b"<< /T (Portal password) /Ff 8192 /Kids [21 0 R] >>"}
+    path = write(tmp_path, "choice-parent.pdf", field_form(objs, [21], [21]))
+    proc = subprocess.run([sys.executable, SCRIPT, str(path)], capture_output=True, text=True, timeout=120)
+    assert "ZQ-90411" not in proc.stdout + proc.stderr and "Portal password" not in proc.stdout, proc.stdout
+
