@@ -912,6 +912,12 @@ def test_a_send_retry_with_another_pdf_spends_no_password_try_on_the_live_link(r
         assert other.code == 11 and other.json["error"] == "link_live" and other.json["differs"] == ["pdf"], other.out
         assert other.json["password_opens"] is None and "password" not in other.json["message"].lower(), other.out
     assert len(password_tries(api)) == before, password_tries(api)
+    # a link that says it has no password differs in its password too, known without a try
+    open_pid, _ = live_link(run, api, PDF)
+    other = run("proofscene_proof", "send", "--file", corrected, "--proof-id", open_pid, "--publish", "--password",
+                "harbor", *FAST, key="k_ok", base=api.url)
+    assert other.code == 11 and other.json["differs"] == ["pdf", "password"], other.out
+    assert other.json["password_opens"] is False and len(password_tries(api)) == before, other.out
 
 
 def test_a_reserve_retry_with_another_password_does_not_reuse_the_live_link(run, api, PDF):

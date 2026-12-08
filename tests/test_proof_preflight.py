@@ -2325,14 +2325,20 @@ def v103_and_now(tmp_path_factory):
 
 def but_the_job_number(report):
     """A report without what the job-number reader decides: the job number, its line, the link code, the other
-    references, the next commands (their --slug is the link code; their script path is the check's folder) and the
-    form fields' names (a field a form tool named is listed under the label printed for it). Each page's form values
+    references, the --slug of the next commands (the link code) and their script's path (the check's folder), and
+    the form fields' names (a field a form tool named is listed under the label printed for it). Each page's form values
     are kept, sorted, as their letters and digits (v1.0.3 read a value's bytes as Latin-1; 1.0.4 reads them as
     PDFDocEncoding, the PDF's rule, so "REV–04" is no longer "REV 04")."""
     report = json.loads(json.dumps(report))
     for key in JOB_KEYS:
         report.get("sheet", {}).pop(key, None)
-    report.pop("next", None)
+    step = report.get("next") or {}
+    if isinstance(step.get("with_key"), list):  # (python, the script, then its arguments: the slug left out)
+        args = step["with_key"][2:]
+        if "--slug" in args:
+            del args[args.index("--slug"):args.index("--slug") + 2]
+        step["with_key"] = args
+    step.pop("with_key_shell", None)  # (the same command for the shell, with the script's path)
     for page in report.get("sheet_text", []):
         if "fields" in page:
             page["fields"] = sorted(" ".join(re.findall(r"[A-Za-z0-9]+", line.rsplit(": ", 1)[-1]))

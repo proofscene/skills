@@ -876,11 +876,13 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
         if not (sent_sha256 and expect == sent_sha256 and proof.get("file_size") == sent_size):
             differs.append("pdf")
         opens = None
-        if args.password and "pdf" not in differs:  # (a PDF that differs answers already: no try spent on the link)
+        if args.password:
             # (a link that says it has no password cannot be the one this password was given to)
             opens = False
-            if proof.get("protected") is not False:
-                opens = password_opens(proof.get("url"), args.password, c.timeout, c.base)
+            if proof.get("protected") is not False:  # (tried on the link only while the PDF matches: a PDF that
+                # differs answers already, and each try counts against the viewer's lockout)
+                opens = password_opens(proof.get("url"), args.password, c.timeout, c.base) if "pdf" not in differs \
+                    else None
             if opens is False:
                 differs.append("password")
         for name, field in (("title", "title"), ("client", "client_name")):
