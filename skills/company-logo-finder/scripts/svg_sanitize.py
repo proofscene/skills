@@ -468,16 +468,22 @@ _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrst
 # what no style sheet keeps as written (sanitize_stylesheet), so no class value holding it is written into one
 _UNWRITABLE_RE = re.compile(r"[\\<{};\x00-\x08\x0a-\x1f\x7f]|url\(|/\*|\*/", re.I)
 _CLASS_TOKEN_RE = re.compile(r"[^ \t\n\r\f]+")
+# a line break in a class value is a tab once renamed: the same space between classes, and one a sheet can write
+_BREAKS_AS_TABS = {10: 9, 12: 9, 13: 9}
 MAX_CLASS_ATTR_TEXT = 262144  # characters one file's attribute selectors on class may be written as, in all
 
 
 class _ClassValues(list):
     """[(class value before renaming, after)] of a file's elements, with the room left for what its attribute selectors
-    on class are written as (MAX_CLASS_ATTR_TEXT) and the file's deadline."""
+    on class are written as (MAX_CLASS_ATTR_TEXT), the file's deadline and each value's classes, read once."""
 
     def __init__(self, pairs, deadline=None):
         list.__init__(self, pairs)
         self.room, self.deadline = MAX_CLASS_ATTR_TEXT, deadline
+        self.tokens = [(frozenset(class_tokens(before)), frozenset(class_tokens(after))) for before, after in pairs]
+
+
+MAX_SELECTOR_COPIES = 64  # selectors one selector may be written as, for the s flag over several values (_expand)
 
 
 def _attr_text(value, op="=", flag=""):
@@ -557,8 +563,9 @@ def _class_attr(inside, scope, classes):
     room they take). [class~=st0] is [class~="st0-SCOPE"]; any other becomes the values after of the elements it
     matched ([class="st0-SCOPE"], or :is() of several, of the same weight), or one no element has
     ([class="SCOPE SCOPE"]) when it matched none. Any other attribute selector stays as it is. The s flag, which
-    Chromium and WebKit do not read (they drop the rule), stays on what is written; None when it would have to go
-    inside :is() (where they would drop only that part)."""
+    Chromium and WebKit do not read (they drop the rule), stays on what is written; over several values it is a list
+    of them, each with the flag, for the selector around it to be written once per value (_expand): inside :is() a
+    browser would drop only that part."""
     m = _CLASS_ATTR_RE.match(inside)
     if not m:
         return "[" + inside + "]"
@@ -570,29 +577,82 @@ def _class_attr(inside, scope, classes):
         # (a whole class: the same class renamed, when it takes the same elements renamed as before, which it does
         # unless the file already had a class ending with a scope)
         token = _renamed(want, scope)
-        if all(_attr_matches(before, op, want, flag) == _attr_matches(after, op, token, flag)
-               for before, after in classes):
+        sets = getattr(classes, "tokens", None)
+        if (all((want in b) == (token in a) for b, a in sets) if sets is not None and flag not in ("i", "I") else
+                all(_attr_matches(before, op, want, flag) == _attr_matches(after, op, token, flag)
+                    for before, after in classes)):
             text = _attr_text(token, "~=", flag)
     if text is None:
         found = [t for t in (_attr_text(after, "=", strict) for after in dict.fromkeys(
             after for before, after in classes if _attr_matches(before, op, want, flag))) if t]
         if len(found) > 1 and strict:
-            return None
-        text = (found[0] if len(found) == 1 else ":is(%s)" % ",".join(found) if found
-                else '[class="%s %s"%s]' % (scope, scope, " " + strict if strict else ""))
+            text = found
+        else:
+            text = (found[0] if len(found) == 1 else ":is(%s)" % ",".join(found) if found
+                    else '[class="%s %s"%s]' % (scope, scope, " " + strict if strict else ""))
     if isinstance(classes, _ClassValues):
         _in_time(classes.deadline)
-        classes.room -= len(text)
+        classes.room -= sum(map(len, text)) if isinstance(text, list) else len(text)
         if classes.room < 0:
             raise SvgError("has style rules too many or too complex to check")
     return text
 
 
+def _item_bounds(text, at):
+    """(start, end) of the selector item around position at: between the commas or the parentheses that hold it at
+    its own level (outside quotes); the whole text for one at the top level."""
+    groups, quote, owner = [[-1, [], len(text)]], None, None
+    for i, ch in enumerate(text):
+        if i == at:
+            owner = groups[-1]
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            groups.append([i, [], None])
+        elif ch == ")" and len(groups) > 1:
+            group = groups.pop()
+            group[2] = i
+            if group is owner:
+                break
+        elif ch == ",":
+            groups[-1][1].append(i)
+    start = max([c for c in owner[1] if c < at] + [owner[0]]) + 1
+    end = min([c for c in owner[1] if c > at] + [owner[2] if owner[2] is not None else len(text)])
+    return start, end
+
+
+def _expand(text, alternatives):
+    """The selectors text is, where it holds the mark \x00N\x00 for alternatives[N] (an s-flag attribute selector
+    over several values): the item around each mark written once per alternative, as a list where it stands
+    (:not(A) is :not(A1,A2), :is(A) is :is(A1,A2)) or as separate selectors at the top level, each of the same
+    weight as the item was."""
+    items = [text]
+    for n, options in enumerate(alternatives):
+        mark, out = "\x00%d\x00" % n, []
+        while items:
+            item = items.pop(0)
+            at = item.find(mark)
+            if at < 0:
+                out.append(item)
+                continue
+            start, end = _item_bounds(item, at)
+            copies = [item[start:end].replace(mark, option, 1) for option in options]
+            items[:0] = copies if start == 0 and end == len(item) else [item[:start] + ",".join(copies) + item[end:]]
+            if len(items) + len(out) > MAX_SELECTOR_COPIES or len(item) * len(options) > MAX_CLASS_ATTR_TEXT:
+                raise SvgError("has style rules too many or too complex to check")
+        items = out
+    return items
+
+
 def _rename_classes(selector, scope, classes=()):
-    """The selector with every class selector (outside quotes and attribute brackets) renamed as the file's classes
-    are: .st0 is .st0-SCOPE; an attribute selector on class is read on the file's class values (_class_attr). None
-    when one of those cannot be written."""
-    out, depth, quote, i = [], 0, None, 0
+    """The selector, as a list of the selectors it is written as (one, or one per value an s-flag attribute selector
+    on class matched at the top level: _expand), with every class selector (outside quotes and attribute brackets)
+    renamed as the file's classes are: .st0 is .st0-SCOPE; an attribute selector on class is read on the file's class
+    values (_class_attr)."""
+    out, depth, quote, i, alternatives = [], 0, None, 0, []
     while i < len(selector):
         ch = selector[i]
         if quote:
@@ -610,9 +670,11 @@ def _rename_classes(selector, scope, classes=()):
                     q = selector[end]
                 end += 1
             text = _class_attr(selector[i + 1:end], scope, classes) if end < len(selector) else selector[i:]
-            if text is None:
-                return None
-            out.append(text)
+            if isinstance(text, list):
+                out.append("\x00%d\x00" % len(alternatives))
+                alternatives.append(text)
+            else:
+                out.append(text)
             i = end + 1
             continue
         elif ch == "[":
@@ -627,7 +689,7 @@ def _rename_classes(selector, scope, classes=()):
                 continue
         out.append(ch)
         i += 1
-    return "".join(out)
+    return _expand("".join(out), alternatives) if alternatives else ["".join(out)]
 
 
 def _subject_at(selector):
@@ -686,9 +748,17 @@ def scope_selector(selector, scope, classes=(), types=None):
     types lists ({type: [class]}, see _uncontested_types) is that type with each class. [] for a selector that starts
     or ends with a combinator (no selector at all). Cleaning a clean file changes nothing: the scope's :where() it
     carries is taken off and put back."""
-    selector = _rename_classes(_root_is_scope(unscoped(selector), scope), scope, classes)
-    if selector is None:
-        return []  # (an attribute selector on class with the s flag that matched several values: see _class_attr)
+    out = []
+    for each in _rename_classes(_root_is_scope(unscoped(selector), scope), scope, classes):
+        scoped = _scope_one(each, scope, types)
+        if not scoped:
+            return []
+        out += scoped
+    return out
+
+
+def _scope_one(selector, scope, types):
+    """scope_selector for one selector whose classes are renamed."""
     if selector[:1] in (">", "+", "~"):
         return []  # (a selector that starts with a combinator is no selector of a style sheet's own)
     if types and selector in types:
@@ -839,8 +909,11 @@ def _sheet_rules(css):
             if not re.match(r"@(?:-webkit-)?keyframes\b", prelude.strip(), re.I):
                 out += _sheet_rules(body)
             continue
+        parts = [unscoped(_root_is_scope(part, _SCOPE_MARK)) for part in _split_top(prelude, ",")]
+        if any(not part or part[0] in ">+~" or not part[_subject_at(part):] for part in parts):
+            continue  # (a rule scope_stylesheet drops: no selector of a sheet's own)
         props = {_property(d.split(":", 1)[0]) for d in _split_top(body, ";") if ":" in d}
-        out.append(([unscoped(_root_is_scope(part, _SCOPE_MARK)) for part in _split_top(prelude, ",")], props))
+        out.append((parts, props))
     return out
 
 
@@ -924,12 +997,12 @@ def scope_styles(root, deadline=None):
     for value, el in before:
         # (each class renamed where it stands, its spaces and repeats kept, so a value [class="..."] matched in the
         # file is matched by no other value once renamed)
-        value = _CLASS_TOKEN_RE.sub(lambda m: _renamed(m.group(), _SCOPE_MARK), value)
+        value = _CLASS_TOKEN_RE.sub(lambda m: _renamed(m.group(), _SCOPE_MARK), value).translate(_BREAKS_AS_TABS)
         tokens = class_tokens(value)
         if el is root:
             value = value if _SCOPE_MARK in tokens else (value + " " + _SCOPE_MARK) if tokens else _SCOPE_MARK
         elif not tokens:
-            value = member + (value or " ")  # (a class attribute with no class: one a selector can name, its own)
+            value = member + " " + value  # (a class attribute with no class: one a selector can name, its own)
         elif not any(_CLASS_NAME_RE.fullmatch(c) for c in tokens):
             value += " " + member  # (classes no selector can name: one it can, for its type's rules)
         el.set("class", value)

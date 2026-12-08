@@ -1667,9 +1667,17 @@ def test_a_logo_s_class_rules_beside_others_are_read_where_where_is_not():
     # (a class that already ends with a scope is no other class with that scope added)
     ('<style>[class~=a-ps-0123456789]{fill:#ee0000}</style><rect class="a" width="9" height="9"/>', False),
     ('<style>[class]{fill:#ee0000}</style><rect class="" width="9" height="9"/><rect width="9" height="9"/>', True),
+    # (review111 #1, #2: an empty and a one-space value became the same; a line break left the value unwritten)
+    ('<style>[class=""]{fill:#ee0000}</style><rect class=" " width="9" height="9"/><rect class="" width="9" '
+     'height="9"/>', False),
+    ('<style>[class=" "]{fill:#ee0000}</style><rect class=" " width="9" height="9"/><rect class="" width="9" '
+     'height="9"/>', True),
+    ('<style>[class^=a]{fill:#ee0000}</style><rect class="a&#10;b" width="9" height="9"/>', True),
+    ('<style>[class$=b]{fill:#ee0000}</style><rect class="a&#13;b" width="9" height="9"/>', True),
 ], ids=["ends-with", "ends-with-the-last", "not-starting-with", "ends-with-nothing", "starts-with-two",
         "not-a-substring", "no-class", "colon", "quote", "repeat-not-single", "repeat", "two-spaces",
-        "space-first", "planted-scope", "empty-class"])
+        "space-first", "planted-scope", "empty-class", "empty-not-a-space", "a-space", "line-feed",
+        "carriage-return"])
 def test_a_class_attribute_selector_matches_the_same_once_cleaned_and_cleaned_again(body, selects):
     """review108 #3: [class$=a] became [class$="a-ps-X"], then [class$="a-ps-Y-ps-Y"] when cleaned again (as
     svg_recolor does) and matched nothing, and [class$=""] matched every class. Read on the file's own class values, it
@@ -1747,8 +1755,9 @@ def test_a_type_rule_is_heavier_only_when_nothing_of_its_family_competes(css, bo
 
 
 def test_the_s_flag_chromium_and_webkit_drop_stays_where_it_was():
-    """review110 #3: [class=a s]{fill} lost its s flag, so Chromium and WebKit drew a rule they drop as written; one
-    that matched several values would have to put s inside :is(), where they drop only that part, so that rule goes."""
+    """review110 #3: [class=a s]{fill} lost its s flag, so Chromium and WebKit drew a rule they drop as written.
+    review111 #3: one that matched several values dropped the whole rule, which Firefox draws; the item around it is
+    written once per value, each with the flag (a list where it stands, separate selectors at the top level)."""
     def rules(css, body):
         clean = fl.clean_svg((SVG_HEAD + "<style>%s</style>%s</svg>" % (css, body)).encode())[0]
         root = ET.fromstring(clean)
@@ -1758,9 +1767,15 @@ def test_the_s_flag_chromium_and_webkit_drop_stays_where_it_was():
     assert len(one) == 1 and re.match(r'\[class="a-ps-[0-9a-f]{10}" s\]', one[0]), one
     none = rules("[class=z s]{fill:#ee0000}", '<rect class="a" width="9" height="9"/>')
     assert len(none) == 1 and re.match(r'\[class="(ps-[0-9a-f]{10}) \1" s\]', none[0]), none
-    left = rules("[class^=a s]{fill:#ee0000} .b{fill:#0000ee}", '<rect class="ab" width="9" height="9"/><rect class="ac" '
-                 'width="9" height="9"/>')
-    assert len(left) == 1 and "[class" not in left[0], left  # (the rule would have needed s inside :is())
+    two = '<rect class="ab" width="9" height="9"/><rect class="ac" width="9" height="9"/>'
+    value = r'\[class="a%s-ps-[0-9a-f]{10}" s\]'
+    top = rules("[class^=a s]{fill:#ee0000} .b{fill:#0000ee}", two)
+    assert len(top) == 2 and [re.match(value % c, part) is not None for part, c in zip(SS._split_top(top[0], ","), "bc")] == \
+        [True, True], top
+    inside = rules(":where([class^=a s], rect){fill:#ee0000}", two)
+    assert re.match(r":where\(%s,%s, rect\)" % (value % "b", value % "c"), inside[0]), inside
+    negated = rules("rect:not([class^=a s]){fill:#ee0000}", two)
+    assert re.match(r"rect:not\(%s,%s\)" % (value % "b", value % "c"), negated[0]), negated
 
 
 def test_a_file_whose_rules_would_take_too_long_or_too_much_room_is_read_in_time():
@@ -1778,6 +1793,16 @@ def test_a_file_whose_rules_would_take_too_long_or_too_much_room_is_read_in_time
     started = time.monotonic()
     clean, info = fl.clean_svg((SVG_HEAD + "<style>%s</style>%s</svg>" % (many, shapes)).encode(), time.monotonic() + 10)
     assert clean is None and "too many or too complex" in info and time.monotonic() - started < 10, info
+
+
+@pytest.mark.parametrize("css", ["rect{fill:#ee0000}[class^=a s]{fill:#0000ee}", "rect{fill:#ee0000} > rect{fill:#0000ee}",
+                                 "rect{fill:#ee0000} .a,{fill:#0000ee}"])
+def test_a_rule_the_sheet_drops_never_weighs_on_a_type_rule(css):
+    """review111 #4: a rule scope_stylesheet drops was still weighed as a competitor, so the first clean wrote
+    rect:where() and the second, without it, rect.<class>: cleaning twice changed the file."""
+    once = fl.clean_svg((SVG_HEAD + "<style>%s</style><rect class=\"ab\" width=\"9\" height=\"9\"/><rect class=\"ac\" "
+                         "width=\"9\" height=\"9\"/></svg>" % css).encode())[0]
+    assert fl.clean_svg(once)[0] == once, once
 
 
 def test_classes_are_split_at_ascii_spaces_only():
