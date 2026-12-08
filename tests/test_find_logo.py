@@ -1598,6 +1598,9 @@ USE_TYPE_CASES = {
     "type-contested": ('<style>rect{fill:#ee0000}.a{stroke:#0000ee}rect.b{fill:#00aa00}</style><defs><rect id="r" '
                        'width="50" height="50"/></defs><use href="#r"/>', "r"),
     "id": ('<style>#r{fill:#ee0000}</style><defs><rect id="r" width="50" height="50"/></defs><use href="#r"/>', "r"),
+    # (review110: an empty class attribute left the shape out of its type's rules)
+    "blank-class": ('<style>rect{fill:#ee0000}</style><defs><rect id="r" class="" width="50" height="50"/></defs>'
+                    '<use href="#r"/>', "r"),
     "symbol": ('<style>path{fill:#ee0000}</style><symbol id="s" viewBox="0 0 10 10"><path d="M0 0h10v10H0z"/></symbol>'
                '<use href="#s" width="50" height="50"/>', "s"),
 }
@@ -1655,8 +1658,18 @@ def test_a_logo_s_class_rules_beside_others_are_read_where_where_is_not():
     # (review109 #4: values a plain name could not hold matched nothing)
     ('<style>[class~="a:b"]{fill:#ee0000}</style><rect class="a:b" width="9" height="9"/>', True),
     ("<style>[class^=a]{fill:#ee0000}</style><rect class='a\"b' width=\"9\" height=\"9\"/>", True),
+    # (review110 #4: renaming dropped repeats and evened out spaces, so other values matched once renamed)
+    ('<style>[class="b b"]{fill:#ee0000}</style><rect class="b" width="9" height="9"/><rect class="b b" width="9" '
+     'height="9"/>', False),
+    ('<style>[class="b b"]{fill:#ee0000}</style><rect class="b b" width="9" height="9"/>', True),
+    ('<style>[class="a  b"]{fill:#ee0000}</style><rect class="a b" width="9" height="9"/>', False),
+    ('<style>[class^=" a"]{fill:#ee0000}</style><rect class="a" width="9" height="9"/>', False),
+    # (a class that already ends with a scope is no other class with that scope added)
+    ('<style>[class~=a-ps-0123456789]{fill:#ee0000}</style><rect class="a" width="9" height="9"/>', False),
+    ('<style>[class]{fill:#ee0000}</style><rect class="" width="9" height="9"/><rect width="9" height="9"/>', True),
 ], ids=["ends-with", "ends-with-the-last", "not-starting-with", "ends-with-nothing", "starts-with-two",
-        "not-a-substring", "no-class", "colon", "quote"])
+        "not-a-substring", "no-class", "colon", "quote", "repeat-not-single", "repeat", "two-spaces",
+        "space-first", "planted-scope", "empty-class"])
 def test_a_class_attribute_selector_matches_the_same_once_cleaned_and_cleaned_again(body, selects):
     """review108 #3: [class$=a] became [class$="a-ps-X"], then [class$="a-ps-Y-ps-Y"] when cleaned again (as
     svg_recolor does) and matched nothing, and [class$=""] matched every class. Read on the file's own class values, it
@@ -1674,7 +1687,7 @@ def test_a_class_attribute_selector_matches_the_same_once_cleaned_and_cleaned_ag
 
 
 @pytest.mark.parametrize("extra", [".a, #1x", ".a, svg|rect", ".a, rect[x=]", ".a, 9rect", ".a, rect.", ".a, #",
-                                   ".a, [x%=y]", ".a, rect!", ".a, rect()", ".a, rect[x=1]"])
+                                   ".a, [x%=y]", ".a, rect!", ".a, rect()", ".a, rect[x=1]", ".a, rect[x=y s]"])
 def test_a_list_a_browser_drops_whole_stays_one_rule(extra):
     """review109 #2: ".a, #1x{fill}" was split into a class rule of its own, so the .a part drew where a browser drops
     the whole rule for the selector it cannot read. Only a list of plain selectors is split."""
@@ -1712,7 +1725,12 @@ def test_a_type_rule_another_rule_outweighs_keeps_its_weight(css, body):
     ("rect{border-top-color:#ee0000} .a{border-color:#0000ee}", '<rect class="a" width="9" height="9"/>',
      "border-top-color:#ee0000"),
     ("rect{fill:#ee0000}", '<rect class="1x" width="9" height="9"/>', None),
-], ids=["font-shorthand", "border-family", "class-no-selector-names"])
+    # (review110 #1: a logical size is a width or a height)
+    ("rect{width:100px} .a{inline-size:20px}", '<rect class="a" height="100"/>', "width:100px"),
+    ("rect{height:100px} .a{-webkit-logical-height:20px}", '<rect class="a" width="100"/>', "height:100px"),
+    ("text{text-transform:uppercase} .a{-epub-text-transform:none}", '<text class="a">A</text>',
+     "text-transform:uppercase"),
+], ids=["font-shorthand", "border-family", "class-no-selector-names", "inline-size", "logical-height", "epub-prefix"])
 def test_a_type_rule_is_heavier_only_when_nothing_of_its_family_competes(css, body, weighed):
     """review109: properties meet by family (font sets font-size, border-color sets border-top-color), so a type rule
     stays :where() beside them; and an element whose classes no selector can name (1x) carries -SCOPE, so an
@@ -1726,6 +1744,23 @@ def test_a_type_rule_is_heavier_only_when_nothing_of_its_family_competes(css, bo
         rect = next(el for el in root.iter() if el.tag.endswith("}rect"))
         token = next(c for c in rect.get("class").split(" ") if c.startswith("-ps-"))
         assert found["fill:#ee0000"] == "rect." + token, clean
+
+
+def test_the_s_flag_chromium_and_webkit_drop_stays_where_it_was():
+    """review110 #3: [class=a s]{fill} lost its s flag, so Chromium and WebKit drew a rule they drop as written; one
+    that matched several values would have to put s inside :is(), where they drop only that part, so that rule goes."""
+    def rules(css, body):
+        clean = fl.clean_svg((SVG_HEAD + "<style>%s</style>%s</svg>" % (css, body)).encode())[0]
+        root = ET.fromstring(clean)
+        return [sels for el in root.iter() if el.tag.endswith("}style") for sels, _, _ in SS.style_rules(el.text or "")]
+
+    one = rules("[class=a s]{fill:#ee0000}", '<rect class="a" width="9" height="9"/>')
+    assert len(one) == 1 and re.match(r'\[class="a-ps-[0-9a-f]{10}" s\]', one[0]), one
+    none = rules("[class=z s]{fill:#ee0000}", '<rect class="a" width="9" height="9"/>')
+    assert len(none) == 1 and re.match(r'\[class="(ps-[0-9a-f]{10}) \1" s\]', none[0]), none
+    left = rules("[class^=a s]{fill:#ee0000} .b{fill:#0000ee}", '<rect class="ab" width="9" height="9"/><rect class="ac" '
+                 'width="9" height="9"/>')
+    assert len(left) == 1 and "[class" not in left[0], left  # (the rule would have needed s inside :is())
 
 
 def test_a_file_whose_rules_would_take_too_long_or_too_much_room_is_read_in_time():

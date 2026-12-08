@@ -466,7 +466,8 @@ _PSEUDO_ELEMENTS = (":before", ":after", ":first-line", ":first-letter")
 _CLASS_ATTR_RE = re.compile(r"""^\s*(?:\*?\|)?class\s*(?:([~|^$*]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))\s*(?:([iIsS])\s*)?)?$""")
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 # what no style sheet keeps as written (sanitize_stylesheet), so no class value holding it is written into one
-_UNWRITABLE_RE = re.compile(r"[\\<{};\x00-\x1f\x7f]|url\(|/\*|\*/", re.I)
+_UNWRITABLE_RE = re.compile(r"[\\<{};\x00-\x08\x0a-\x1f\x7f]|url\(|/\*|\*/", re.I)
+_CLASS_TOKEN_RE = re.compile(r"[^ \t\n\r\f]+")
 MAX_CLASS_ATTR_TEXT = 262144  # characters one file's attribute selectors on class may be written as, in all
 
 
@@ -481,8 +482,8 @@ class _ClassValues(list):
 
 def _attr_text(value, op="=", flag=""):
     """[class OP "value" FLAG] as a style sheet keeps it, quoted with the quote the value does not hold; None when no
-    sheet keeps it as written (a backslash, <, a brace, a semicolon, a control character, url(, a comment mark, a
-    colon read as a pseudo-class, both quotes)."""
+    sheet keeps it as written (a backslash, <, a brace, a semicolon, a line break or other control character, url(,
+    a comment mark, a colon read as a pseudo-class, both quotes)."""
     if _UNWRITABLE_RE.search(value) or ('"' in value and "'" in value):
         return None
     if ":" in re.sub(r"::?[a-z-]+(\([^()]*\))?", "", norm_text(value)):
@@ -555,21 +556,30 @@ def _class_attr(inside, scope, classes):
     [(value before renaming, value after)] of every element with a class attribute (a _ClassValues keeps count of the
     room they take). [class~=st0] is [class~="st0-SCOPE"]; any other becomes the values after of the elements it
     matched ([class="st0-SCOPE"], or :is() of several, of the same weight), or one no element has
-    ([class="SCOPE SCOPE"]) when it matched none. Any other attribute selector stays as it is."""
+    ([class="SCOPE SCOPE"]) when it matched none. Any other attribute selector stays as it is. The s flag, which
+    Chromium and WebKit do not read (they drop the rule), stays on what is written; None when it would have to go
+    inside :is() (where they would drop only that part)."""
     m = _CLASS_ATTR_RE.match(inside)
     if not m:
         return "[" + inside + "]"
     op, flag = m.group(1), m.group(5) or ""
     want = next((v for v in m.group(2, 3, 4) if v is not None), "")
+    strict = flag if flag in ("s", "S") else ""
     text = None
     if op == "~=" and want and not any(c in want for c in _CSS_SPACE):
-        # (a whole class: the same class renamed, read the same way on every element)
-        text = _attr_text(_renamed(want, scope), "~=", flag)
+        # (a whole class: the same class renamed, when it takes the same elements renamed as before, which it does
+        # unless the file already had a class ending with a scope)
+        token = _renamed(want, scope)
+        if all(_attr_matches(before, op, want, flag) == _attr_matches(after, op, token, flag)
+               for before, after in classes):
+            text = _attr_text(token, "~=", flag)
     if text is None:
-        found = [t for t in (_attr_text(after) for after in dict.fromkeys(
+        found = [t for t in (_attr_text(after, "=", strict) for after in dict.fromkeys(
             after for before, after in classes if _attr_matches(before, op, want, flag))) if t]
+        if len(found) > 1 and strict:
+            return None
         text = (found[0] if len(found) == 1 else ":is(%s)" % ",".join(found) if found
-                else '[class="%s %s"]' % (scope, scope))
+                else '[class="%s %s"%s]' % (scope, scope, " " + strict if strict else ""))
     if isinstance(classes, _ClassValues):
         _in_time(classes.deadline)
         classes.room -= len(text)
@@ -580,7 +590,8 @@ def _class_attr(inside, scope, classes):
 
 def _rename_classes(selector, scope, classes=()):
     """The selector with every class selector (outside quotes and attribute brackets) renamed as the file's classes
-    are: .st0 is .st0-SCOPE; an attribute selector on class is read on the file's class values (_class_attr)."""
+    are: .st0 is .st0-SCOPE; an attribute selector on class is read on the file's class values (_class_attr). None
+    when one of those cannot be written."""
     out, depth, quote, i = [], 0, None, 0
     while i < len(selector):
         ch = selector[i]
@@ -598,7 +609,10 @@ def _rename_classes(selector, scope, classes=()):
                 elif selector[end] in "'\"":
                     q = selector[end]
                 end += 1
-            out.append(_class_attr(selector[i + 1:end], scope, classes) if end < len(selector) else selector[i:])
+            text = _class_attr(selector[i + 1:end], scope, classes) if end < len(selector) else selector[i:]
+            if text is None:
+                return None
+            out.append(text)
             i = end + 1
             continue
         elif ch == "[":
@@ -673,6 +687,8 @@ def scope_selector(selector, scope, classes=(), types=None):
     or ends with a combinator (no selector at all). Cleaning a clean file changes nothing: the scope's :where() it
     carries is taken off and put back."""
     selector = _rename_classes(_root_is_scope(unscoped(selector), scope), scope, classes)
+    if selector is None:
+        return []  # (an attribute selector on class with the s flag that matched several values: see _class_attr)
     if selector[:1] in (">", "+", "~"):
         return []  # (a selector that starts with a combinator is no selector of a style sheet's own)
     if types and selector in types:
@@ -761,7 +777,7 @@ def scope_stylesheet(css, scope, names, deadline=None, classes=(), types=None):
 
 _TYPE_NAME_RE = re.compile(r"[A-Za-z][\w-]*")
 _SIMPLE_FIRST_RE = re.compile(r"[A-Za-z][\w-]*|\*")
-_SIMPLE_MORE_RE = re.compile(r"""[.#](?:--|-?[A-Za-z_\x80-\U0010ffff])[\w\x80-\U0010ffff-]*|\[[ \t\n\r\f]*[A-Za-z_][\w-]*[ \t\n\r\f]*(?:[~|^$*]?=[ \t\n\r\f]*(?:"[^"]*"|'[^']*'|(?:--|-?[A-Za-z_\x80-\U0010ffff])[\w\x80-\U0010ffff-]*)[ \t\n\r\f]*(?:[iIsS][ \t\n\r\f]*)?)?\]""")
+_SIMPLE_MORE_RE = re.compile(r"""[.#](?:--|-?[A-Za-z_\x80-\U0010ffff])[\w\x80-\U0010ffff-]*|\[[ \t\n\r\f]*[A-Za-z_][\w-]*[ \t\n\r\f]*(?:[~|^$*]?=[ \t\n\r\f]*(?:"[^"]*"|'[^']*'|(?:--|-?[A-Za-z_\x80-\U0010ffff])[\w\x80-\U0010ffff-]*)[ \t\n\r\f]*(?:[iI][ \t\n\r\f]*)?)?\]""")
 _COMBINATOR_RE = re.compile(r"[ \t\n\r\f]*[>+~][ \t\n\r\f]*|[ \t\n\r\f]+")
 
 
@@ -787,14 +803,17 @@ def _plain_selector(selector):
         if not m or m.end() == end:
             return False
         i = m.end()
-# shorthands that set a property of another family (a family: the name up to its first hyphen)
+# shorthands that set a property of another family (a family: the name up to its first hyphen), and the logical
+# names of a box's sizes (inline-size is width or height, by the writing mode)
 _SHORTHAND_SETS = {"font": ("line",), "gap": ("row", "column"), "place": ("align", "justify")}
+_PROPERTY_ALIASES = {"inline-size": ("width", "height"), "block-size": ("width", "height"),
+                     "logical-width": ("width", "height"), "logical-height": ("width", "height")}
 MAX_RULES_WEIGHED = 400  # rules one file's type rules are weighed against; past it they stay :where()
 MAX_SELECTORS_WEIGHED = 4000  # selectors in those rules, in all
 
 
 def _property(name):
-    return re.sub(r"^-(?:webkit|moz|ms|o)-", "", name.strip().lower())
+    return re.sub(r"^-[a-z]+-", "", name.strip().lower())  # (-webkit-, -moz-, -epub-, ...)
 
 
 def _families(props):
@@ -805,6 +824,7 @@ def _families(props):
         family = prop if prop.startswith("--") else prop.split("-")[0]
         out.add(family)
         out.update(_SHORTHAND_SETS.get(family, ()))
+        out.update(_PROPERTY_ALIASES.get(prop, ()))
     return out
 
 
@@ -852,6 +872,9 @@ def _uncontested_types(sheets, elements, deadline=None):
                 plain.setdefault(part, set()).add(j)
             else:
                 kinds.setdefault(_subject_kind(part), set()).add(j)
+    by_type = {}
+    for el in elements:
+        by_type.setdefault(local_name(el), []).append(el)
     out = {}
     for name in sorted(plain):
         _in_time(deadline)
@@ -863,9 +886,7 @@ def _uncontested_types(sheets, elements, deadline=None):
                for i in plain[name] for j in theirs):
             continue
         named = []
-        for el in elements:
-            if local_name(el) != name:
-                continue
+        for el in by_type.get(name, ()):
             value = el.get("class")
             first = "-" + _SCOPE_MARK if value is None else next(
                 (c for c in class_tokens(value) if _CLASS_NAME_RE.fullmatch(c)), None)
@@ -899,15 +920,21 @@ def scope_styles(root, deadline=None):
         return _SCOPE_TOKEN_RE.sub(_SCOPE_MARK, text)
 
     before = [(marked(el.get("class")), el) for el in elements if el.get("class") is not None]
-    for el in elements:
-        tokens = class_tokens(marked(el.get("class") or ""))
-        if tokens:
-            renamed = list(dict.fromkeys(_renamed(c, _SCOPE_MARK) for c in tokens))
-            if el is not root and not any(_CLASS_NAME_RE.fullmatch(c) for c in renamed):
-                renamed.append("-" + _SCOPE_MARK)  # (classes no selector can name: one it can, for its type's rules)
-            el.set("class", " ".join(renamed))
-    kept = class_tokens(root.get("class"))
-    root.set("class", " ".join([c for c in kept if c != _SCOPE_MARK] + [_SCOPE_MARK]))
+    member = "-" + _SCOPE_MARK
+    for value, el in before:
+        # (each class renamed where it stands, its spaces and repeats kept, so a value [class="..."] matched in the
+        # file is matched by no other value once renamed)
+        value = _CLASS_TOKEN_RE.sub(lambda m: _renamed(m.group(), _SCOPE_MARK), value)
+        tokens = class_tokens(value)
+        if el is root:
+            value = value if _SCOPE_MARK in tokens else (value + " " + _SCOPE_MARK) if tokens else _SCOPE_MARK
+        elif not tokens:
+            value = member + (value or " ")  # (a class attribute with no class: one a selector can name, its own)
+        elif not any(_CLASS_NAME_RE.fullmatch(c) for c in tokens):
+            value += " " + member  # (classes no selector can name: one it can, for its type's rules)
+        el.set("class", value)
+    if root.get("class") is None:
+        root.set("class", _SCOPE_MARK)
     classes = _ClassValues([(value, el.get("class")) for value, el in before], deadline)
     for el in sheets:
         el.text = marked(el.text)
