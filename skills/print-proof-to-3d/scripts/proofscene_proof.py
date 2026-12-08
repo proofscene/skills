@@ -863,8 +863,9 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
     keeps no hash of a PDF, so the caller proves it is the same with --expect-sha256 (the sha256 the first send printed),
     and the link's recorded size agrees (its file name may differ: the same bytes can go up under a new temp name); a
     password, title or client name this send gives must be the live link's (a password is tried on the link itself:
-    password_opens; not when the PDF already differs, so no try is spent against the viewer's lockout). Anything else
-    exits 11: link_live (live, with what differs) or link_attached (not live yet)."""
+    password_opens; only when the PDF, title and client name match, so no try is spent against the viewer's lockout
+    when the answer is exit 11 whatever the password: publishing the first send's job again sets the password with the
+    rest). Anything else exits 11: link_live (live, with what differs) or link_attached (not live yet)."""
     proof_id = args.proof_id
     try:
         proof = need_proof(c.call("GET", "/api/v1/proofs/" + urllib.parse.quote(proof_id, safe="")))
@@ -875,19 +876,19 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
         differs = []
         if not (sent_sha256 and expect == sent_sha256 and proof.get("file_size") == sent_size):
             differs.append("pdf")
+        settings = [name for name, field in (("title", "title"), ("client", "client_name"))
+                    if vars(args).get(name) and not _same_text(vars(args)[name], proof.get(field), 120)]
+        known = bool(differs or settings)  # (the answer is exit 11 whatever the password)
         opens = None
         if args.password:
             # (a link that says it has no password cannot be the one this password was given to)
             opens = False
-            if proof.get("protected") is not False:  # (tried on the link only while the PDF matches: a PDF that
-                # differs answers already, and each try counts against the viewer's lockout)
-                opens = password_opens(proof.get("url"), args.password, c.timeout, c.base) if "pdf" not in differs \
-                    else None
+            if proof.get("protected") is not False:  # (tried on the link only when nothing else differs: each try
+                # counts against the viewer's lockout, and the first send's job published again sets the password)
+                opens = None if known else password_opens(proof.get("url"), args.password, c.timeout, c.base)
             if opens is False:
                 differs.append("password")
-        for name, field in (("title", "title"), ("client", "client_name")):
-            if vars(args).get(name) and not _same_text(vars(args)[name], proof.get(field), 120):
-                differs.append(name)
+        differs += settings
         if not differs and args.password and opens in (None, PASSWORD_RETRY):
             return untried(proof_out(proof), opens)
         if not differs:
@@ -903,7 +904,7 @@ def link_taken(c, args, sent_name, sent_size, sent_sha256):
         if names:
             listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
             message.append(MESSAGES["link_live_settings"] % (listed, "does" if len(names) == 1 else "do"))
-        if args.password and opens in (None, PASSWORD_RETRY) and "pdf" not in differs:
+        if args.password and opens in (None, PASSWORD_RETRY) and not known:
             message.append(MESSAGES["password_untried" if opens == PASSWORD_RETRY else "password_unconfirmed"])
         out = {"error": "link_live", "status": 409, "published": True, "differs": differs, "proof": proof_out(proof),
                "studio_url": STUDIO_URL + "?ref=" + REF, "message": " ".join(message)}

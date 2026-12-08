@@ -2231,6 +2231,14 @@ PRIVATE_FIELDS = {
     "password-grandparent": {21: b"/F 4 /Parent 24 0 R", 24: b"<< /Ff 0 /Parent 22 0 R /Kids [21 0 R] >>",
                              22: b"<< /FT /Tx /T (Portal password) /V (%s) /Ff 8192 /Kids [24 0 R] >>"
                              % SECRET.encode()},
+    # (review 115: a widget with no /Parent, listed in a password field's /Kids, and its grandchild the same way; a
+    # choice field with the Password bit)
+    "password-kids-no-parent": {21: b"/FT /Tx /V (%s) /F 4" % SECRET.encode(),
+                                22: b"<< /FT /Tx /T (Portal password) /Ff 8192 /Kids [21 0 R] >>"},
+    "password-grandkids-no-parent": {21: b"/FT /Tx /V (%s) /F 4" % SECRET.encode(), 24: b"<< /Kids [21 0 R] >>",
+                                     22: b"<< /FT /Tx /T (Portal password) /Ff 8192 /Kids [24 0 R] >>"},
+    "password-choice": {21: b"/FT /Ch /T (Portal password) /V (%s) /Opt [(%s)] /Ff 8192 /F 4"
+                        % (SECRET.encode(), SECRET.encode())},
     # (the value and type on the widget, the Password flag 17 levels up, past the 16-step walk)
     "password-deep": dict([(21, b"/FT /Tx /V (%s) /F 4 /Parent 40 0 R" % SECRET.encode())] + [
         (40 + k, b"<< /Kids [%d 0 R]%s >>" % (21 if k == 0 else 39 + k, b" /Parent %d 0 R" % (41 + k) if k < 16
@@ -2381,12 +2389,13 @@ def test_the_report_is_v1_0_3s_but_for_the_job_number(tmp_path, v103_and_now, so
     and no private field's value or name appears in either report."""
     old_mod, now_mod = v103_and_now
     path = tmp_path / "sheet.pdf"
-    differ, lost, count, held, gained = [], [], 0, 0, 0
+    differ, lost, count, held, gained, leaks = [], [], 0, 0, 0, 0
     for name, data, stated, known in parity_sheets(source):
         path.write_bytes(data)
         old, now = old_mod.check(str(path))[0], now_mod.check(str(path))[0]
         count += 1
-        if but_the_job_number(old) != but_the_job_number(now):
+        leaked = SECRET in json.dumps(old)  # (review 115: v1.0.3 printed these private values; 1.0.4 prints none)
+        if but_the_job_number(old) != but_the_job_number(now) and not leaked:
             differ.append(name)
         old_job, now_job = old.get("sheet", {}).get("job_number"), now.get("sheet", {}).get("job_number")
         right = (stated,) if stated else tuple(known) if old_job in known else ()
@@ -2396,9 +2405,9 @@ def test_the_report_is_v1_0_3s_but_for_the_job_number(tmp_path, v103_and_now, so
                 lost.append((name, old_job, now_job))
         gained += bool(stated) and old_job != stated and now_job == stated
         if source == "private":
-            for report in (old, now):
-                text = json.dumps(report)
-                assert SECRET not in text and "Internal ref" not in text and "Portal password" not in text, name
+            text = json.dumps(now)
+            assert SECRET not in text and "Internal ref" not in text and "Portal password" not in text, name
+            leaks += leaked
     path.unlink()
     assert not differ, (len(differ), differ[:10])
     assert not lost, (len(lost), lost[:10])
@@ -2409,6 +2418,7 @@ def test_the_report_is_v1_0_3s_but_for_the_job_number(tmp_path, v103_and_now, so
         assert held * 8 >= count, (held, count)  # (a sheet holds a Job, Docket or Auftrag value v1.0.3 reads 1 in 5)
     if source == "matrix":
         assert gained >= 100, gained  # (and the reader reads cells v1.0.3 did not: rounds 20 to 31)
+    assert leaks == (6 if source == "private" else 0), leaks  # (the three kinds v1.0.3 leaked, beside a job or alone)
 
 
 def test_the_gate_and_the_differential_test_the_skills_check():
