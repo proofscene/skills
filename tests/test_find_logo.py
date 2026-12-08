@@ -1764,6 +1764,36 @@ def test_an_attribute_selector_is_never_written_to_select_more_than_it_did():
     assert browser and browser[0][0].startswith('[id="r"]'), browser
 
 
+def test_an_attribute_selector_on_a_renamed_id_or_link_past_the_read_budget_is_read_near():
+    """rel104 review: once MAX_ATTR_READS was spent (30,000 class values read by 3,000 [class~=x] rules), [id="r"] and
+    use[href="#r"] were left as written while the ids were r-SCOPE and the links #r-SCOPE: their rules styled nothing.
+    Past the budget, and with the s flag, an id, a link and an aria-* list are read near, renamed as the scope renames
+    them, as class is (_near_class_attr)."""
+    css = "".join('[class~="zz%d"]{fill:#0000ee}' % i for i in range(3000))
+    css += ('[id="r"]{opacity:.5}use[href="#r"]{stroke:#ee0000}[*|href="#r"]{stroke-width:3}[id$=r]{fill-opacity:.5}'
+            '[aria-labelledby="r"]{stroke-opacity:.5}[id^=r]{stroke-dasharray:2}')
+    shapes = "".join('<rect class="c%d" width="1" height="1"/>' % i for i in range(30000))
+    body = ('<defs><rect id="r" width="9" height="9"/></defs><use href="#r"/><rect aria-labelledby="r" width="1" '
+            'height="1"/>')
+    clean = fl.clean_svg((SVG_HEAD + "<style>%s</style>%s%s</svg>" % (css, shapes, body)).encode(),
+                         time.monotonic() + 30)[0]
+    assert clean is not None
+    top, im, browser = sheet_parts(clean)
+    written = {b: sel for sel, b in browser}
+    scope = re.search(r'class="(ps-[0-9a-f]{10})"', clean.decode()).group(1)
+    for body, want in (("opacity:.5", '[id="r-%s"]'), ("stroke:#ee0000", 'use[href="#r-%s"]'),
+                       ("stroke-width:3", '[*|href="#r-%s"]'), ("fill-opacity:.5", '[id$="r-%s"]'),
+                       ("stroke-opacity:.5", '[aria-labelledby="r-%s"]'), ("stroke-dasharray:2", '[id^="r"]%.0s')):
+        assert written[body].startswith(want % scope), (body, written[body])
+    assert fl.clean_svg(clean, time.monotonic() + 30)[0] == clean
+    # (with the s flag, which Firefox reads, the same, whatever the budget)
+    small = fl.clean_svg((SVG_HEAD + '<style>[id="r" s]{opacity:.5}</style><rect id="r" width="9" height="9"/></svg>')
+                         .encode())[0]
+    sel = sheet_parts(small)[2][0][0]
+    assert re.match(r'\[id="r-ps-[0-9a-f]{10}" s\]', sel), sel
+    assert fl.clean_svg(small)[0] == small
+
+
 def sheet_parts(clean):
     """(rules at the top level, [rules inside @media ps-<hash>], [rules inside @supports (--ps-<hash>:1)]) of a clean
     SVG's style sheets, each rule as (selector list, body)."""

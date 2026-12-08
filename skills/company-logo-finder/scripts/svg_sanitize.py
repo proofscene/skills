@@ -726,20 +726,41 @@ class _AttrValues:
             self.rows.append(row)
 
 
+def _near_renamed_attr(head, name, op, want, flag, scope):
+    """[HEAD OP WANT FLAG] read without the file's values, as the scope renames them (an id is id-SCOPE, a link #id is
+    #id-SCOPE, each id of an aria-* list id-SCOPE): a whole value (= and ~=) and its end ($=) renamed, its start and
+    its inside (^=, |= and *=) as they are, as _near_class_attr reads class; None for an attribute the scope renames
+    otherwise (begin, end, url(), style)."""
+    if name in ("id", "href") or name in ID_LIST_ATTRIBUTES:
+        value = want
+        if want and op in ("=", "~=", "$=") and not (op == "~=" and any(c in want for c in _CSS_SPACE)):
+            if name == "href" and op != "$=":
+                value = "#" + _renamed(want[1:], scope) if want.startswith("#") and len(want) > 1 else want
+            elif name in ID_LIST_ATTRIBUTES and op == "=":
+                value = _CLASS_TOKEN_RE.sub(lambda m: _renamed(m.group(), scope), want)
+            else:
+                value = _renamed(want, scope)
+        text = _attr_text(value, op, flag)
+        return "[" + head + text[len("[class"):] if text else None
+    return None
+
+
 def _renamed_attr(inside, scope, classes):
     """An attribute selector (its inside) on an attribute whose values the scope renames (review114 #4: [id="r"] and
     use[href="#r"] matched nothing once ids were r-SCOPE), read on the file's own values: the values after of the
-    elements it matched ([id="r-SCOPE"], or :is() of several, of the same weight), or one no element has; as it is
-    when nothing it names was renamed, with the s flag, past MAX_ATTR_READS, or when what it is written as would
-    select another element too."""
+    elements it matched ([id="r-SCOPE"], or :is() of several, of the same weight), or one no element has. With the s
+    flag, or past MAX_ATTR_READS, an id, a link or an aria-* list is read near (_near_renamed_attr: the rel104 review
+    found [id="r"] left as it was there, so its rule styled nothing). As it is when nothing it names was renamed, or
+    when what it is written as would select another element too."""
     attrs = getattr(classes, "attrs", None)
     m = _ATTR_SELECTOR_RE.match(inside)
-    if attrs is None or not m or not m.group(3) or m.group(2) not in attrs.changed or (m.group(7) or "") in ("s", "S"):
+    if attrs is None or not m or not m.group(3) or m.group(2) not in attrs.changed or m.group(1) not in (None, "", "*"):
         return "[" + inside + "]"
     ns, name, op, flag = m.group(1), m.group(2), m.group(3), m.group(7) or ""
-    if ns not in (None, "", "*") or not classes.read(len(attrs.rows)):
-        return "[" + inside + "]"
     want = next((v for v in m.group(4, 5, 6) if v is not None), "")
+    head = ("*|" if ns == "*" else "") + name
+    if flag in ("s", "S") or not classes.read(len(attrs.rows)):
+        return _near_renamed_attr(head, name, op, want, flag, scope) or "[" + inside + "]"
     found, rows = {}, []
     for row in attrs.rows:
         pairs = [pair for (uri, local), pair in row.items() if local == name and (ns == "*" or not uri)]
@@ -748,7 +769,6 @@ def _renamed_attr(inside, scope, classes):
         rows.append((bool(hit), [after for _, after in pairs]))
     if any(hit != any(after in found for after in afters) for hit, afters in rows):
         return "[" + inside + "]"
-    head = ("*|" if ns == "*" else "") + name
     texts = [t for t in (_attr_text(after).replace("[class", "[" + head, 1) if _attr_text(after) else None
                          for after in found) if t]
     if len(texts) != len(found):
