@@ -633,6 +633,20 @@ def _attr_matches(value, op, want, flag):
     return value.startswith(want) if op == "^=" else value.endswith(want) if op == "$=" else want in value
 
 
+def _values_matching(values, op, want, flag):
+    """The values (of an iterable of attribute values) that [ATTR OP "WANT" FLAG] matches, as _attr_matches reads
+    them: ^=, $=, *= and = read in one pass each (review116)."""
+    if flag not in ("i", "I") and op in ("=", "^=", "$=", "*="):
+        if op == "=":
+            return [v for v in values if v == want]
+        if not want:
+            return []
+        if op == "^=":
+            return [v for v in values if v.startswith(want)]
+        return [v for v in values if v.endswith(want)] if op == "$=" else [v for v in values if want in v]
+    return [v for v in values if _attr_matches(v, op, want, flag)]
+
+
 def _near_class_attr(op, want, flag, scope):
     """[class OP WANT FLAG] read on the renamed classes without the file's own values, for when those would take more
     room than a file is given: the same where a value or a class is named whole, near where a part of one is."""
@@ -713,7 +727,8 @@ class _AttrValues:
     begin and end, aria-* lists, style), before and after, by element: [{(namespace, name): (before, after)}]."""
 
     def __init__(self, before, elements):
-        self.rows, self.changed = [], set()
+        self.rows, self.changed, self.columns = [], set(), {}
+        self.read_as = {}  # (the same selector is read once: _renamed_attr)
         for values, el in zip(before, elements):
             row = {}
             for key, value in el.attrib.items():
@@ -724,6 +739,37 @@ class _AttrValues:
                 if row[name][0] != value:
                     self.changed.add(name[1])
             self.rows.append(row)
+
+    def column(self, name, any_namespace, deadline=None):
+        """One attribute's values, read once (review116: 4,000 [id=] selectors each read every element's attributes,
+        5 s): (entries [(element, before, after)] in the file's order, {before: [entry]}, {after: {element}}), of the
+        attribute in no namespace, or in any with any_namespace ([*|href] is href and xlink:href)."""
+        key = (name, any_namespace)
+        if key not in self.columns:
+            entries, by_before, by_after = [], {}, {}
+            for n, row in enumerate(self.rows):
+                if n % TIME_CHECK_EVERY == 0:
+                    _in_time(deadline)
+                for (uri, local), (before, after) in row.items():
+                    if local == name and (any_namespace or not uri):
+                        by_before.setdefault(before, []).append(len(entries))
+                        by_after.setdefault(after, set()).add(n)
+                        entries.append((n, before, after))
+            self.columns[key] = (entries, by_before, by_after)
+        return self.columns[key]
+
+    def folded(self, name, any_namespace, deadline=None):
+        """{value before in ASCII lower case: [entry]} of column(), read once, for the i flag."""
+        key = (name, any_namespace, "i")
+        if key not in self.columns:
+            entries = self.column(name, any_namespace, deadline)[0]
+            low = {}
+            for n, (_, before, _) in enumerate(entries):
+                if n % TIME_CHECK_EVERY == 0:
+                    _in_time(deadline)
+                low.setdefault(before.translate(_ASCII_LOWER), []).append(n)
+            self.columns[key] = low
+        return self.columns[key]
 
 
 def _near_renamed_attr(head, name, op, want, flag, scope):
@@ -759,22 +805,55 @@ def _renamed_attr(inside, scope, classes):
     ns, name, op, flag = m.group(1), m.group(2), m.group(3), m.group(7) or ""
     want = next((v for v in m.group(4, 5, 6) if v is not None), "")
     head = ("*|" if ns == "*" else "") + name
-    if flag in ("s", "S") or not classes.read(len(attrs.rows)):
-        return _near_renamed_attr(head, name, op, want, flag, scope) or "[" + inside + "]"
-    found, rows = {}, []
-    for row in attrs.rows:
-        pairs = [pair for (uri, local), pair in row.items() if local == name and (ns == "*" or not uri)]
-        hit = [after for before, after in pairs if _attr_matches(before, op, want, flag)]
-        found.update((after, True) for after in hit)
-        rows.append((bool(hit), [after for _, after in pairs]))
-    if any(hit != any(after in found for after in afters) for hit, afters in rows):
+    entries, by_before, by_after = attrs.column(name, ns == "*", classes.deadline)
+    # (= is looked up, any other operator reads each value the attribute takes once; with the i flag, in lower case)
+    looked_up, index, look, match = op == "=", by_before, want, flag
+    if flag in ("i", "I"):
+        index, look, match = attrs.folded(name, ns == "*", classes.deadline), want.translate(_ASCII_LOWER), ""
+    near = _near_renamed_attr(head, name, op, want, flag, scope) or "[" + inside + "]"
+    if flag in ("s", "S") or classes.room <= 0:
+        return near
+    memo = (head, op, look, match, index is not by_before)  # (the i flag reads another index)
+    if memo not in attrs.read_as:
+        if not classes.read(1 if looked_up else len(index)):
+            return near
+        attrs.read_as[memo] = _read_renamed_attr(head, op, look, match, looked_up, index, entries, by_after, scope,
+                                                 classes.room)
+    kind, text = attrs.read_as[memo]
+    if kind == "as is":
         return "[" + inside + "]"
+    # (no more text than the file is given, MAX_CLASS_ATTR_TEXT with its class values: review116, 4,000 [id*=r] over
+    # 4,000 ids wrote 41 MB in 30 s; past it, read near)
+    size = text if kind == "too long" else len(text)
+    if size > classes.room:
+        classes.room -= len(near)
+        return near
+    classes.room -= size
+    return text
+
+
+def _read_renamed_attr(head, op, look, match, looked_up, index, entries, by_after, scope, room):
+    """("text", what _renamed_attr writes), ("as is", None), or ("too long", at least the length it would be written
+    at) when that is more than room."""
+    keys = ([look] if look in index else []) if looked_up else _values_matching(index, op, look, match)
+    # (each value it matched is at least [NAME="VALUE"], a value no longer than it is once renamed)
+    least = sum(len(head) + len(key) + 6 for key in keys)
+    if least > room:
+        return "too long", least
+    hits = sorted(i for key in keys for i in index[key])
+    found = dict.fromkeys(entries[i][2] for i in hits)
+    # (written as the values after, it must select the elements it did and no other)
+    if {entries[i][0] for i in hits} != {n for after in found for n in by_after[after]}:
+        return "as is", None
+    size = sum(len(head) + len(after) + 6 for after in found) + 5
+    if size > room:
+        return "too long", size
     texts = [t for t in (_attr_text(after).replace("[class", "[" + head, 1) if _attr_text(after) else None
                          for after in found) if t]
     if len(texts) != len(found):
-        return "[" + inside + "]"
-    return (texts[0] if len(texts) == 1 else ":is(%s)" % ",".join(texts) if texts
-            else '[%s="%s %s"]' % (head, scope, scope))
+        return "as is", None
+    return "text", (texts[0] if len(texts) == 1 else ":is(%s)" % ",".join(texts) if texts
+                    else '[%s="%s %s"]' % (head, scope, scope))
 
 
 # functions whose argument is a selector list (an item of it may be one of several); in :nth-child() and

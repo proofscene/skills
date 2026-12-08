@@ -2017,6 +2017,36 @@ def test_the_s_flag_chromium_and_webkit_drop_stays_where_it_was():
     assert [re.match(r":host\(%s\)" % (value % c), p) is not None for p, c in zip(hosts, "bc")] == [True, True], host
 
 
+def test_the_same_attribute_selector_with_and_without_the_i_flag_is_read_each_its_own_way():
+    """review116: a selector is read once and the reading kept; [id*="R" i] and [id*="r"] are two readings (the i flag
+    reads the values in lower case), never one."""
+    clean = fl.clean_svg((SVG_HEAD + '<style>rect[id*="R" i]{opacity:.5}rect[id*="r"]{fill:#ee0000}rect[id*="r" i]'
+                          '{stroke:#000}</style><rect id="r" width="1" height="1"/><rect id="R" width="1" height="1"/>'
+                          '</svg>').encode())[0]
+    written = {b: sel.split(":where(")[0] for sel, b in sheet_parts(clean)[2]}
+    assert re.fullmatch(r'rect:is\(\[id="r-ps-[0-9a-f]{10}"\],\[id="R-ps-[0-9a-f]{10}"\]\)', written["opacity:.5"]), written
+    assert re.fullmatch(r'rect\[id="r-ps-[0-9a-f]{10}"\]', written["fill:#ee0000"]), written
+    assert written["stroke:#000"] == written["opacity:.5"], written
+
+
+@pytest.mark.parametrize("rule", ['[id="r%d"]', 'use[href="#r%d"]', '[id^="r%d"]', '[id="R%d" i]', '[id*="r"]',
+                                  'use[href^="#r"]'])
+def test_many_attribute_selectors_on_renamed_ids_and_links_are_read_in_time(rule):
+    """review116: 4,000 [id=] or use[href=] selectors over 4,000 ids took 4 to 5 s (each read every element's
+    attributes), and 4,000 [id*=r] wrote 41 MB in 30 s (each written as all 4,000 ids). Each attribute's values are
+    read once into an index, the same selector once, and what they are written as counts against the room class values
+    have (MAX_CLASS_ATTR_TEXT): about a second, and no more than that room more text."""
+    rules = "".join(((rule % i) if "%d" in rule else rule) + "{fill:#%06x}" % i for i in range(4000))
+    body = "<defs>%s</defs>%s" % ("".join('<rect id="r%d" width="1" height="1"/>' % i for i in range(4000)),
+                                  "".join('<use href="#r%d"/>' % i for i in range(4000)))
+    data = (SVG_HEAD + "<style>%s</style>%s</svg>" % (rules, body)).encode()
+    started = time.monotonic()
+    clean, info = fl.clean_svg(data, time.monotonic() + 15)
+    took = time.monotonic() - started
+    assert clean is not None and took < 4, (took, info)
+    assert len(clean) < 5 * len(data) + SS.MAX_CLASS_ATTR_TEXT, len(clean)  # (each rule written twice: 3.8x)
+
+
 @pytest.mark.parametrize("rule", ['[class~="zz%d" i]', '[class^="zz%d"]', '[class~="zz%d"]', '[class*="zz%d" i]'])
 def test_many_attribute_selectors_over_many_class_values_are_read_in_time(rule):
     """review114 #7: 3,000 [class~=x i] over 30,000 class values took 495 s (each selector read every value, in lower
