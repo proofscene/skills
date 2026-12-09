@@ -1684,15 +1684,46 @@ def test_a_chip_ic_or_material_label_two_spaces_before_its_value_still_sets_it_a
     assert mod.job_numbers([(1, "white PVC material HH-24187")])[0] == ["HH-24187"]
 
 
-def test_a_form_values_run_and_a_blank_boxs_mark_are_as_wide_as_their_text():
-    """The 1.0.4 review (n2): a form value stands on its line as a run set apart by a leading space (so text printed up
-    to the box never runs into it), but the run's width was measured without that space, so it ended half a character
-    short of its text (a blank box's mark the same). Each run is as wide as the text it holds, at half its size a
-    character, as every other run of the page is laid out."""
+def test_a_form_values_run_is_as_wide_as_its_text_and_a_blank_boxs_mark_as_its_own():
+    """The 1.0.4 review (n2) and review 118: a form value stands on its line as a run set apart by a leading space (so
+    text printed up to the box never runs into it). The run is as wide as the value's text, at half its size a
+    character, as every other run of the page is laid out; measured with its space too it reached the next box of an
+    Acrobat table row (review 118). A blank box's mark is as wide as the mark with its space."""
     mod = load_module()
-    for piece in (mod.field_run(((100.0, 700.0, 300.0, 714.0), "", "Job No", "24187")),
-                  mod.box_mark((100.0, 700.0, 300.0, 714.0))):
-        assert piece[7].startswith(" ") and piece[2] - piece[0] == pytest.approx(0.5 * piece[4] * len(piece[7])), piece
+    run_ = mod.field_run(((100.0, 700.0, 300.0, 714.0), "", "Job No", "24187"))
+    assert run_[7] == " 24187" and run_[2] - run_[0] == pytest.approx(0.5 * run_[4] * len("24187")), run_
+    mark = mod.box_mark((100.0, 700.0, 300.0, 714.0))
+    assert mark[7].startswith(" ") and mark[2] - mark[0] == pytest.approx(0.5 * mark[4] * len(mark[7])), mark
+
+
+TABLE_FORM_CELLS = {
+    "order": [(b"Customer", b"Grand Hotel"), (b"Quote No.", b"Q-24011"), (b"Qty", b"500"),
+              (b"Phone", b"+44 113 496 0123"), (b"Order No.", b"118742")],
+}
+
+
+def table_form(cells):
+    """A proof approval form as Acrobat's Prepare Form makes it from a Word table: a header row of labels over one row
+    of boxes, each named "<Header>Row1", five 103 pt columns, as on review 118's sheets."""
+    content = form_bt(40, 805, b"Northgate Print Ltd", 13) + form_bt(400, 805, b"PROOF APPROVAL FORM", 12)
+    objs = {}
+    for k, (label, value) in enumerate(cells):
+        x = 40 + 103 * k
+        content += form_bt(x + 3, 745, label, 7.5)
+        name = label.replace(b".", b"").replace(b"#", b"").strip() + b"Row1"
+        objs[20 + k] = (b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s) /V (%s) /F 4 /Rect [%d 723 %d 739] >>"
+                        % (name, value, x + 1, x + 102))
+    content += form_bt(40, 680, b"Please check spelling, colours and layout. Signature: ____________", 8)
+    return form_pdf(objs, content)
+
+
+def test_an_acrobat_table_forms_header_names_the_job_in_the_box_under_it(tmp_path):
+    """Review 118 (BLOCKING against v1.0.3): on an Acrobat table form the job under "Order No." beside a phone number
+    that nearly fills its box read as the quote number Q-24011. The 1.0.4 review (n2) measured a value's run with its
+    leading space, half a character wider than its text, so the phone number ran into the next column and the header
+    over the job no longer paired with its box. A value's run is as wide as its text; the space only sets it apart."""
+    code, r, _ = run(write(tmp_path, "table-form.pdf", table_form(TABLE_FORM_CELLS["order"])))
+    assert (r["sheet"]["job_number"], r["sheet"]["link_code"]) == ("118742", "118742"), r["sheet"]
 
 
 def test_the_table_job_column_docstring_names_only_headings_that_make_a_line(tmp_path):

@@ -2977,8 +2977,9 @@ def field_run(field):
     size = max(4.0, min(12.0, 0.7 * (y1 - y0)))
     base = value_base(field[0])
     # (set apart as a word of its own: text printed up to the box's edge never runs into the value typed in it)
-    shown = " " + text  # (a word of its own, as wide as its text: half its size a character, as runs are laid out)
-    return (x0 + 2, base, x0 + 2 + 0.5 * size * len(shown), base, size, 1.0, 0.0, shown)
+    shown = " " + text  # (a word of its own; the run is as wide as its text, half its size a character, as runs are
+    return (x0 + 2, base, x0 + 2 + 0.5 * size * len(text), base, size, 1.0, 0.0, shown)  # laid out: a wider run
+    # reached the next box of a table row, and the header over that box no longer named it, review 118)
 
 
 def box_mark(box):
