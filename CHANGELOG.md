@@ -5,14 +5,15 @@
 - **print-proof-to-3d**: the proof check finds the job number the way print shops label it: Docket No., Job Bag No.,
   Job-Nr., Works Order No., Auftrags-Nr., Fertigungsauftrag, N° de dossier, Commessa, Ordine di produzione,
   Opdrachtnummer, Nr zlecenia, İş Emri No, Ordem de produção, Nº de trabalho, Orden de trabajo and Nº de trabajo, a
-  table's job column, a form box under its printed label, and codes set with en or em dashes. A job label that names a
-  number ranks right after Job No., above a customer's PO, a die number or an account code, and a customer's own job
-  number or another document's (Your Job No., Ihre Auftrags-Nr., a despatch note's) is never taken for the shop's.
-  Dates, chip models, FSC licence codes, tax IDs, item and SKU numbers, postal codes, version marks and a word joined
-  before a customer's code (SAMPLE-, PROOF-, DE-) are never taken as the job. Form fields are listed under the names
-  the form gives them, with their values as the PDF encodes them, and a field under a password field stays private
-  however the form links it. On 4,039 test sheets it reads the right job on 3,139, up from 2,309. A send retry whose
-  PDF, title or client differs from the live link's spends no password try on the link.
+  table's job column, a form box under its printed label, and codes set with en or em dashes. On the printed sheet, a
+  job label that names a number ranks right after Job No., above a customer's PO, a die number or an account code, and
+  a customer's own order number or another document's (Ihre Auftrags-Nr., Uw opdrachtnr., a despatch docket's) is
+  never taken for the shop's. Dates, chip models, FSC licence codes, VAT and tax numbers (VAT No., USt-IdNr., TVA,
+  P.IVA, CIF, NIF), item and SKU numbers, postal codes, version marks and a word joined before a customer's code
+  (SAMPLE-, PROOF-, DE-) are never taken as the job. Form fields keep the names the form gives them, a box named Text1
+  takes the label printed beside it, values read as the PDF encodes them, and a field under a password field stays
+  private however the form links it. On 4,039 test sheets it reads the right job on 3,139, up from 2,309. A send retry
+  whose PDF, title or client differs from the live link's spends no password try on the link.
 - **company-logo-finder**: more hand-made logos draw exactly as their file does. Class rules inside `@media screen`
   keep their colors in ImageMagick, shapes inside a `<symbol>` drawn by `<use>` take their type rules in every
   browser, attribute selectors on ids and links (`[id="r"]`, `use[href="#r"]`) keep selecting their elements,
