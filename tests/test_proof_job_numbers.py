@@ -1812,3 +1812,38 @@ def test_a_choice_field_under_a_password_parent_the_fields_never_list_stays_priv
     proc = subprocess.run([sys.executable, SCRIPT, str(path)], capture_output=True, text=True, timeout=120)
     assert "ZQ-90411" not in proc.stdout + proc.stderr and "Portal password" not in proc.stdout, proc.stdout
 
+
+def word_form(labels, values, names=None, x0=196, size=10.0):
+    """A proof approval form as Word exports it: the labels printed in a left column, each a little over the middle of
+    the box on its row (boxes from x0 to 499, 22 pt high, 24 pt apart, as on review 116's sheets), the fields named
+    Text1, Text2, ... or names."""
+    content = form_bt(40, 800, b"Northgate Print Ltd", 14) + b"".join(
+        form_bt(45.4, 740.5 - 24 * k, label, size) for k, label in enumerate(labels))
+    objs = {}
+    for k, value in enumerate(values):
+        name = names[k] if names else b"Text%d" % (k + 1)
+        objs[20 + k] = (b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s) /V (%s) /F 4 /Rect [%d %d 499 %d] >>"
+                        % (name, value, x0, 727 - 24 * k, 749 - 24 * k))
+    return form_pdf(objs, content)
+
+
+WORD_LABELS = {"R1": [b"Customer:", b"Docket No.:", b"Date:", b"Customer Order No.:", b"Quantity:", b"Proof No.:"],
+               "R2": [b"Customer:", b"Job No.:", b"Date:", b"Your PO Number:", b"Quantity:", b"Proof No.:"],
+               "R3": [b"Customer:", b"Docket No.:", b"Date:", b"Customer Order No.:", b"Quantity:", b"Proof No.:"]}
+WORD_VALUES = [b"Harbor Hotel Group", b"HH-24187", b"06/12/2026", b"4500087711", b"5,000", b"2"]
+
+
+@pytest.mark.parametrize("case", ["R1", "R2", "R3"])
+def test_a_customers_order_number_under_its_printed_label_never_outranks_the_job_code_v1_0_3_read(tmp_path, case):
+    """Review 116 (BLOCKING against v1.0.3): on a Word-exported form (labels in a left column, a little over the middle
+    of their boxes, fields Text1 to Text6 or named in snake_case), the customer's order number was read under its
+    printed label ("Customer Order No.:", "Your PO Number:") or its name read as words ("customer order no") as a
+    v1.0.1 Order or PO label, first rank, over the job code HH-24187 v1.0.3 read. A PO, Order, Ref or Ticket label
+    v1.0.3 never read for the box (not the name v1.0.3 listed it under) ranks second."""
+    names = ([b"customer", b"docket_no", b"date", b"customer_order_no", b"quantity", b"proof_no"]
+             if case == "R3" else None)
+    code, r, _ = run(write(tmp_path, case + ".pdf", word_form(WORD_LABELS[case], WORD_VALUES, names,
+                                                               161 if case == "R3" else 196, 11.0 if case == "R3"
+                                                               else 10.0)))
+    assert r["sheet"]["job_number"] == "HH-24187", r["sheet"]
+    assert r["sheet"]["other_references"] == ["4500087711"], r["sheet"]

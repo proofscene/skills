@@ -3158,7 +3158,13 @@ def read_file(path, emit=None):
             for n in [n for n in (f[1], f[2]) if n] + labels[:1] + more:  # always; its others while they last)
                 if field_line(n, f[3]) not in searched:
                     searched.add(field_line(n, f[3]))
-                    field_search.append(field_line(n, f[3]))
+                    v = V101_LABEL_RE.match(field_line(n, f[3]).lstrip()) or V101_LABEL_RE.search(field_line(n, f[3]))
+                    other = v is not None and v.group(1).lower() not in ("job", "proof")
+                    if other and n != (f[4] if len(f) > 4 else n):  # (REVIEW116 PROBE 2: a PO, order, ref or ticket
+                        if field_line(n, f[3]) not in field_made:  # label v1.0.3 never read for this box ranks second)
+                            field_made.append(field_line(n, f[3]))
+                    else:
+                        field_search.append(field_line(n, f[3]))
                     label_lines += n in more
             if over_ok and not job_named and field_line(over, f[3]) not in field_search + field_made:
                 field_made.append(field_line(over, f[3]))
