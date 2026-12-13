@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Needs network access to proofscene.com. Calls the Proofscene MCP server that this plugin connects (https://proofscene.com/api/mcp), which needs no sign-in; publishing a proof link happens in the shop's Proofscene workspace."
 metadata:
   author: Proofscene
-  version: "1.0.4"
+  version: "1.0.5"
   homepage: "https://proofscene.com/developers/"
 ---
 

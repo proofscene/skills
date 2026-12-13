@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.5 (2026-12-13)
+
+- **company-logo-finder**: a clean logo loads nothing from outside the file, wherever an address could hide. A CSS
+  escape (a backslash, which a browser reads as the letter it stands for, so `ur\6c (` is `url(`) is removed from style
+  attributes and every other value as it already was from style sheets, and `image-set()`, `image()`, `cross-fade()`
+  and `src()` are removed from presentation attributes such as `mask`, as `url()` to anything but the file's own `#id`
+  already was. Logos colored by their own custom properties (`--brand: #e11d48` with `fill: var(--brand)`) keep their
+  colors, where they drew black. Of the 3,451 different SVGs of the test corpora (files and the inline SVGs of saved
+  homepages), 3,318 come out exactly as in 1.0.4, and the other 133, each of which sets a custom property, keep it.
+- **print-proof-to-3d**: a form field is listed without the NULs and byte-order marks a PDF may write into its value.
+- The MCP Registry entry shows the Proofscene logo (`icons` in `server.json`). `claude-plugin/` is the folder for
+  Claude's plugin directory: the three skills' instructions and references with the MCP server, and its icon.
+
 ## 1.0.4 (2026-12-08)
 
 - **print-proof-to-3d**: the proof check finds the job number the way print shops label it: Docket No., Job Bag No.,

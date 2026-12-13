@@ -46,7 +46,7 @@ import proofscene_proof  # noqa: E402  (the sibling API script: its send command
 # one rule for both scripts: PowerShell on Windows (& runs the program), sh elsewhere and in Git Bash
 shell_line = proofscene_proof.shell_line
 
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 REF = "skill-print-proof"
 UPLOAD_MAX = 32 * 1024 * 1024  # what the Proofscene API takes
 READ_MAX = 128 * 1024 * 1024  # what this check reads
@@ -2995,6 +2995,9 @@ def name_words(name):
     return re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
 
 
+LISTED_DROP = {0x00: None, 0xFEFF: None}  # (a NUL or a second byte-order mark a PDF writes into a value: never shown)
+
+
 def field_line(name, text):
     """A form field as a line of sheet_text: its name as the label, then its value."""
     if not name:
@@ -3139,7 +3142,9 @@ def read_file(path, emit=None):
             over_ok = bool(over) and not re.search(r"\d", over) and (
                 under is None or bool(under[1]) or bool(JOB_NUMBER_LABEL_RE.search(over)))
             listed = [n for n in labels if n != over or over_ok]
-            field_lines.append(field_line(field_name(f, listed[0] if listed else ""), f[3]))
+            # (listed without the NULs and byte-order marks a PDF may write into a name or value; the job search below
+            # reads the field as it did, as tidy() drops them too)
+            field_lines.append(field_line(field_name(f, listed[0] if listed else ""), f[3]).translate(LISTED_DROP))
             own = [n for n in (f[1], f[2]) if n and not GENERIC_FIELD_RE.match(n)]
             job_named = any(FIELD_JOB_RE.search(n) for n in own + [before])
             job_heading = bool(over_ok and JOB_NUMBER_LABEL_RE.search(over))  # (a job column's heading over the box)

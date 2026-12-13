@@ -976,6 +976,26 @@ SVG_BYPASSES = [
     '<path d="M0 0h1v1H0z" mask="url(&quot;https://evil.example/m#m&quot;)"/>',
     '<a href="#p"><animate attributeName="fill" values="url(https://evil.example/p#a)"/><path d="M0 0h1v1H0z"/></a>',
     '<path d="M0 0h1v1H0z"><set attributeName="style" to="fill:url(https://evil.example/x)"/></path>',
+    # 1.0.5 (ClawHub's A.I.G T09 on 1.0.4): a CSS escape in a style attribute spells url( or another function, which
+    # a browser reads as written (ur\6c ( is url(, the space ending the escape)
+    '<path d="M0 0h1v1H0z" style="fill:ur\\6c (https://evil.example/x)"/>',
+    '<path d="M0 0h1v1H0z" style="background:\\75\\72\\6c (https://evil.example/y)"/>',
+    '<path d="M0 0h1v1H0z" style="background:u\\72 l(https://evil.example/x)"/>',
+    '<path d="M0 0h1v1H0z" style="background-image:\\69 mage-set(&quot;https://evil.example/x.png&quot; 1x)"/>',
+    '<path d="M0 0h1v1H0z" style="mask-image:url\\28 https://evil.example/m.png)"/>',
+    '<path d="M0 0h1v1H0z" style="fill:ur&amp;#92;6c (https://evil.example/x)"/>',
+    '<path d="M0 0h1v1H0z" style="fill:#fff;cursor:ur\\l(https://evil.example/c.png),auto"/>',
+    '<style>.a{fill:ur&amp;#92;6c (https://evil.example/x)}</style>',
+    # a picture loaded from an address in quotes, in a presentation attribute (mask is read as CSS's mask)
+    '<path d="M0 0h1v1H0z" mask="image-set(&quot;https://evil.example/m.png&quot; 1x)"/>',
+    '<path d="M0 0h1v1H0z" mask="-webkit-image-set(\'https://evil.example/m.png\' 1x)"/>',
+    '<path d="M0 0h1v1H0z" mask="image(&quot;https://evil.example/m.png&quot;)"/>',
+    '<path d="M0 0h1v1H0z" fill="cross-fade(&quot;https://evil.example/a.png&quot; 50%, #fff)"/>',
+    '<path d="M0 0h1v1H0z" mask="src(&quot;https://evil.example/m.png&quot;)"/>',
+    # a custom property is kept (1.0.5), and holds what any other value may hold: no outside address
+    '<path d="M0 0h1v1H0z" style="--bg:url(https://evil.example/x.png)"/>',
+    '<style>.a{--bg:image-set("https://evil.example/x.png" 1x)}</style>',
+    '<style>:root{--m:url(//evil.example/m.svg#m)}.a{mask:var(--m)}</style>',
 ]
 
 
@@ -1031,6 +1051,30 @@ def test_clean_svg_keeps_safe_links_paint_and_harmless_animation():
     for keep in (r'id="p-ps-[0-9a-f]{10}"', r'href="#p-ps-[0-9a-f]{10}"', r'xlink:href="#p-ps-[0-9a-f]{10}"',
                  r'fill="url\(#g-ps-[0-9a-f]{10}\)"', r"stroke:url\('#g-ps-[0-9a-f]{10}'\)"):
         assert re.search(keep, text), keep
+
+
+@pytest.mark.parametrize("svg", [
+    '<style>:root{--brand:#e11d48}.a{fill:var(--brand)}</style><path class="a" d="M0 0h10v10H0z"/>',
+    '<style>svg{--Brand-2:rgb(225 29 72)}path{fill:var(--Brand-2)}</style><path d="M0 0h10v10H0z"/>',
+    '<g style="--brand:#e11d48"><path style="fill:var(--brand)" d="M0 0h10v10H0z"/></g>',
+    '<path style="--Brand-2:#e11d48;fill:var(--Brand-2, #000)" d="M0 0h10v10H0z"/>',
+    '<style>@media (prefers-color-scheme: dark){:root{--ink:#fff}}:root{--ink:#111}.a{fill:var(--ink)}</style>'
+    '<path class="a" d="M0 0h10v10H0z"/>',
+    '<defs><linearGradient id="g"><stop offset="0" style="stop-color:var(--a)"/></linearGradient></defs>'
+    '<style>:root{--a:#e11d48}</style><path fill="url(#g)" d="M0 0h10v10H0z"/>',
+])
+def test_a_logo_colored_by_its_own_custom_properties_keeps_them(svg):
+    """1.0.4 removed every custom property (--brand: #e11d48), so a logo whose colors are var(--brand) drew black in a
+    browser. A custom property keeps its name as written (names are case-sensitive) wherever the file sets it, and its
+    value passes the same check as any other value."""
+    clean, info = fl.clean_svg((SVG_HEAD + svg + "</svg>").encode("utf-8"))
+    assert clean is not None and info["removed_unsafe"] == 0 and info["draws"], info
+    text = clean.decode("utf-8")
+    for name, value in re.findall(r"(--[A-Za-z0-9_-]+):([^;}\"]+)[;}\"]", svg):
+        assert "%s:%s" % (name, value) in text, (name, text)
+        assert "var(%s" % name in text, (name, text)
+    assert_inert(clean, svg)
+    assert fl.clean_svg(clean) == (clean, dict(info, removed_unsafe=0))  # (cleaned again, it stays as it is)
 
 
 # ---------------------------------------------------------------- a logo's style sheet styles only that logo

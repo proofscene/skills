@@ -19,7 +19,7 @@ def load(rel):
 
 def test_claude_plugin():
     p = load(".claude-plugin/plugin.json")
-    assert p["name"] == "proofscene" and p["displayName"] == "Proofscene" and p["version"] == "1.0.4"
+    assert p["name"] == "proofscene" and p["displayName"] == "Proofscene" and p["version"] == "1.0.5"
     assert p["license"] == "MIT" and p["repository"] == "https://github.com/proofscene/skills"
     assert p["homepage"] == p["documentationUrl"] == "https://proofscene.com/apps/"
     assert p["supportUrl"] == "https://proofscene.com/contact/"
@@ -152,7 +152,7 @@ def test_cursor_plugin():
     assert re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", c["name"]) and c["name"] == "proofscene"
     assert c["mcpServers"] == {"proofscene": {"url": MCP_URL}}
     assert c["skills"] == "skills" and os.path.isfile(os.path.join(ROOT, c["logo"]))
-    assert c["version"] == "1.0.4" and c["license"] == "MIT"
+    assert c["version"] == "1.0.5" and c["license"] == "MIT"
 
 
 def test_codex_marketplace():
@@ -165,7 +165,7 @@ def test_codex_marketplace():
 
 def test_gemini_extension():
     g = load("gemini-extension.json")
-    assert g["name"] == "proofscene" and g["version"] == "1.0.4"
+    assert g["name"] == "proofscene" and g["version"] == "1.0.5"
     assert g["mcpServers"] == {"proofscene": {"httpUrl": MCP_URL}}
     assert g["contextFileName"] == "GEMINI.md" and os.path.isfile(os.path.join(ROOT, "GEMINI.md"))
 
@@ -177,10 +177,17 @@ def test_server_json_for_the_mcp_registry():
     assert re.fullmatch(r"[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+", s["name"]) and 3 <= len(s["name"]) <= 200
     assert 1 <= len(s["title"]) <= 100 and 1 <= len(s["description"]) <= 100
     assert s["description"] == "Any company's logo turning in 3D, its Logo Finder page, and 3D proofs for print clients."
-    assert s["version"] == "1.0.4" and s["websiteUrl"] == "https://proofscene.com/apps/"
+    assert s["version"] == "1.0.5" and s["websiteUrl"] == "https://proofscene.com/apps/"
     assert s["repository"] == {"url": "https://github.com/proofscene/skills", "source": "github"}
     assert s["remotes"] == [{"type": "streamable-http", "url": MCP_URL}]
     assert len(json.dumps(s).encode()) < 128 * 1024
+    # 1.0.5: the registry's icon (schema 2025-12-11 Icon: an HTTPS src of at most 255 characters, a mimeType of its
+    # list, sizes as WxH), the repository's own logo at this release's tag, so the address never changes under it
+    tagged = "https://raw.githubusercontent.com/proofscene/skills/v%s/assets/logo.png" % s["version"]
+    assert s["icons"] == [{"src": tagged, "mimeType": "image/png", "sizes": ["512x512"]}]
+    for icon in s["icons"]:
+        assert icon["src"].startswith("https://") and len(icon["src"]) <= 255
+        assert png_size(os.path.join(ROOT, "assets", "logo.png")) == (512, 512)
 
 
 def png_size(path):
@@ -204,8 +211,8 @@ def test_the_claude_directory_plugin_has_its_icon():
 def test_versions_agree():
     versions = {load(f)["version"] for f in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json",
                                              "gemini-extension.json", "server.json", "plugin.json")}
-    assert versions == {"1.0.4"}
-    assert "## 1.0.4" in open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()
+    assert versions == {"1.0.5"}
+    assert "## 1.0.5" in open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()
 
 
 @pytest.mark.parametrize("schema", ["Error", "Me", "Proof", "Job", "Published", "LinkLimit", "Quota", "LogoResult",
