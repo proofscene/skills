@@ -183,6 +183,24 @@ def test_server_json_for_the_mcp_registry():
     assert len(json.dumps(s).encode()) < 128 * 1024
 
 
+def png_size(path):
+    with open(path, "rb") as fh:
+        head = fh.read(24)
+    assert head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR", path
+    return struct.unpack(">II", head[16:24])
+
+
+def test_the_claude_directory_plugin_has_its_icon():
+    """1.0.5: the folder submitted to Claude's plugin directory (claude-plugin/) carries a square PNG icon of 512 to
+    2048 pixels under 2 MB, the repository's logo, named by its manifest."""
+    c = load("claude-plugin/.claude-plugin/plugin.json")
+    assert c["icon"] == ".claude-plugin/icon.png"
+    path = os.path.join(ROOT, "claude-plugin", c["icon"])
+    w, h = png_size(path)
+    assert w == h and 512 <= w <= 2048 and os.path.getsize(path) < 2 * 1024 * 1024
+    assert open(path, "rb").read() == open(os.path.join(ROOT, "assets", "logo.png"), "rb").read()
+
+
 def test_versions_agree():
     versions = {load(f)["version"] for f in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json",
                                              "gemini-extension.json", "server.json", "plugin.json")}

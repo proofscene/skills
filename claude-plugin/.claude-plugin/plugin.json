@@ -10,6 +10,7 @@
   "homepage": "https://proofscene.com/apps/",
   "repository": "https://github.com/proofscene/skills",
   "license": "MIT",
+  "icon": ".claude-plugin/icon.png",
   "keywords": [
     "3d logo",
     "logo animation",
