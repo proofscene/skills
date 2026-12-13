@@ -197,14 +197,14 @@ def png_size(path):
     return struct.unpack(">II", head[16:24])
 
 
-def test_the_claude_directory_plugin_has_its_icon():
-    """1.0.5: the folder submitted to Claude's plugin directory (claude-plugin/) carries a square PNG icon of 512 to
-    2048 pixels under 2 MB, the repository's logo, named by its manifest."""
+def test_the_claude_directory_plugin_ships_no_images():
+    """1.0.5: Claude's plugin directory refuses images and fonts it cannot check from an unverified organization, so
+    the folder submitted there (claude-plugin/) carries none; the listing icon is set in the directory portal."""
     c = load("claude-plugin/.claude-plugin/plugin.json")
-    assert c["icon"] == ".claude-plugin/icon.png"
-    path = os.path.join(ROOT, "claude-plugin", c["icon"])
-    w, h = png_size(path)
-    assert w == h and 512 <= w <= 2048 and os.path.getsize(path) < 2 * 1024 * 1024
+    assert "icon" not in c
+    exts = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".ttf", ".otf", ".woff", ".woff2")
+    for base, _, files in os.walk(os.path.join(ROOT, "claude-plugin")):
+        assert not [f for f in files if f.lower().endswith(exts)], base
 
 
 def test_versions_agree():
