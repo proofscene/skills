@@ -74,7 +74,7 @@ set `width` and `height` to the size it shows at, keeping that ratio.
 ## 6. GLB and USDZ (3D and AR)
 
 `<model-viewer>` pinned to an exact version, 4.4.0, so the page never changes by itself. Load that version as the
-model-viewer documentation shows (https://modelviewer.dev/), then place the element:
+model-viewer documentation shows, then place the element:
 
 ```html
 <model-viewer src="/media/acme-logo.glb" ios-src="/media/acme-logo.usdz" alt="Acme logo in 3D"

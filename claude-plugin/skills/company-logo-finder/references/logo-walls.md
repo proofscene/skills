@@ -38,6 +38,5 @@ nudge its size by hand.
 
 ## Getting the files
 
-- One company at a time: the Logo Finder page from `find_company_logo` (`links.files`), or
-  https://proofscene.com/tools/logo-finder/?site=<host>&ref=skill-logo-finder
-- A whole wall from a list of websites: https://proofscene.com/tools/logo-wall-maker/?ref=skill-logo-finder
+- One company at a time: the Logo Finder page that `find_company_logo` links.
+- A whole wall from a list of websites: the Logo Wall Maker on the Proofscene website.

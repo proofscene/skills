@@ -1,11 +1,7 @@
 # Export settings by destination
 
 Values as the Proofscene 3D Logo Studio exports them, checked against the live tool pages on 2026-11-30:
-https://proofscene.com/tools/logo-animation-maker/?ref=skill-3d-logo,
-https://proofscene.com/tools/spinning-logo-gif-maker/?ref=skill-3d-logo,
-https://proofscene.com/tools/logo-intro-maker/?ref=skill-3d-logo,
-https://proofscene.com/tools/logo-to-stl/?ref=skill-3d-logo and
-https://proofscene.com/tools/3d-logo-maker/?ref=skill-3d-logo.
+the Logo Animation Maker, Spinning Logo GIF Maker, Logo Intro Maker, Logo to STL and 3D Logo Maker.
 
 ## Contents
 
@@ -79,7 +75,7 @@ None for a transparent PNG.
 | USDZ | The colored 3D logo for Apple's AR viewer | AR on iPhone and iPad |
 
 Print width (the logo's longer side): 50, 80, 100 (default), 150 or 200 mm. Logos with fine lines or small text
-print best at 100 mm and up. More in `3d-printing.md`.
+print best at 100 mm and up. More in [the 3D printing reference](3d-printing.md).
 
 ## 8. One line per destination
 

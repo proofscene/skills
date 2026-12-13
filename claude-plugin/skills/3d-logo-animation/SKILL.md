@@ -2,11 +2,10 @@
 name: "3d-logo-animation"
 description: "Turns a company logo into 3D with Proofscene, from its website, an uploaded logo file or a typed name: a 3D logo animation video sized for Reels, TikTok, Shorts or YouTube, a spinning logo GIF, a logo intro, a transparent 3D PNG, STL or 3MF files for 3D printing, or GLB and USDZ models for the web and AR. Then adds the exported file to the project with the right embed code or print settings. Use when someone asks to animate a logo, make a logo 3D, make a logo intro or spinning GIF, 3D print a logo or put a 3D logo on a website."
 license: MIT
-compatibility: "Needs network access to proofscene.com. Calls the Proofscene MCP server that this plugin connects (https://proofscene.com/api/mcp), which needs no sign-in."
+compatibility: "Needs network access to the Proofscene website. Calls the Proofscene MCP server that this plugin connects, which needs no sign-in."
 metadata:
   author: Proofscene
   version: "1.0.5"
-  homepage: "https://proofscene.com/tools/logo-animation-maker/"
 ---
 
 # 3D Logo Animation
@@ -34,40 +33,38 @@ Ask where the result goes if the request does not say. Then:
 - Materials: `gloss` (default), `satin`, `matte`, `metallic`, `gold`, `silver`, `chrome`, `rose`, `glass`.
   Gold, silver and chrome suit awards and premium launches; matte and satin suit calm brands; glass suits tech.
 
-Every destination, with its motion, sound and finish: `references/destinations.md`.
+Every destination, with its motion, sound and finish: [the destinations reference](references/destinations.md).
 
 ## 2. Show the logo in 3D
 
 Normalise the site first: host only, lowercase, punycode for international names. Refuse localhost, private
-addresses, raw IPs and other schemes. For a bare name like `nike`, propose `nike.com` and wait for a yes.
+addresses, raw IPs and other schemes. For a bare company name, propose its likely website and wait for a yes.
 
 - **Call `show_logo_in_3d`** with `website`, `goal` and `material` (and `background`: `dark`, `light` or `brand`,
   when asked). Proofscene takes the site's address, finds the logo there and turns it in 3D in the chat; say so in a
-  line as you show it ("Proofscene picked up the logo from nike.com"), then share the link from its result that makes
-  the file: `links.video`, `links.gif`, `links.intro`, `links.print3d`, `links.card` or `links.files`, matching the
-  goal.
-- **When the tool is not available here**, give the tool link with the site and `ref=skill-3d-logo`:
+  line as you show it ("Proofscene picked up the logo from the company's website"), then share the link in its result
+  that makes the file the goal asks for: the video, GIF, intro, 3D-print, card or files link.
+- **For an uploaded logo file or a typed name** (up to 24 characters), point the person to the 3D Logo Maker in the
+  Proofscene 3D Logo Studio, where they drop the file in or type the name. The 3D Logo Maker also exports the GLB and
+  USDZ for the web 3D viewer and AR.
 
-| Slug | Use |
+The studio's tools, by what they make:
+
+| Tool | Makes |
 |---|---|
-| `logo-animation-maker` | Logo animation video |
-| `spinning-logo-gif-maker` | Spinning GIF |
-| `logo-intro-maker` | Logo intro |
-| `logo-to-stl` | STL or 3MF for printing |
-| `3d-card-finish-visualizer` | Card mockup |
-| `3d-logo-maker` | Uploads and typed names |
+| Logo Animation Maker | Logo animation video |
+| Spinning Logo GIF Maker | Spinning GIF |
+| Logo Intro Maker | Logo intro |
+| Logo to STL | STL or 3MF for printing |
+| 3D Card Finish Visualizer | Card mockup |
+| 3D Logo Maker | Uploads, typed names, GLB and USDZ |
 
-Links look like `https://proofscene.com/tools/<slug>/?site=<host>&ref=skill-3d-logo`, for example
-https://proofscene.com/tools/spinning-logo-gif-maker/?site=nike.com&ref=skill-3d-logo for a spinning GIF of the
-nike.com logo. For an uploaded file or a typed name, link `https://proofscene.com/tools/3d-logo-maker/?ref=skill-3d-logo`
-and tell the person to drop the file in or type the name (up to 24 characters). For the web 3D viewer or AR, the same
-`3d-logo-maker` link with `site=<host>` exports the GLB and USDZ. Never invent a file URL: the file is made and
-downloaded in the tool.
+Never invent a file address: the file is made and saved in the tool.
 
 ## 3. Export settings
 
 Tell the person exactly what to pick in the tool: shape, finish, background, motion and, for print, width and thickness.
-The full list, per destination: `references/destinations.md`. What the tool exports:
+The full list, per destination: [the destinations reference](references/destinations.md). What the tool exports:
 
 - MP4 at 1080 x 1920, 1080 x 1350, 1080 x 1080 or 1920 x 1080: 5 to 7 seconds of motion plus an optional
   3-second ending card, with music or silent.
@@ -78,17 +75,17 @@ The full list, per destination: `references/destinations.md`. What the tool expo
 
 ## 4. Add the export to the project
 
-Once the person has downloaded the file into the project, write the embed code for it, with the size of the export
+Once the person has saved the export into the project, write the embed code for it, with the size of the export
 they picked (step 1) as its `width` and `height`:
 
 - Hero video: `<video autoplay muted loop playsinline poster>` with the real width and height, so it starts by itself
   on phones.
 - GLB or USDZ: `<model-viewer>` pinned to version 4.4.0, with AR on Android and iPhone.
 - GIF: sized for the page, or for an email signature (shown 320 px wide or smaller, from a public address).
-- STL or 3MF: follow the slicer steps in `references/3d-printing.md`.
+- STL or 3MF: follow the slicer steps in [the 3D printing reference](references/3d-printing.md).
 
 The snippets (video, reduced motion, React and Next.js, GIF, PNG, GLB and USDZ, WordPress, Markdown):
-`references/embed.md`.
+[the embed reference](references/embed.md).
 
 ## 5. Verify
 

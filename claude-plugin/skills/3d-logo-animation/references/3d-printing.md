@@ -1,7 +1,6 @@
 # 3D printing a logo
 
-From the Proofscene guide https://proofscene.com/guides/how-to-3d-print-a-logo/?ref=skill-3d-logo and the Logo to
-STL tool https://proofscene.com/tools/logo-to-stl/?ref=skill-3d-logo.
+From the Proofscene guide to 3D printing a logo and the Logo to STL tool, both on the Proofscene website.
 
 ## Contents
 

@@ -4,10 +4,8 @@ Proofscene builds the 3D proof from the proof-sheet PDF the shop already makes: 
 the proof guides and reads the job specification on the sheet (size, stock, thickness, die line, holes and the
 finishes called for). The clearer the sheet, the better the reading.
 
-Sources: https://proofscene.com/how-it-works/?ref=skill-print-proof,
-https://proofscene.com/guides/what-should-a-print-proof-sheet-contain/?ref=skill-print-proof and
-https://proofscene.com/guides/pdf-to-3d-card-proof/?ref=skill-print-proof. No sheet yet? The Proof Kit has demo
-sheets and blank templates: https://proofscene.com/proof-kit/?ref=skill-print-proof
+Sources: the Proofscene guides to how it works, what a print proof sheet should contain and a PDF to a 3D card
+proof. No sheet yet? The Proof Kit on the Proofscene website has demo sheets and blank templates.
 
 ## Contents
 

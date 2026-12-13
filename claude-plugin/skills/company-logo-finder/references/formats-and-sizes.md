@@ -1,9 +1,6 @@
 # Logo formats, sizes and dark mode
 
-Condensed from the Proofscene guides: logo file formats, logo sizes and dark mode logos
-(https://proofscene.com/guides/logo-file-formats/?ref=skill-logo-finder,
-https://proofscene.com/guides/logo-sizes/?ref=skill-logo-finder,
-https://proofscene.com/guides/dark-mode-logo/?ref=skill-logo-finder).
+Condensed from the Proofscene guides to logo file formats, logo sizes and dark mode logos.
 
 ## Which file goes where
 
@@ -53,8 +50,8 @@ Three ways to show the right version on a website:
 
 ```html
 <picture>
-  <source srcset="/logos/acme.com-white.svg" media="(prefers-color-scheme: dark)">
-  <img src="/logos/acme.com.svg" alt="Acme logo" width="200" height="50">
+  <source srcset="/logos/acme-white.svg" media="(prefers-color-scheme: dark)">
+  <img src="/logos/acme.svg" alt="Acme logo" width="200" height="50">
 </picture>
 ```
 
