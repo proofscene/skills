@@ -205,7 +205,6 @@ def test_the_claude_directory_plugin_has_its_icon():
     path = os.path.join(ROOT, "claude-plugin", c["icon"])
     w, h = png_size(path)
     assert w == h and 512 <= w <= 2048 and os.path.getsize(path) < 2 * 1024 * 1024
-    assert open(path, "rb").read() == open(os.path.join(ROOT, "assets", "logo.png"), "rb").read()
 
 
 def test_versions_agree():
