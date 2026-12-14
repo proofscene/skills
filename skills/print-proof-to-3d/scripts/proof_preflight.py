@@ -176,9 +176,21 @@ def skip_ws(data, pos, cost=None):
 LITERAL_RUN = re.compile(rb"[^()\\]+")
 
 
+PEAK_LIMIT = None  # bytes: the most memory a macOS worker may have held (set by worker(); see peak_memory)
+
+
+def peak_memory():
+    """The most memory this process has held: its peak resident size (bytes on macOS, where it is read)."""
+    import resource
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+
 def charge(cost, amount):
     """Spend work from the file's meter (cost is the Document; None reads unmetered, as tests of one part do). The
-    meter stops the reading at its limit, and at WALL_MAX seconds whatever the work says."""
+    meter stops the reading at its limit, and at WALL_MAX seconds whatever the work says. In a macOS worker, where the
+    system sets no memory limit, it also stops the reading with a MemoryError once the process has held more than
+    PEAK_LIMIT, looked at after every large step (a stream unpacked) and every 256 others, as an allocation past the
+    limit fails on Linux and Windows."""
     if cost is not None:
         cost.work += amount
         if cost.work > cost.limit:
@@ -186,6 +198,8 @@ def charge(cost, amount):
                 cost.stopped = "work"
             raise PDFError("the file takes more work to read than one check may")
         cost.ticks += 1
+        if PEAK_LIMIT is not None and (amount >= 1 << 17 or not cost.ticks & 255) and peak_memory() > PEAK_LIMIT:
+            raise MemoryError("the file needs more memory to read than one check may")
         if not cost.ticks & 255 and time.monotonic() > cost.deadline and time_up(cost):
             raise PDFError("the file takes longer to read than one check may")
 
@@ -3538,9 +3552,12 @@ def unreadable_report(path, why):
                        % why}
 
 
-def worker(path):
+def worker(path, megabytes=MEMORY_LIMIT_MB):
     """The worker's side: read the file, writing each record as a line of JSON as soon as it is read. It starts once
-    the parent has put it inside its limits (a line on stdin)."""
+    the parent has put it inside its limits (a line on stdin). On macOS it holds itself to `megabytes` (PEAK_LIMIT)."""
+    global PEAK_LIMIT
+    if sys.platform == "darwin":
+        PEAK_LIMIT = megabytes * 1024 * 1024
     sys.stdin.buffer.readline()
     out = sys.stdout.buffer
 
@@ -3668,8 +3685,9 @@ def start_limited(cmd, megabytes):
     """Start the worker. On Linux its address space is capped as it starts (RLIMIT_AS); on Windows it starts with no
     console window and the parent puts it in a job object (limit_memory) before it reads anything. On macOS and the
     BSDs no limit is set as it starts: RLIMIT_AS is not enforced on macOS, and a process there maps gigabytes of
-    shared libraries (a limit near 1 GB could stop it starting). On macOS the parent watches its memory footprint
-    instead and stops it at the limit (wait_limited); on the BSDs the in-process meter alone bounds memory."""
+    shared libraries (a limit near 1 GB could stop it starting). On macOS the worker stops its own reading once its
+    peak memory passes the limit (PEAK_LIMIT, in charge) and the parent watches its footprint as a backstop
+    (wait_limited); on the BSDs the in-process meter alone bounds memory."""
     windows = os.name == "nt"
     flags = 0x08000000 if windows else 0  # CREATE_NO_WINDOW
     hook = memory_cap(megabytes) if not windows and sys.platform.startswith("linux") else None
@@ -3685,7 +3703,8 @@ def check_limited(path, time_limit=TIME_LIMIT, megabytes=MEMORY_LIMIT_MB):
     if not sys.executable:  # (an embedded Python with no interpreter to start: the meter alone)
         return check_here(path)
     fetch_first(path)
-    cmd = [sys.executable, "-I", "-B", os.path.abspath(__file__), "--worker", "--", path]
+    cmd = [sys.executable, "-I", "-B", os.path.abspath(__file__), "--worker", "--memory-limit", str(megabytes), "--",
+           path]
     try:
         proc = start_limited(cmd, megabytes)
     except OSError:
@@ -3775,7 +3794,7 @@ def main(argv=None):
     p.add_argument("--memory-limit", type=int, default=MEMORY_LIMIT_MB, help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     if args.worker:
-        return worker(args.file)
+        return worker(args.file, args.memory_limit)
     if not os.path.isfile(args.file):
         sys.stderr.write("proof_preflight.py: %s: file not found\n" % args.file)
         return 2

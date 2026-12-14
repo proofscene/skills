@@ -944,6 +944,39 @@ def test_the_parent_stops_a_worker_past_its_memory_limit_where_it_watches_it(mon
         assert 1024 * 1024 < pre.footprint_reader()(os.getpid()) < 64 * 1024 ** 3
 
 
+def test_a_macos_worker_stops_its_own_reading_past_its_peak_memory(monkeypatch):
+    """1.0.6: a macOS worker (PEAK_LIMIT, set by worker() there) stops its reading with a MemoryError once its peak
+    memory passes the limit, looked at after a large step at once and else every 256 steps, as an allocation past the
+    limit fails on Linux and Windows; with no limit set it never looks. The peak is a stand-in here, so this runs on
+    every system; on macOS it is the process's own peak resident size."""
+    pre = _module("skills/print-proof-to-3d/scripts/proof_preflight.py")
+
+    class Doc:
+        def __init__(self):
+            self.work, self.limit, self.stopped, self.ticks = 0, 10 ** 12, None, 0
+            self.deadline = time.monotonic() + 600
+
+    monkeypatch.setattr(pre, "peak_memory", lambda: 200 * 1024 * 1024)
+    monkeypatch.setattr(pre, "PEAK_LIMIT", 80 * 1024 * 1024)
+    with pytest.raises(MemoryError):
+        pre.charge(Doc(), 1 << 20)  # (a stream unpacked: looked at at once)
+    doc = Doc()
+    for _ in range(255):
+        pre.charge(doc, 1)
+    with pytest.raises(MemoryError):
+        pre.charge(doc, 1)  # (the 256th small step)
+    monkeypatch.setattr(pre, "PEAK_LIMIT", 400 * 1024 * 1024)
+    pre.charge(Doc(), 1 << 20)  # (under the limit)
+    monkeypatch.setattr(pre, "PEAK_LIMIT", None)
+    monkeypatch.setattr(pre, "peak_memory", lambda: pytest.fail("looked at the memory with no limit set"))
+    doc = Doc()
+    for _ in range(600):
+        pre.charge(doc, 1 << 20)
+    if sys.platform == "darwin":
+        monkeypatch.undo()
+        assert 1024 * 1024 < pre.peak_memory() < 64 * 1024 ** 3  # (bytes on macOS)
+
+
 def test_a_pages_content_streams_are_held_one_at_a_time(tmp_path):
     """A page whose contents are two 40 MB streams: the first stream's bytes are dropped before the second is decoded,
     so the reading holds one decoded stream at a time (with the copy zlib may make while it unpacks)."""
