@@ -90,4 +90,4 @@ model-viewer documentation shows, then place the element:
 
 - WordPress: upload the MP4 to the Media Library and use the Video block with Autoplay, Loop, Muted and Playback
   inline switched on; for the GIF, the Image block.
-- Markdown (a README): `![Acme logo turning in 3D](media/acme-spin.gif)`. GitHub plays GIFs inline.
+- Markdown (project docs): `![Acme logo turning in 3D](media/acme-spin.gif)`. GitHub plays GIFs inline.

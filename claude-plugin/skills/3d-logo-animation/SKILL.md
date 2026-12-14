@@ -23,7 +23,7 @@ Ask where the result goes if the request does not say. Then:
 | Instagram or LinkedIn feed | `video` | MP4 4:5, 1080 x 1350 (or 1:1, 1080 x 1080) | dark or brand |
 | YouTube intro or outro | `intro` | MP4 16:9, 1920 x 1080 (9:16 for Shorts) | dark |
 | Website hero | `video` | MP4 16:9, 1920 x 1080, Loop motion | match the page |
-| Email signature, chat, README | `gif` | Looping GIF (640 px wide), shown 320 px wide or smaller | light |
+| Email signature, chat, project docs | `gif` | Looping GIF (640 px wide), shown 320 px wide or smaller | light |
 | Slides, documents | `video` | Transparent PNG up to 2560 px, or MP4 16:9 | none (transparent) |
 | 3D printing | `print3d` | STL (one color) or 3MF (one part per color), 50 to 200 mm wide | n/a |
 | Web 3D viewer or AR | the `3d-logo-maker` link | GLB (web, Android AR), USDZ (iPhone, iPad AR) | n/a |
