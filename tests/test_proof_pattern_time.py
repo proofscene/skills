@@ -908,9 +908,9 @@ def test_a_reading_past_the_memory_limit_is_stopped_and_what_arrived_is_kept(tmp
     the report keeps page 1 and names the memory limit. Round 17 measured the limit each page needs, by bisection
     with the CLI: page 1 reads from 18 to 32 MB and this page 2 from 162 to 231 MB (Windows and Linux, Python 3.9 and
     3.13), so 80 MB is twice the first and under half the second. The first version unpacked one 63 MB stream, whose
-    page 2 read from 99 MB on Linux 3.9 against a 100 MB limit."""
-    if sys.platform == "darwin":  # (macOS does not hold a process to RLIMIT_AS: the meter alone bounds its memory)
-        pytest.skip("no system memory limit on macOS")
+    page 2 read from 99 MB on Linux 3.9 against a 100 MB limit. 1.0.6: macOS holds no process to RLIMIT_AS, so there
+    the parent watches the worker's memory footprint and stops it at the limit (wait_limited), and this runs there
+    too (it was skipped on macOS through 1.0.5)."""
     path = tmp_path / "large.pdf"
     path.write_bytes(fonts_in_two_object_streams_on_page_two())
     code, r, spent = cli(path)  # (with no limit it is read whole)
@@ -919,6 +919,29 @@ def test_a_reading_past_the_memory_limit_is_stopped_and_what_arrived_is_kept(tmp
     assert code == 0 and r["sheet"]["job_number"] == "PS-2612-LIM-01", r.get("sheet")
     assert r["pages_not_read"] == [2] and r["sheet_text"][1] == {"page": 2, "lines": [], "not_read": True}, r
     assert r["sheet_text_note"].startswith("The check stopped reading at its memory limit (80 MB): "), r
+
+
+def test_the_parent_stops_a_worker_past_its_memory_limit_where_it_watches_it(monkeypatch):
+    """1.0.6: where the system sets the worker no memory limit (macOS), the parent watches its footprint: a worker
+    past the limit is reported as stopped for memory, one past the time limit for time, one that ends as finished.
+    Here the footprint is a stand-in, so this runs on every system; on macOS the footprint is read from libproc."""
+    pre = _module("skills/print-proof-to-3d/scripts/proof_preflight.py")
+    sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
+    for footprint, limit, want in ((2048 * 1024 * 1024, 20.0, ("memory", 1024)), (0, 0.5, ("time", 0.5))):
+        monkeypatch.setattr(pre, "footprint_reader", lambda f=footprint: (lambda pid: f))
+        proc = subprocess.Popen(sleeper)
+        try:
+            start = time.monotonic()
+            assert pre.wait_limited(proc, limit, 1024) == want
+            assert time.monotonic() - start < 10
+        finally:
+            proc.kill()
+            proc.wait()
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    assert pre.wait_limited(proc, 20.0, 1024) is None and proc.returncode == 0
+    if sys.platform == "darwin":
+        monkeypatch.undo()
+        assert 1024 * 1024 < pre.footprint_reader()(os.getpid()) < 64 * 1024 ** 3
 
 
 def test_a_pages_content_streams_are_held_one_at_a_time(tmp_path):

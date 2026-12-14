@@ -37,7 +37,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 SVG_NS = "http://www.w3.org/2000/svg"
 XLINK_NS = "http://www.w3.org/1999/xlink"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
@@ -1516,6 +1516,19 @@ class _Counter:
         self.absolute = absolute  # (position:absolute kept: a root of no size, see PAGE_LAYOUT)
 
 
+ANIMATION_VALUES = ("to", "from", "by", "values", "path")
+
+
+def _animation_is_safe(el):
+    """An animation, read by its attributes' own names (attributeName, to, values...): it changes only what ANIMATABLE
+    lists, and its values load and run nothing and hold no address (an animation of paint, shapes or opacity never
+    needs one)."""
+    target = norm_text(el.get("attributeName")).split(":")[-1]
+    if target and target not in ANIMATABLE:
+        return False
+    return all(safe_value(el.get(k, "")) and "//" not in norm_text(el.get(k, "")) for k in ANIMATION_VALUES)
+
+
 def _copy(el, count):
     """A clean copy of one element and its children, or None when the element is not allowed."""
     count.copied += 1
@@ -1529,12 +1542,9 @@ def _copy(el, count):
         else:
             count.other += 1
         return None
-    if name in ANIMATIONS:
-        target = norm_text(el.attrib.get("attributeName")).split(":")[-1]
-        if (target and target not in ANIMATABLE) or not all(safe_value(el.attrib.get(k, "")) for k in
-                                                            ("to", "from", "by", "values", "path")):
-            count.unsafe += 1
-            return None
+    if name in ANIMATIONS and not _animation_is_safe(el):
+        count.unsafe += 1
+        return None
     new = ET.Element("{%s}%s" % (SVG_NS, name))
     for attr, value in el.attrib.items():
         a_ns, a_local = _split(attr)
@@ -1571,6 +1581,11 @@ def _copy(el, count):
             count.unsafe += 1
             continue
         new.set(canonical, value)
+    if name in ANIMATIONS and not _animation_is_safe(new):
+        # (checked again as written: the copy above reads an attribute's name whatever its case, so attributename and
+        # ATTRIBUTENAME are written as attributeName, as a page's HTML parser reads them; what is written is checked)
+        count.unsafe += 1
+        return None
     if name == "style":
         clean, gone = sanitize_stylesheet(el.text or "", absolute=count.absolute)
         count.unsafe += gone

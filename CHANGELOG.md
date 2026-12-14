@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.6 (2026-12-13)
+
+- **company-logo-finder**: an animation is checked as the clean file writes it. Its attributes are written by their
+  own names whatever case the file gives them (`attributename` is `attributeName`, as a page's HTML parser reads it),
+  and the check now reads those written names, so an animation can change only shapes, paint, opacity and transforms,
+  never a link; its values hold no address. The 3,451 different SVGs of the test corpora come out exactly as in 1.0.5.
+- **print-proof-to-3d**: on macOS the proof check's worker is held to its 1 GB memory limit too: the check watches
+  its memory and stops it at the limit, as Linux and Windows do, and keeps every page read before.
+
 ## 1.0.5 (2026-12-13)
 
 - **company-logo-finder**: a clean logo loads nothing from outside the file, wherever an address could hide. A CSS

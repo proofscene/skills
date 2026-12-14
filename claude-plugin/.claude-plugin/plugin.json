@@ -1,7 +1,7 @@
 {
   "name": "proofscene",
   "displayName": "Proofscene",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Skills for Proofscene: find a company's official logo for a project, turn a logo into a 3D animation, a spinning GIF, an intro or a 3D-print model, and turn print proof sheets into interactive 3D proofs for client approval.",
   "author": {
     "name": "Proofscene",

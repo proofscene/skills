@@ -996,6 +996,15 @@ SVG_BYPASSES = [
     '<path d="M0 0h1v1H0z" style="--bg:url(https://evil.example/x.png)"/>',
     '<style>.a{--bg:image-set("https://evil.example/x.png" 1x)}</style>',
     '<style>:root{--m:url(//evil.example/m.svg#m)}.a{mask:var(--m)}</style>',
+    # 1.0.6 (ClawHub's A.I.G T09 on 1.0.5): an animation's attribute named in another case is written in its own
+    # (attributename is attributeName in a page's SVG, as the HTML parser reads it), so the check reads what is written
+    '<image width="1" height="1"><set attributename="href" to="https://evil.example/t.png"/></image>',
+    '<image width="1" height="1"><set attributeName="fill" attributename="href" to="https://evil.example/t.png"/></image>',
+    '<image width="1" height="1"><set ATTRIBUTENAME="xlink:href" to="https://evil.example/t.png"/></image>',
+    '<a><animate attributename="href" values="#a;https://evil.example/"/><path d="M0 0h1v1H0z"/></a>',
+    # and an animation never carries an address, whatever attribute it changes
+    '<path d="M0 0h1v1H0z"><set attributeName="fill" to="https://evil.example/t.png"/></path>',
+    '<path d="M0 0h1v1H0z"><animate attributeName="opacity" values="0;//evil.example/t.png"/></path>',
 ]
 
 

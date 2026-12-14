@@ -46,7 +46,7 @@ import proofscene_proof  # noqa: E402  (the sibling API script: its send command
 # one rule for both scripts: PowerShell on Windows (& runs the program), sh elsewhere and in Git Bash
 shell_line = proofscene_proof.shell_line
 
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 REF = "skill-print-proof"
 UPLOAD_MAX = 32 * 1024 * 1024  # what the Proofscene API takes
 READ_MAX = 128 * 1024 * 1024  # what this check reads
@@ -58,8 +58,9 @@ DECODE_BUDGET = 512 * 1024 * 1024  # everything decoded from one file
 # match, a quarter), and decoding a stream a byte in eight; so no file, however it is built, is read for long
 STEP_COST = 16
 ITEM_COST = 4 * STEP_COST  # an array or dictionary item: a value read by a call of its own, four times a step's time
-# The meter is the fast, graceful stop; the worker process the reading runs in is held by the system to TIME_LIMIT
-# seconds and MEMORY_LIMIT_MB of memory, the bound whatever the meter prices. Its caps sit well past real files.
+# The meter is the fast, graceful stop; the worker process the reading runs in is held to TIME_LIMIT seconds and
+# MEMORY_LIMIT_MB of memory (by the system on Linux and Windows, by the parent watching it on macOS), the bound
+# whatever the meter prices. Its caps sit well past real files.
 WORK_MAX = 64 * 1000 * 1000  # where reading the pages' text stops: some 80 MB of vector art, about 5 s
 METER_MAX = 80 * 1000 * 1000  # where all reading stops (the rest keeps the pages' sizes and fonts readable)
 WALL_MAX = 15.0  # seconds: the text stops here, whatever the work says, before the worker's time limit
@@ -3563,7 +3564,7 @@ def worker(path):
 def limit_memory(proc, megabytes):
     """Hold the worker to `megabytes` of memory. Windows: a job object it is put in (the process limit, and the job
     closed with the parent kills it); a handle is returned to keep. Elsewhere the limit is set as the worker starts
-    (start_limited); this returns None."""
+    (start_limited) or, on macOS, kept by the parent as it waits (wait_limited); this returns None."""
     if os.name != "nt":
         return None
     import ctypes
@@ -3612,11 +3613,63 @@ def memory_cap(megabytes):
     return cap
 
 
+WATCH_EVERY = 0.02  # seconds between the parent's looks at a macOS worker's memory
+
+
+def footprint_reader():
+    """macOS: a function giving a process's memory footprint in bytes (its phys_footprint, what Activity Monitor shows
+    as its memory), read from libproc's proc_pid_rusage; None elsewhere, or where libproc cannot be read."""
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+    try:
+        try:
+            lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+        except OSError:
+            lib = ctypes.CDLL(None)
+        rusage = lib.proc_pid_rusage
+    except (OSError, AttributeError, TypeError):
+        return None
+    rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    rusage.restype = ctypes.c_int
+    buf = (ctypes.c_uint64 * 64)()  # (rusage_info_v0 is 96 bytes; room to spare)
+
+    def footprint(pid):
+        # rusage_info_v0: a 16-byte uuid, then user and system time, idle and interrupt wakeups, pageins, wired size,
+        # resident size and phys_footprint, each a uint64
+        return int(buf[9]) if rusage(pid, 0, ctypes.byref(buf)) == 0 else 0
+    return footprint
+
+
+def wait_limited(proc, time_limit, megabytes):
+    """Wait for the worker, at most time_limit seconds; on macOS, where the system sets it no memory limit (RLIMIT_AS
+    is not enforced there), the parent watches its memory footprint and stops it past `megabytes`, as the system does
+    on Linux and Windows. Returns None, or why it was stopped: ("time", the limit) or ("memory", the limit)."""
+    watch = footprint_reader()
+    if watch is None:
+        try:
+            proc.wait(timeout=time_limit)
+            return None
+        except subprocess.TimeoutExpired:
+            return "time", time_limit
+    deadline, limit = time.monotonic() + time_limit, megabytes * 1024 * 1024
+    while True:
+        try:
+            proc.wait(timeout=WATCH_EVERY)
+            return None
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                return "time", time_limit
+            if watch(proc.pid) > limit:
+                return "memory", megabytes
+
+
 def start_limited(cmd, megabytes):
     """Start the worker. On Linux its address space is capped as it starts (RLIMIT_AS); on Windows it starts with no
     console window and the parent puts it in a job object (limit_memory) before it reads anything. On macOS and the
-    BSDs no memory limit is set: RLIMIT_AS is not enforced on macOS, and a process there maps gigabytes of shared
-    libraries (a limit near 1 GB could stop it starting), so the in-process meter alone bounds memory."""
+    BSDs no limit is set as it starts: RLIMIT_AS is not enforced on macOS, and a process there maps gigabytes of
+    shared libraries (a limit near 1 GB could stop it starting). On macOS the parent watches its memory footprint
+    instead and stops it at the limit (wait_limited); on the BSDs the in-process meter alone bounds memory."""
     windows = os.name == "nt"
     flags = 0x08000000 if windows else 0  # CREATE_NO_WINDOW
     hook = memory_cap(megabytes) if not windows and sys.platform.startswith("linux") else None
@@ -3625,7 +3678,7 @@ def start_limited(cmd, megabytes):
 
 
 def check_limited(path, time_limit=TIME_LIMIT, megabytes=MEMORY_LIMIT_MB):
-    """The check, read by a worker process the system holds to `time_limit` seconds and `megabytes` of memory. The
+    """The check, read by a worker process held to `time_limit` seconds and `megabytes` of memory. The
     worker streams its records; if it is stopped (time, memory) or fails part way, the report is built from what
     arrived, says why it stopped and lists the pages not read. Returns (report, code), or raises ValueError for a file
     the check refuses (empty, not a PDF)."""
@@ -3675,11 +3728,10 @@ def check_limited(path, time_limit=TIME_LIMIT, megabytes=MEMORY_LIMIT_MB):
         t.start()
     lost = None
     try:
-        proc.wait(timeout=time_limit)
-    except subprocess.TimeoutExpired:
-        lost = ("time", time_limit)
-        proc.kill()
-        proc.wait()
+        lost = wait_limited(proc, time_limit, megabytes)
+        if lost is not None:
+            proc.kill()
+            proc.wait()
     finally:
         for t in threads:
             t.join(5)

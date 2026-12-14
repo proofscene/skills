@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Needs network access to the Proofscene website. Calls the Proofscene MCP server that this plugin connects, which needs no sign-in."
 metadata:
   author: Proofscene
-  version: "1.0.5"
+  version: "1.0.6"
 ---
 
 # Company Logo Finder
