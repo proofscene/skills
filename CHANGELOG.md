@@ -11,7 +11,7 @@
   homepages), 3,318 come out exactly as in 1.0.4, and the other 133, each of which sets a custom property, keep it.
 - **print-proof-to-3d**: a form field is listed without the NULs and byte-order marks a PDF may write into its value.
 - The MCP Registry entry shows the Proofscene logo (`icons` in `server.json`). `claude-plugin/` is the folder for
-  Claude's plugin directory: the three skills' instructions and references with the MCP server, and its icon.
+  Claude's plugin directory: the three skills' instructions and references with the MCP server.
 
 ## 1.0.4 (2026-12-08)
 

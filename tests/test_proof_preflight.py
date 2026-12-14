@@ -2300,13 +2300,15 @@ def test_a_visible_field_with_a_toggle_noview_flag_alone_is_still_read(tmp_path)
     assert r["sheet_text"][0].get("fields") == ["Job No: 24187"] and r["sheet"]["job_number"] == "24187", r
 
 
-@pytest.mark.parametrize("value", [b"(24187\\000)", b"<FEFFFEFF00320034003100380037>", b"<FEFF0032003400310038003700000000>",
-                                   b"(\\00024187)", b"<FEFF0032FEFF0034003100380037>"],
+@pytest.mark.parametrize("value, job", [(b"(24187\\000)", "24187"), (b"<FEFFFEFF00320034003100380037>", None),
+                                        (b"<FEFF0032003400310038003700000000>", "24187"), (b"(\\00024187)", None),
+                                        (b"<FEFF0032FEFF0034003100380037>", None)],
                          ids=["nul-after", "two-marks", "utf16-nuls", "nul-before", "mark-inside"])
-def test_a_field_value_is_listed_without_nul_or_byte_order_marks(tmp_path, value):
+def test_a_field_value_is_listed_without_nul_or_byte_order_marks(tmp_path, value, job):
     """1.0.5 (the 1.0.4 code review): a form value a PDF writes with a NUL or a second byte-order mark (U+FEFF) was
-    listed with that character in sheet_text's fields, which an agent then quoted. It is listed without them; the job
-    number was read without them already, and still is."""
+    listed with that character in sheet_text's fields, which an agent then quoted. It is listed without them. The job
+    search reads the value as v1.0.3 and v1.0.4 do: a trailing NUL leaves the job, a NUL or mark before or inside it is
+    no job for it (each checked against both releases)."""
     c = corpus()
     objs = {20: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Job No) /V %s /F 4 /Rect [108 736 300 750] >>" % value}
     data = c.one_page(c.stream(b"", c.bt(40, 800, "PRINT PROOF", 14).encode()), extra_objs=objs,
@@ -2314,7 +2316,7 @@ def test_a_field_value_is_listed_without_nul_or_byte_order_marks(tmp_path, value
     data = data.replace(b"/Contents 5 0 R >>", b"/Contents 5 0 R /Annots [20 0 R] >>")
     code, r, _ = run(write(tmp_path, "marks.pdf", data))
     assert r["sheet_text"][0].get("fields") == ["Job No: 24187"], r["sheet_text"]
-    assert r["sheet"]["job_number"] == "24187", r["sheet"]
+    assert r["sheet"].get("job_number") == job, r["sheet"]
 
 
 # ---------------------------------------------------------------- 1.0.4: the report is v1.0.3's but for the job number
