@@ -58,7 +58,7 @@ Open the STL or 3MF in the slicer before printing:
 | PrusaSlicer | Open the STL, slice | Open the 3MF; set each part's extruder for an MMU; one nozzle: add a color change on the layer slider |
 | UltiMaker Cura | Open the STL, slice | Pause at Height at the layer where the colors begin, then swap filament |
 
-Typical settings for a logo: 0.2 mm layers, 2 to 3 walls, the flat back on the bed, no supports.
+Typical slicer values for a logo: 0.2 mm layers, 2 to 3 walls, the flat back on the bed, no supports.
 
 To put the logo on another model: add it as a part (PrusaSlicer: right-click the object, Add part, SVG), or import
 the STL or 3MF and place it on the model's face.

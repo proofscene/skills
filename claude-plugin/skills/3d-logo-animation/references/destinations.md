@@ -1,4 +1,4 @@
-# Export settings by destination
+# Export choices by destination
 
 Values as the Proofscene 3D Logo Studio exports them, checked against the live tool pages on 2026-11-30:
 the Logo Animation Maker, Spinning Logo GIF Maker, Logo Intro Maker, Logo to STL and 3D Logo Maker.

@@ -59,7 +59,7 @@ sheets and blank templates.
 Shops that want proofs made by themselves use the Proofscene API: reserve the link when the order comes in and send
 the address to the client at once, send the proof when prepress exports it, and the 3D proof appears on the link the
 client already has. A retry never makes a second link. Zapier, Make and n8n recipes and the API reference are on
-Proofscene's developer page. The owners and admins of a workspace make its API key under Settings > API keys.
+Proofscene's developer page. Owners and admins of a workspace set up that connection in their Proofscene account.
 
 ## 5. References
 

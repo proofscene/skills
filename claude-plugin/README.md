@@ -14,7 +14,7 @@ A company's real logo, a 3D logo animation and 3D print proofs, right in the con
 - **Three skills** that turn those answers into finished work in the project:
   - **company-logo-finder**: the right logo file, checked, named, sized and wired up for light and dark backgrounds,
     and equal-weight "trusted by" logo walls.
-  - **3d-logo-animation**: the right tool and export settings for Reels, TikTok, Shorts, YouTube, a website hero, an
+  - **3d-logo-animation**: the right tool and export options for Reels, TikTok, Shorts, YouTube, a website hero, an
     email signature, 3D printing or AR, then the embed code or the slicer steps.
   - **print-proof-to-3d**: checks a proof sheet, then takes the shop from the PDF to a 3D proof link the client turns,
     zooms and approves in any browser.
@@ -24,9 +24,9 @@ A company's real logo, a 3D logo animation and 3D print proofs, right in the con
 The MCP server receives only the website or product named in the request. The 3D tools and the Logo Finder open in
 the browser on the Proofscene website.
 
-- [Privacy](https://proofscene.com/privacy/?ref=github-skills)
-- [Terms](https://proofscene.com/terms/?ref=github-skills)
-- [Support](https://proofscene.com/contact/?ref=github-skills)
+- [Privacy](https://proofscene.com/privacy/)
+- [Terms](https://proofscene.com/terms/)
+- [Support](https://proofscene.com/contact/)
 
 ## License
 

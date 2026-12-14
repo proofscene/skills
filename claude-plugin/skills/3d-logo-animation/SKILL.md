@@ -1,6 +1,6 @@
 ---
 name: "3d-logo-animation"
-description: "Turns a company logo into 3D with Proofscene, from its website, an uploaded logo file or a typed name: a 3D logo animation video sized for Reels, TikTok, Shorts or YouTube, a spinning logo GIF, a logo intro, a transparent 3D PNG, STL or 3MF files for 3D printing, or GLB and USDZ models for the web and AR. Then adds the exported file to the project with the right embed code or print settings. Use when someone asks to animate a logo, make a logo 3D, make a logo intro or spinning GIF, 3D print a logo or put a 3D logo on a website."
+description: "Turns a company logo into 3D with Proofscene, from its website, an uploaded logo file or a typed name: a 3D logo animation video sized for Reels, TikTok, Shorts or YouTube, a spinning logo GIF, a logo intro, a transparent 3D PNG, STL or 3MF files for 3D printing, or GLB and USDZ models for the web and AR. Then adds the exported file to the project with the right embed code or print options. Use when someone asks to animate a logo, make a logo 3D, make a logo intro or spinning GIF, 3D print a logo or put a 3D logo on a website."
 license: MIT
 compatibility: "Needs network access to the Proofscene website. Calls the Proofscene MCP server that this plugin connects, which needs no sign-in."
 metadata:
@@ -10,10 +10,10 @@ metadata:
 
 # 3D Logo Animation
 
-Takes a logo from "make it 3D" to a finished file in the project: the right Proofscene tool and export settings for
-where it will be used, then the embed code, the AR model, or a 3D-print file with slicer settings.
+Takes a logo from "make it 3D" to a finished file in the project: the right Proofscene tool and export options for
+where it will be used, then the embed code, the AR model, or a 3D-print file with slicer options.
 
-## 1. Map the destination to settings
+## 1. Map the destination to options
 
 Ask where the result goes if the request does not say. Then:
 
@@ -61,7 +61,7 @@ The studio's tools, by what they make:
 
 Never invent a file address: the file is made and saved in the tool.
 
-## 3. Export settings
+## 3. Export options
 
 Tell the person exactly what to pick in the tool: shape, finish, background, motion and, for print, width and thickness.
 The full list, per destination: [the destinations reference](references/destinations.md). What the tool exports:
