@@ -14,7 +14,7 @@ From the Proofscene guide to 3D printing a logo and the Logo to STL tool, both o
 ## 1. The file
 
 - Start from the cleanest logo there is: an SVG, a PDF or a sharp transparent PNG. The Logo to STL tool takes the
-  company's website, an upload (PNG, JPG, WebP or SVG) or a typed name (heavy lettering, for name keychains).
+  company's website, an upload (PNG, JPG, WebP or SVG) or a typed name (heavy lettering, for name key fobs).
 - The STL is one solid with a flat back, in millimeters. The 3MF holds one part per color, in millimeters, with the
   raised colors listed after the color they sit on.
 - The logo's longer side is exactly the width picked, so there is nothing to scale in the slicer.
@@ -23,7 +23,7 @@ From the Proofscene guide to 3D printing a logo and the Logo to STL tool, both o
 
 | Object | Width | Depth |
 |---|---|---|
-| Keychain or bag tag | 50 mm | Thick (add the ring hole in the slicer) |
+| Key fob or bag tag | 50 mm | Thick (add the ring hole in the slicer) |
 | Fridge magnet, badge or pin | 50 mm | Standard (glue the magnet or pin to the flat back) |
 | Gift tag, ornament, name badge | 80 mm | Standard |
 | Desk sign, coaster, shelf logo | 100 mm | Standard |

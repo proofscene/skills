@@ -89,6 +89,6 @@ print best at 100 mm and up. More in [the 3D printing reference](3d-printing.md)
 | Email signature | `spinning-logo-gif-maker` | Square GIF, Loop, light, shown 320 px wide or smaller |
 | Slack, Discord, Teams | `spinning-logo-gif-maker` | Square GIF, Loop |
 | Slides or documents | `3d-logo-maker` | PNG still, background None |
-| Award, sign, keychain | `logo-to-stl` | 3MF for several colors, STL for one; width by object |
+| Award, sign, key fob | `logo-to-stl` | 3MF for several colors, STL for one; width by object |
 | Web 3D or AR | `3d-logo-maker` | GLB plus USDZ |
 | Card mockup | `3d-card-finish-visualizer` | Gold foil or spot UV on a 3D card |
