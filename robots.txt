@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://proofscene.github.io/skills/sitemap.xml
