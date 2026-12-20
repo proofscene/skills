@@ -4,6 +4,8 @@ Give your coding agent a company's real logo, a 3D logo animation and 3D print p
 
 [![skills.sh](https://skills.sh/b/proofscene/skills)](https://skills.sh/proofscene/skills)
 
+**Documentation:** https://proofscene.github.io/skills/
+
 ![The nike.com logo turning in 3D in gold, live in the Proofscene 3D Logo Studio](assets/hero.png)
 
 Three agent skills and one MCP server, for Claude Code, Codex, GitHub Copilot, VS Code, Cursor, Gemini CLI and any
