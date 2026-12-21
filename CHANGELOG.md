@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.8 (2026-12-21)
+
+- **company-logo-finder**: a style element is cleaned as the one sheet a browser applies: all the text directly
+  inside it, before its first child element and after each one. CSS written after a child element (an outside
+  `background-image` address, `position: fixed`, `@import`) had come through the cleaner as it was; it is cleaned
+  with the rest of the sheet, and no element is left inside a style element. The 507 different SVGs of the logo
+  corpora come out exactly as in 1.0.7.
+
 ## 1.0.7 (2026-12-20)
 
 - **print-proof-to-3d**: the link's password is never printed. It is given in `PROOFSCENE_LINK_PASSWORD` with

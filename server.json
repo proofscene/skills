@@ -3,11 +3,11 @@
   "name": "com.proofscene/proofscene",
   "title": "Proofscene",
   "description": "Any company's logo turning in 3D, its Logo Finder page, and 3D proofs for print clients.",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "websiteUrl": "https://proofscene.com/apps/",
   "icons": [
     {
-      "src": "https://raw.githubusercontent.com/proofscene/skills/v1.0.7/assets/logo.png",
+      "src": "https://raw.githubusercontent.com/proofscene/skills/v1.0.8/assets/logo.png",
       "mimeType": "image/png",
       "sizes": [
         "512x512"

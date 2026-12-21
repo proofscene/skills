@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Needs network access to the Proofscene website. Calls the Proofscene MCP server that this plugin connects, which needs no sign-in; publishing a proof link happens in the shop's Proofscene workspace."
 metadata:
   author: Proofscene
-  version: "1.0.7"
+  version: "1.0.8"
 ---
 
 # Print Proof to 3D
