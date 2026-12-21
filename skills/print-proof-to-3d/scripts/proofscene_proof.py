@@ -165,9 +165,17 @@ MESSAGES = {
                          "password once: as --password with the variable unset or holding the same password, or in "
                          "PROOFSCENE_LINK_PASSWORD with --password-from-env.",
     "password_env_ignored": "PROOFSCENE_LINK_PASSWORD is set, and this command did not read it (the variable is read "
-                            "only with --password-from-env), so it gave the link no password. When this link is to "
-                            "have that password, run the command again with --password-from-env; when the variable "
-                            "is left from an earlier order, the link is right as it is.",
+                            "only with --password-from-env), so it put no password from the variable on any link. "
+                            "When the variable is left from an earlier order, nothing is wrong. ",
+    "password_env_ignored_live": "When this link is to have that password: it is live, and publishing its job onto "
+                                 "it again with the flag puts the password on (it updates the live link; sending "
+                                 "the PDF again would make a second proof): publish %s --proof-id %s "
+                                 "--password-from-env",
+    "password_env_ignored_later": "When this order's link is to have that password, give --password-from-env to the "
+                                  "command that publishes the link (publish, wait --publish or send --publish). A "
+                                  "link that is already live takes it from publish <job> --proof-id <prf_...> "
+                                  "--password-from-env, which updates the live link; sending its PDF again would "
+                                  "make a second proof.",
     "password_env": "Set PROOFSCENE_LINK_PASSWORD to the link's password before running a command that names it in "
                     "next_env, then_env or fix_env: the command carries --password-from-env, never the password, and "
                     "stops before sending anything when the variable is not set.",
@@ -449,10 +457,22 @@ def need_job(answer):
 ANSWER_EXTRA = {}
 
 
+def ignored_password_notice(obj):
+    """password_env_ignored for this answer: what was not read, and how the link gets the password when it is meant
+    to have it. An answer that shows a live link with its job names the one command that puts the password on that
+    link; running the same send again would upload the PDF as a second proof and leave the first link as it is."""
+    proof = obj.get("proof") if isinstance(obj.get("proof"), dict) else {}
+    if obj.get("published") is True and isinstance(obj.get("job"), str) and isinstance(proof.get("id"), str):
+        return MESSAGES["password_env_ignored"] + MESSAGES["password_env_ignored_live"] % (obj["job"], proof["id"])
+    return MESSAGES["password_env_ignored"] + MESSAGES["password_env_ignored_later"]
+
+
 def emit(obj, code="ok"):
     # (the key, and anything shaped like a Proofscene key, never reaches the output, even when an answer carries it)
     if isinstance(obj, dict) and ANSWER_EXTRA:
         obj = dict(obj, **ANSWER_EXTRA)
+        if "password_env_ignored" in obj:
+            obj["password_env_ignored"] = ignored_password_notice(obj)
     sys.stdout.write(json.dumps(redact(obj), indent=2, ensure_ascii=True) + "\n")
     return EXIT[code]
 
@@ -1274,8 +1294,9 @@ def password_values(argv, options=()):
     """What the arguments give as the link's password: the value after --password (or an abbreviation of it), as
     --password VALUE or --password=VALUE, and a value written onto --password-from-env (--password-from-env=VALUE, or
     a word after it that is no option). argparse repeats such a value in the error for an argument it refuses. Also
-    a value written onto -- or --p (--p=VALUE: too short to be one option, so refused with the value repeated), the
-    value of -p, other programs' short form, which this script does not take (-p VALUE, -p=VALUE, -pVALUE), and the
+    a value written onto -- or --p (--p=VALUE: too short to be one option, so refused with the value repeated) and
+    the word after --p, the value of -p and -P, other programs' short form, which this script does not take (-p VALUE,
+    -p=VALUE, -pVALUE), and the
     value on or after a password option this script does not have (--passwd, --PASSWORD, --pwd, --link-password: any
     option it does not know with pass or pw in its name)."""
     found = []
@@ -1284,11 +1305,13 @@ def password_values(argv, options=()):
         after = argv[i + 1] if i + 1 < len(argv) else ""
         # (a word after it that argparse reads as an option is one: --publish, or --pub for it)
         option = after.startswith("-") and any(o.startswith(after.partition("=")[0]) for o in options)
-        if name == "-p":
+        if name in ("-p", "-P"):
             found.append(value if eq else "" if option else after)
         elif len(name) <= 3 and name.startswith("--"):
             if eq:
                 found.append(value)
+            elif name == "--p" and not option:
+                found.append(after)
         elif len(name) > 3 and "--password".startswith(name):
             found.append(value if eq else after)
         elif len(name) > 3 and PASSWORD_FLAG.startswith(name):
@@ -1298,7 +1321,8 @@ def password_values(argv, options=()):
             if ("pass" in low or "pw" in low) and not any(o.startswith(name) for o in options):
                 found.append(value if eq else "" if option else after)
             # (-pVALUE; -publish, one dash short of an option, is no password)
-            if not arg.startswith("--") and arg.startswith("-p") and not any(o.startswith("-" + name) for o in options):
+            if (not arg.startswith("--") and arg[:2] in ("-p", "-P")
+                    and not any(o.startswith("-" + name) for o in options)):
                 found.append(arg[2:])
     return [v for v in found if v]
 
@@ -1350,7 +1374,7 @@ def take_link_password(args):
     given = os.environ.get(PASSWORD_ENV, "").rstrip("\r\n")
     if not args.password_from_env:
         if given and args.password is None:
-            ANSWER_EXTRA["password_env_ignored"] = MESSAGES["password_env_ignored"]
+            ANSWER_EXTRA["password_env_ignored"] = True  # (emit writes the notice for each answer)
         elif given and args.password != given:
             return emit({"error": "password_conflict", "message": MESSAGES["password_conflict"]}, "input")
         return None

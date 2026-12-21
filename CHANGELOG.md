@@ -9,9 +9,17 @@
 - **company-logo-finder**: whether a root is of no size (the one place `position: absolute` stays, a hidden sprite
   sheet) is asked of the clean file, as that is what is written. The source says a size in ways that reading
   missed: after a child element of a style element, in a `<STYLE>`, with a comment inside a name or before the
-  colon. And a root of no size is one that shows nothing: every place of its `overflow` value clips, with no clip
-  margin, no outline, shadow or filter, no `all`, and no animation of its width or height. The clean file cleaned
-  again is the same file.
+  colon. A root of no size is one that shows nothing in a browser: every width its style attribute gives is a
+  zero a browser takes (`width:100vw!important;width:0` and `width:0 px` are not), every place of its `overflow`
+  value clips, with no clip margin, and it has no outline, shadow, filter, CSS animation or `all`, and no
+  animation of its width or height. Only a rule that may apply to the root counts, whatever stands before its last
+  part (`body svg`) and whatever its `@media`; a sprite sheet's rules for its symbols (`.a{filter:url(#f)}`) leave
+  it its place. The clean file cleaned again is the same file.
+- **print-proof-to-3d**: the notice for a set `PROOFSCENE_LINK_PASSWORD` that a command did not read
+  (`password_env_ignored`) names the command that puts the password on the link the answer shows
+  (`publish <job> --proof-id <link> --password-from-env`, which updates the live link). It had said to run the
+  command again, and a `send` run again uploads the PDF as a second proof. An argument error hides the word after
+  `--p` and the value of `-P` as it hides the other forms of the password.
 - The 507 different SVGs of the logo corpora come out exactly as in 1.0.7.
 
 ## 1.0.7 (2026-12-20)

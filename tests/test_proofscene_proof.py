@@ -1722,7 +1722,9 @@ def refused_argument_lists(p):
                   [command, *job, "-p=" + p], [command, *job, "-p" + p], [command, *job, "--passwd", p, "--bogus"],
                   [command, *job, "--PASSWORD", p, "--bogus"], [command, *job, "--pwd=" + p, "--bogus"],
                   [command, *job, "-pw", p, "--bogus"], [command, *job, "--link-password", p, "--bogus"],
-                  [command, *job, "--password-env=" + p, "--bogus"], [command, *job, "-password", p, "--bogus"]]
+                  [command, *job, "--password-env=" + p, "--bogus"], [command, *job, "-password", p, "--bogus"],
+                  [command, *job, "--p", p], [command, *job, "-P", p], [command, *job, "-P=" + p],
+                  [command, *job, "-P" + p], ["--p", p, command, *job], ["-P", p, command, *job]]
     lists += [["send", "--password", p, "--wait-timeout", p], ["send", "--password", p, "--interval", p],
               ["wait", "--password", p, "--wait-timeout", p, "stj_1"], ["publish", "--password", p],
               ["list", "--password", p, "--limit", p], ["get", "--password", p]]
@@ -1738,7 +1740,7 @@ def test_no_form_of_the_password_is_in_an_argument_error(password, monkeypatch, 
     repr() (a backslash or a tab doubled, quotes escaped), through ascii(), or after an = it splits off. That holds
     for a value written onto an abbreviation too short to be one option (--p=VALUE), for -p VALUE and -pVALUE, other
     programs' short form, which this script refuses, and for a password option this script does not have (--passwd,
-    --PASSWORD, --pwd, --link-password)."""
+    --PASSWORD, --pwd, --link-password). Code review of 1.0.8: also for the word after --p (--p VALUE) and for -P."""
     from conftest import load
 
     pp = load("proofscene_proof")
@@ -1944,6 +1946,34 @@ def test_the_variable_is_read_only_with_password_from_env(run, api, PDF, tmp_pat
                 env_extra=stale)
     assert unset.code == 0 and asked.code == 0, unset.out + asked.out
     assert "password_env_ignored" not in unset.json and "password_env_ignored" not in asked.json
+
+
+def test_the_unread_variable_s_notice_names_the_command_for_this_link(run, api, PDF, tmp_path):
+    """Code review of 1.0.8: send --publish with the variable set and no --password-from-env answered "run the command
+    again with --password-from-env". Running send again uploads the PDF as a second proof, and the first link stays
+    open. The notice on an answer that shows a live link names the one command that puts the password on that link
+    (publish <job> --proof-id <link> --password-from-env), which uploads nothing; an answer where nothing was sent
+    does not say a link was given no password."""
+    wanted = {PASSWORD_ENV: "this-0rder-41"}
+    sent = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "CG7101", *FAST, key="k_ok",
+               base=api.url, env_extra=wanted)
+    assert sent.code == 0 and sent.json["published"] is True and sent.json["proof"]["protected"] is False, sent.out
+    notice = sent.json["password_env_ignored"]
+    line = "publish %s --proof-id %s %s" % (sent.json["job"], sent.json["proof"]["id"], FROM_ENV)
+    assert line in notice and "second proof" in notice and "this-0rder-41" not in sent.out + sent.err, sent.out
+    assert "run the command again" not in notice and "gave the link no password" not in notice, notice
+    uploads = len([1 for m, p, _, _ in api.state.requests if m == "POST" and p == "/api/v1/jobs"])
+    fixed = run("proofscene_proof", *line.split(), key="k_ok", base=api.url, env_extra=wanted)
+    assert fixed.code == 0 and fixed.json["proof"]["id"] == sent.json["proof"]["id"], fixed.out + fixed.err
+    assert publish_bodies(api)[-1]["password"] == "this-0rder-41" and "password_env_ignored" not in fixed.json
+    assert len([1 for m, p, _, _ in api.state.requests if m == "POST" and p == "/api/v1/jobs"]) == uploads
+    assert "this-0rder-41" not in fixed.out + fixed.err
+    # nothing sent (no key): the notice says what was not read and where the flag goes, and nothing about a link
+    none = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "CG7102", *FAST, base=api.url,
+               env_extra=wanted)
+    assert none.code == 3 and FROM_ENV in none.json["password_env_ignored"], none.out
+    assert "gave the link no password" not in none.json["password_env_ignored"]
+    assert "publish <job> --proof-id <prf_...> %s" % FROM_ENV in none.json["password_env_ignored"]
 
 
 def test_a_password_beside_another_order_s_variable_is_refused(run, api, PDF, tmp_path):

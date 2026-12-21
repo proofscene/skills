@@ -1322,20 +1322,53 @@ FLOOD = ('<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="5000" h
                              '<animate attributeName="height" values="5000;5000" dur="1s" repeatCount="indefinite"/>'),
     (' id="r" style="%s"' % PINNED, '<defs><set href="#r" attributeName="width" to="100vw"/><set href="#r" '
                                     'attributeName="height" to="100vh"/></defs>'),
+    (' id="r" style="%s"' % PINNED, '<set href="#%72" attributeName="width" to="100vw"/><set href="#%72" '
+                                    'attributeName="height" to="100vh"/>'),
+    ("", "<style>body svg{width:100vw;height:100vh;%s}</style>" % PINNED),
+    ("", "<style>html > body div svg{overflow:visible;%s}</style>" % PINNED),
+    (' style="%s"' % PINNED, "<style>@media print{svg{width:100vw;height:100vh}}</style>"),
+    (' style="%s"' % PINNED, "<style>svg:hover{width:100vw;height:100vh}</style>"),
+    (' style="%s"' % PINNED, "<style>@keyframes k{to{width:100vw;height:100vh}}svg{animation:k 1s forwards}</style>"),
+    (' style="animation:k 1s forwards;%s"' % PINNED, "<style>@keyframes k{to{width:100vw;height:100vh}}</style>"),
+    (' style="overflow:visible;overflow:hidden hidden hidden;%s"' % PINNED, ""),
+    (' style="overflow-y:visible;overflow-y:hidden hidden;%s"' % PINNED, ""),
 ], ids=["size-after-a-child", "overflow-after-a-child", "upper-case-style", "comment-in-a-name",
         "comment-before-the-colon", "overflow-comment-before-the-colon", "overflow-second-place",
         "overflow-second-place-own-style", "overflow-attribute-second-place", "clip-margin", "outline", "shadow",
-        "prefixed-shadow", "filter", "filter-attribute", "all", "set-size", "animate-size", "set-size-by-href"])
+        "prefixed-shadow", "filter", "filter-attribute", "all", "set-size", "animate-size", "set-size-by-href",
+        "set-size-by-escaped-href", "rule-under-the-page-s-body", "rule-under-the-page-s-elements", "print-rule",
+        "hover-rule", "keyframes-by-a-rule", "keyframes-by-own-style", "overflow-of-three-words",
+        "overflow-side-of-two-words"])
 def test_a_root_of_no_size_is_asked_of_the_clean_file(attributes, inside):
     """Review of 1.0.8: whether the root is of no size was read from the source, which says a size in ways that
     reading missed while the clean file wrote it plainly: after an element inside a style element, in a <STYLE>, with
     a comment inside a name or before the colon. The root kept position:absolute at the size of the page. It is asked
     of the clean file. And a root of no size is one that shows nothing: an overflow that clips in every place of its
     value and has no clip margin, no outline, shadow or filter (drawn outside the box whatever its overflow), no all
-    (it takes the size back) and no animation of its width or height."""
+    (it takes the size back), no animation of its width or height and no CSS animation (its keyframes set what they
+    like). A rule says so of the root when its last part may be the root's, whatever stands before it (the page's own
+    body and div) and whatever its @media (print too); an overflow value a browser throws away leaves the one before."""
     text = fl.svg_sanitize.sanitize((NO_SIZE % (attributes, inside)).encode())[0].decode()
     assert "position" not in text, text
     assert fl.svg_sanitize.sanitize(text.encode())[0].decode() == text, "the clean file cleaned again is the same file"
+
+
+@pytest.mark.parametrize("style", [
+    "width:100vw!important;width:0;height:100vh", "width:100vw;width:0 px;height:100vh",
+    "width:100vw;width:0.;height:100vh", "width:0;height:0;width:100vw;height:100vh",
+], ids=["important-then-zero", "zero-with-a-space", "zero-with-a-bare-dot", "zero-then-a-size"])
+def test_a_width_of_zero_is_one_a_browser_takes(style):
+    """Code review of 1.0.8: the root's own width was read as its last declaration, so width:100vw!important;width:0
+    (the first stands) and width:100vw;width:0 px (a browser throws the second away) were of no size here and the
+    size of the page in a browser. Every width its style attribute gives must be a zero a browser takes."""
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" style="%s;%s"><rect width="5000" height="5000" fill="#e00"/></svg>'
+           % (style, PINNED))
+    text = fl.svg_sanitize.sanitize(svg.encode())[0].decode()
+    assert "position" not in text, text
+    for attributes in ('width="0." height="0 px"', 'width="0PX" height="0PX"'):
+        text = fl.svg_sanitize.sanitize((NO_SIZE.replace('width="0" height="0"', attributes)
+                                         % (' style="%s"' % PINNED, "")).encode())[0].decode()
+        assert "position" not in text, text
 
 
 @pytest.mark.parametrize("sprite", [
@@ -1349,11 +1382,26 @@ def test_a_root_of_no_size_is_asked_of_the_clean_file(attributes, inside):
     '</STYLE>%s</svg>',
     '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute"><filter id="f">'
     '<feFlood flood-color="red"/></filter><set attributeName="opacity" to="1"/>%s</svg>',
-], ids=["attributes", "own-style", "sheet", "sheet-in-pieces", "upper-case-style", "filter-and-animation-inside"])
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute"><style>.a{filter:url(#f);'
+    'outline:1px solid red;box-shadow:0 0 1px red;padding:2px;width:9px;overflow:visible}</style><filter id="f">'
+    '<feFlood flood-color="red"/></filter>%s</svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute"><style>filter{'
+    'color-interpolation-filters:sRGB}g filter{fill:red}path{width:5px}</style><filter id="f"><feFlood '
+    'flood-color="red"/></filter>%s</svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute"><style>@keyframes k{to{'
+    'width:9px}}.a{animation:k 1s}@media print{.a{width:5px}}</style>%s</svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" id="r" width="0" height="0" style="position:absolute"><rect id="q" '
+    'width="1" height="1"/><set href="#q" attributeName="width" to="5"/>%s</svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" height="0" width="100" style="position:absolute;overflow:hidden">%s</svg>',
+], ids=["attributes", "own-style", "sheet", "sheet-in-pieces", "upper-case-style", "filter-and-animation-inside",
+        "rules-for-its-symbols", "rules-on-the-filter-element", "keyframes-and-print-for-its-symbols",
+        "animation-of-another-element", "height-alone"])
 def test_a_hidden_sprite_sheet_keeps_its_place(sprite):
     """A sprite sheet of no size keeps position:absolute (it takes no room in the page's text), however its sheet is
     written, with a filter for its symbols to use and an animation of something other than its size; and the clean
-    file cleaned again is the same file."""
+    file cleaned again is the same file. Code review of 1.0.8: a rule for another element says nothing of the root
+    (.a{filter:url(#f)} took the sheet's place away), and a rule on the filter element, written filter:where(...) in
+    the clean file, is no filter declaration (the file cleaned again lost its place)."""
     symbol = '<symbol id="s" viewBox="0 0 9 9"><path class="a" filter="url(#f)" d="M0 0h9v9H0z"/></symbol>'
     text = fl.svg_sanitize.sanitize((sprite % symbol).encode())[0].decode()
     assert "position:absolute" in text, text
