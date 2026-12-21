@@ -984,6 +984,8 @@ DEMO_LINES = {
         "Material: 300gsm Art Cardboard   Thermal printing:   Laser engraving:   Hot stamp:",
     "PS261027-1-Lanyard-Proof.pdf":
         "Material: Polyester   Quantity: 1,000 pcs   Laser engraving:   Hot stamp:   Signature Panel:",
+    "PS261197-1-Orsanne-Raised-Foil-Key-Card.pdf":
+        "Material: Recycled PVC   Indent printing:   Laser engraving:   Cold stamp: Yes",
 }
 
 
@@ -992,11 +994,20 @@ def test_every_demo_proof_gives_its_job_number_text_and_checklist(tmp_path):
     links = demo_links()
     assert len(links) >= 22, links
     legend = {item.decode() for item in KIT_LEGEND}
+    artwork = []
     for link in links:
         path = fetch("https://proofscene.com" + link, tmp_path, link.rsplit("/", 1)[1])
         code, r, _ = run(path)
         name = os.path.basename(link)
         assert code == 0 and r["uploadable"] is True and r["text_found"] is True, name
+        if "job_number" not in r["sheet"]:
+            # print-ready artwork the demo page shows folded (a menu): its own words are read, it uploads, and it
+            # carries no proof sheet lines, so no job number is made up for it
+            assert r["sheet"] == {} and sum(len(p["lines"]) for p in r["sheet_text"]) >= 15, (name, r["sheet"])
+            assert [c["item"] for c in r["checklist"]] == CHECKLIST_ITEMS
+            assert_no_verdicts(r)
+            artwork.append(name)
+            continue
         # the job number each file is named after, found with its line
         assert r["sheet"]["job_number"] in name, (name, r["sheet"])
         assert 15 <= sum(len(p["lines"]) for p in r["sheet_text"]) <= 200, name
@@ -1015,6 +1026,8 @@ def test_every_demo_proof_gives_its_job_number_text_and_checklist(tmp_path):
                                  for cell in line.split("   ")}, (name, lines)
         else:
             assert DEMO_LINES[name] in lines, (name, lines)
+    # (the demo page is proof sheets: artwork shown folded is the rare one among them)
+    assert len(links) - len(artwork) >= 22 and len(artwork) <= 3, artwork
 
 
 @pytest.mark.live
