@@ -12,6 +12,11 @@
   its password. Run with the variable set, each follow-up ends where the first command would have.
 - **print-proof-to-3d**: a title or client name that starts with a dash is printed as `--title=-...` in a follow-up
   command, so the command runs as printed.
+- **print-proof-to-3d**: the answers API 1.1.0 describes each have a plain message: `job_has_link` (exit 11, publish
+  named another link than the job's own; the answer carries that link as `proof` and its `--proof-id`), `bad_json`
+  and `password_needs_reserved_link` (exit 13). A password never goes with the upload: it goes with the publish, or
+  on a link reserved with it. The tests' stand-in for the API answers as the API now does, `Job.product` included
+  (sizes in mm, material, shape).
 
 ## 1.0.6 (2026-12-13)
 

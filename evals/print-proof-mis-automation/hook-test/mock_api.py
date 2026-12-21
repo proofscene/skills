@@ -25,6 +25,9 @@ A published link with a password answers 401 with a password form, as the live v
 A PDF address that is not a public host name (an IP address, localhost, a local or private name, proofscene.com
 itself) answers 400 blocked_url, as the live API does; so does any host starting with "internal.", standing in for a
 public name that resolves to a private address.
+As the live API: a JSON body that is not one JSON object answers 400 bad_json; a publish asked for at upload that
+carries a password, 400 password_needs_reserved_link (no job is made); a publish that names another link than the
+job's own, 409 job_has_link with that link as proof.
 """
 import base64
 import json
@@ -49,6 +52,15 @@ HOSTILE_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.
 # onload, script, the tab-split javascript: link, the set, the animate, @import, the background url(), the outside
 # picture and the outside <use>
 HOSTILE_REMOVED = 9
+
+
+def json_object(body):
+    """The request's JSON object ({} for an empty body), or None when the body is not one JSON object."""
+    try:
+        value = json.loads(body or b"{}")
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def minimal_pdf(text="Sample proof"):
@@ -360,10 +372,9 @@ def make_server():
         def create_proof(self, key, body):
             if key == "k_402l":
                 return self.send_json(402, {"error": "link_limit", "limit": 5, "live": 5})
-            try:
-                b = json.loads(body or b"{}")
-            except ValueError:
-                b = {}
+            b = json_object(body)
+            if b is None:
+                return self.send_json(400, {"error": "bad_json"})
             slug = b.get("slug") or "r%04d" % (state.n + 1)
             if any(p["slug"].lower() == slug.lower() for p in state.proofs.values()):
                 return self.send_json(409, {"error": "slug_taken"})
@@ -386,9 +397,15 @@ def make_server():
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
             proof_id = q.get("proof_id")
             name = q.get("file_name") or "proof.pdf"
+            publish, password = q.get("publish") in ("1", "true"), q.get("password")
             if ctype == "application/json":
-                b = json.loads(body or b"{}")
+                b = json_object(body)
+                if b is None:
+                    return self.send_json(400, {"error": "bad_json"})
                 proof_id = b.get("proof_id") or proof_id
+                publish = publish or bool(b.get("publish"))
+                password = password or b.get("password") or (b["publish"].get("password")
+                                                             if isinstance(b.get("publish"), dict) else None)
                 if not str(b.get("url", "")).startswith(("http://", "https://")):
                     return self.send_json(400, {"error": "bad_url"})
                 host = (urlsplit(b["url"]).hostname or "").lower()
@@ -401,6 +418,9 @@ def make_server():
                     return self.send_json(415, {"error": "not_pdf"})
             else:
                 return self.send_json(415, {"error": "pdf_or_json_required"})
+            if publish and password:
+                # (a publish at upload takes no password: the link is reserved with it and named in proof_id)
+                return self.send_json(400, {"error": "password_needs_reserved_link"})
             if proof_id:
                 proof = state.proofs.get(proof_id)
                 if not proof:
@@ -420,8 +440,10 @@ def make_server():
                    "proof": state.proofs.get(j.get("proof_id")) if j.get("proof_id") else None}
             if j["status"] == "ready":
                 out.update({"name": "AH-2611-KC-01", "faces": ["front", "back"],
-                            "product": {"type": "card", "label": "Hotel key card", "material": "PVC", "thickness": 0.76,
-                                        "size": [85.6, 54.0], "effects": ["gold foil", "magnetic stripe"]}})
+                            "product": {"type": "card", "label": "Hotel key card", "width_mm": 85.6, "height_mm": 54.0,
+                                        "thickness_mm": 0.76, "material": {"family": "pvc", "raw": "PVC"},
+                                        "shape": {"kind": "rrect", "radius_mm": 3.18},
+                                        "effects": ["gold foil", "magnetic stripe"]}})
                 if j["key"] in ("k_warn", "k_latewarn"):
                     out["warnings"] = ["The back artwork is close to the cut line."]
             if j["status"] == "error":
@@ -465,12 +487,17 @@ def make_server():
             j = state.jobs.get(jid)
             if not j:
                 return self.send_json(404, {"error": "not_found"})
+            b = json_object(body)
+            if b is None:
+                return self.send_json(400, {"error": "bad_json"})
             if key == "k_notready" or j["status"] != "ready":
                 return self.send_json(409, {"error": "job_not_ready", "status": j["status"]})
             if key == "k_studio":
                 return self.send_json(409, {"error": "publish_in_studio",
                                             "studio_url": "https://proofscene.com/dashboard/studio/?job=%s" % jid})
-            b = json.loads(body or b"{}")
+            if b.get("proof_id") and j.get("proof_id") and b["proof_id"] != j["proof_id"]:
+                # (a job is published on its own link only: the one it was sent to, or published on before)
+                return self.send_json(409, {"error": "job_has_link", "proof": state.proofs.get(j["proof_id"])})
             if b.get("password") is not None and len(str(b.get("password"))) < 4:
                 return self.send_json(400, {"error": "weak_password"})
             pid = b.get("proof_id") or j.get("proof_id")

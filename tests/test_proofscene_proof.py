@@ -89,7 +89,7 @@ def test_two_steps(run, api, PDF):
     assert w.code == 0
     reading = w.json["job"]
     assert reading["status"] == "ready" and reading["faces"] == ["front", "back"]
-    assert reading["product"]["material"] == "PVC" and reading["warnings"] == []
+    assert reading["product"]["material"]["raw"] == "PVC" and reading["warnings"] == []
     p = run("proofscene_proof", "publish", job, "--slug", "ORDER-7", key="k_ok", base=api.url)
     assert p.code == 0 and p.json["proof"]["slug"] == "ORDER-7"
     g = run("proofscene_proof", "get", "ORDER-7", "--check", key="k_ok", base=api.url)
@@ -1693,6 +1693,109 @@ def test_a_value_that_starts_with_a_dash_stays_a_value_in_the_printed_commands(r
     assert w.code == 0, w.out + w.err
     p = run_command(r.json["then_args"], "k_ok", api.url, tmp_path)
     assert p.code == 0 and (p.json["proof"]["title"], p.json["proof"]["client_name"]) == ("-Draft-", "-North-"), p.out
+
+
+# ---------------------------------------------------------------- the answers API 1.1.0 describes: bad_json,
+# password_needs_reserved_link, job_has_link
+
+def api_call(api, method, path, body=None, ctype="application/json", key="k_ok"):
+    """One request to the stand-in: (status, the answer)."""
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(api.url + path, data=body, method=method,
+                                 headers={"Authorization": "Bearer " + key, "Content-Type": ctype})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as res:
+            return res.status, json.loads(res.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def test_the_stand_in_refuses_a_body_that_is_not_one_json_object(api):
+    """As the API: a JSON body that is not one JSON object is 400 bad_json, and nothing is made or published."""
+    job = api_call(api, "POST", "/api/v1/jobs?file_name=p.pdf", minimal_pdf(), "application/pdf")[1]["job"]["id"]
+    for path in ("/api/v1/proofs", "/api/v1/jobs", "/api/v1/jobs/%s/publish" % job):
+        for body in (b"not json", b"[1, 2]", b'"ORDER-1"'):
+            assert api_call(api, "POST", path, body) == (400, {"error": "bad_json"}), (path, body)
+    assert not api.state.proofs and len(api.state.jobs) == 1
+
+
+@pytest.mark.parametrize("command,route", [
+    (["reserve", "--slug", "ORDER-8101"], ("POST", "/api/v1/proofs")),
+    (["send", "--url", "https://files.example-print.com/ORDER-8101.pdf"], ("POST", "/api/v1/jobs")),
+], ids=["reserve", "send --url"])
+def test_a_bad_json_answer_is_explained(run, odd_api, command, route):
+    odd_api.handler.routes = {route: (400, b'{"error": "bad_json"}')}
+    r = run("proofscene_proof", *command, key="k_ok", base=odd_api.url)
+    assert r.code == 13 and r.json["error"] == "bad_json", r.out + r.err
+    assert "JSON" in r.json["message"] and "nothing" in r.json["message"] and "answered 400" not in r.json["message"]
+
+
+def test_the_password_never_goes_with_the_upload(run, api, PDF):
+    """The API refuses a publish asked for at upload that carries a password (400 password_needs_reserved_link: the
+    link is reserved with it, and named in proof_id). The script asks for no publish at upload: send --publish sends
+    the PDF alone, follows the reading, then publishes with the password (or onto the link reserved with it)."""
+    env = {PASSWORD_ENV: SECRET}
+    by_file = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "ORDER-8201", *FAST, key="k_ok",
+                  base=api.url, env_extra=env)
+    by_url = run("proofscene_proof", "send", "--url", "https://files.example-print.com/ORDER-8202.pdf", "--publish",
+                 "--slug", "ORDER-8202", *FAST, key="k_ok", base=api.url, env_extra=env)
+    assert by_file.code == 0 and by_url.code == 0, by_file.out + by_url.out
+    uploads = [(h, b) for m, p, h, b in api.state.requests if m == "POST" and p == "/api/v1/jobs"]
+    assert len(uploads) == 2 and uploads[0][1].startswith(b"%PDF-")
+    assert set(json.loads(uploads[1][1])) == {"url"} and SECRET.encode() not in uploads[1][1]
+    queries = [q for m, p, _, _ in api.state.requests for q in [p] if p == "/api/v1/jobs"]
+    assert queries and all("publish" not in str(q) for q in queries)
+    assert [b["password"] for b in publish_bodies(api)] == [SECRET, SECRET]
+    # (the stand-in answers as the API does when a publish at upload carries a password, and keeps no job)
+    jobs = len(api.state.jobs)
+    for path, body, ctype in (
+            ("/api/v1/jobs", json.dumps({"url": "https://files.example-print.com/a.pdf",
+                                         "publish": {"slug": "ORDER-8203", "password": SECRET}}).encode(), None),
+            ("/api/v1/jobs", json.dumps({"url": "https://files.example-print.com/a.pdf", "publish": True,
+                                         "password": SECRET}).encode(), None),
+            ("/api/v1/jobs?publish=1&password=" + SECRET, minimal_pdf(), "application/pdf")):
+        assert api_call(api, "POST", path, body, ctype or "application/json") == (
+            400, {"error": "password_needs_reserved_link"}), path
+    assert len(api.state.jobs) == jobs
+    assert api_call(api, "POST", "/api/v1/jobs?publish=1", minimal_pdf(), "application/pdf")[0] == 201
+
+
+def test_a_password_needs_reserved_link_answer_is_explained(run, odd_api, PDF):
+    odd_api.handler.routes = {("POST", "/api/v1/jobs"): (400, b'{"error": "password_needs_reserved_link"}')}
+    r = run("proofscene_proof", "send", "--file", PDF, "--publish", key="k_ok", base=odd_api.url,
+            env_extra={PASSWORD_ENV: SECRET})
+    assert r.code == 13 and r.json["error"] == "password_needs_reserved_link", r.out + r.err
+    assert "reserve" in r.json["message"] and "--proof-id" in r.json["message"] and SECRET not in r.out + r.err
+
+
+def test_a_job_published_onto_another_link_than_its_own_is_refused(run, api, PDF):
+    """409 job_has_link: a proof sent to one reserved link (or already published on one) is published there only.
+    publish (or wait --publish) with another --proof-id changes no link: exit 11, the job's own link as proof, and a
+    message that names both ways on; no command to run, since only the person knows which link the client has."""
+    env = {PASSWORD_ENV: SECRET}
+    own = run("proofscene_proof", "reserve", "--slug", "ORDER-8301", key="k_ok", base=api.url).json["proof"]["id"]
+    other = run("proofscene_proof", "reserve", "--slug", "ORDER-8302", key="k_ok", base=api.url).json["proof"]["id"]
+    job = run("proofscene_proof", "send", "--file", PDF, "--proof-id", own, key="k_ok", base=api.url).json["job"]["id"]
+    assert run("proofscene_proof", "wait", job, *FAST, key="k_ok", base=api.url).code == 0
+    for command in (["publish", job, "--proof-id", other], ["wait", job, "--publish", "--proof-id", other, *FAST]):
+        r = run("proofscene_proof", *command, key="k_ok", base=api.url, env_extra=env)
+        assert r.code == 11 and r.json["error"] == "job_has_link", (command, r.out + r.err)
+        assert r.json["proof"]["id"] == own and "next" not in r.json and SECRET not in r.out + r.err
+        assert "--proof-id %s" % own in r.json["message"] and "send" in r.json["message"], r.json["message"]
+    assert not any(api.state.proofs[p]["settings"] for p in (own, other)) and not api.state.jobs[job]["published"]
+    done = run("proofscene_proof", "publish", job, "--proof-id", own, key="k_ok", base=api.url, env_extra=env)
+    assert done.code == 0 and done.json["proof"]["id"] == own and api.state.passwords[own] == SECRET, done.out
+
+
+def test_the_reading_shows_the_product_as_the_api_reads_it(run, api, PDF):
+    """Job.product (API 1.1.0): type, label, width_mm, height_mm, thickness_mm, material, shape; the reading the
+    script prints carries it as the API sends it."""
+    job = run("proofscene_proof", "send", "--file", PDF, key="k_ok", base=api.url).json["job"]["id"]
+    product = run("proofscene_proof", "wait", job, *FAST, key="k_ok", base=api.url).json["job"]["product"]
+    assert (product["width_mm"], product["height_mm"], product["thickness_mm"]) == (85.6, 54.0, 0.76)
+    assert product["material"]["family"] == "pvc" and product["shape"]["kind"] == "rrect"
 
 
 def test_the_help_says_how_to_give_the_password():

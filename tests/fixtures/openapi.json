@@ -218,7 +218,7 @@
           "Proof links"
         ],
         "summary": "Reserve a proof link",
-        "description": "Makes a proof link right away, so your order system can send the address to your customer at once. It shows that the proof is being prepared until a 3D proof is published onto it (`proof_id` on `POST /api/v1/jobs` or on publish). The link is live from the start and takes one of your plan's live links.",
+        "description": "Makes a proof link right away, so your order system can send its address to your customer at once. It shows that the proof is being prepared until a 3D proof is published onto it (`proof_id`). The link is live from the start and takes one of your plan's live links.",
         "requestBody": {
           "required": false,
           "content": {
@@ -259,7 +259,7 @@
             }
           },
           "400": {
-            "description": "The link code is not 1 to 60 letters, digits, hyphens or underscores.",
+            "description": "`bad_slug`: the link code is not 1 to 60 letters, digits, hyphens or underscores. `bad_json`: the body is not one JSON object, so nothing was made.",
             "content": {
               "application/json": {
                 "schema": {
@@ -269,6 +269,11 @@
                   "bad_slug": {
                     "value": {
                       "error": "bad_slug"
+                    }
+                  },
+                  "bad_json": {
+                    "value": {
+                      "error": "bad_json"
                     }
                   }
                 }
@@ -442,7 +447,7 @@
           "3D proofs"
         ],
         "summary": "Send a proof PDF",
-        "description": "Starts a 3D proof from a proof PDF, sent as the request body or fetched from an address you name. Proofscene reads the artwork, die line and specification from the sheet; follow the reading with `GET /api/v1/jobs/{job}` (usually 5 to 30 seconds), then publish it. With `publish`, Proofscene publishes it by itself as soon as it is read, on its reserved link (`proof_id`) or on a new one. A proof counts toward your plan's monthly 3D proofs once it is read, as in the Studio.",
+        "description": "Starts a 3D proof from a proof PDF: the body, or a file at an address. Follow the reading with `GET /api/v1/jobs/{job}` (usually 5 to 30 seconds), then publish it; with `publish` it goes live by itself. Once read, it counts toward your plan's monthly 3D proofs.",
         "parameters": [
           {
             "name": "proof_id",
@@ -455,7 +460,7 @@
           {
             "name": "publish",
             "in": "query",
-            "description": "`1`: publish it by itself once it is read (with the body as the PDF).",
+            "description": "`1`: publish it by itself as soon as it is read, on its reserved link (`proof_id`) or on a new one.",
             "schema": {
               "type": "string",
               "enum": [
@@ -579,7 +584,7 @@
             }
           },
           "400": {
-            "description": "The address is not one Proofscene fetches (http or https on a public name), the body is empty, or `publish` names a code that is not one.",
+            "description": "The address is not one Proofscene fetches (http or https on a public name), the body is empty or not one JSON object, or `publish` names a code that is not one. `password_needs_reserved_link`: `publish` came with a password; reserve the link with it (`POST /api/v1/proofs`) and name that link in `proof_id`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -609,6 +614,16 @@
                   "bad_form": {
                     "value": {
                       "error": "bad_form"
+                    }
+                  },
+                  "bad_json": {
+                    "value": {
+                      "error": "bad_json"
+                    }
+                  },
+                  "password_needs_reserved_link": {
+                    "value": {
+                      "error": "password_needs_reserved_link"
                     }
                   }
                 }
@@ -689,7 +704,7 @@
             }
           },
           "409": {
-            "description": "`link_attached`: `proof_id` names a link that already has its 3D proof. With `publish`: `slug_taken` (that code is used), `name_required` (choose the company link first).",
+            "description": "`link_attached`: `proof_id` names a link that already has its 3D proof, or one being read. With `publish`: `slug_taken` (that code is used), `name_required` (choose the company link first).",
             "content": {
               "application/json": {
                 "schema": {
@@ -848,6 +863,7 @@
             "name": "job",
             "in": "path",
             "required": true,
+            "description": "The job's id, from the reply to the PDF you sent.",
             "schema": {
               "type": "string",
               "pattern": "^stj_[A-Za-z0-9_-]{1,40}$"
@@ -928,6 +944,7 @@
             "name": "job",
             "in": "path",
             "required": true,
+            "description": "The job's id, from the reply to the PDF you sent.",
             "schema": {
               "type": "string",
               "pattern": "^stj_[A-Za-z0-9_-]{1,40}$"
@@ -988,7 +1005,7 @@
             }
           },
           "400": {
-            "description": "A link code that is not 1 to 60 letters, digits, hyphens or underscores, or a password under 4 characters.",
+            "description": "A link code that is not 1 to 60 letters, digits, hyphens or underscores, a password under 4 characters, or a body that is not one JSON object (nothing was published).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1003,6 +1020,11 @@
                   "weak_password": {
                     "value": {
                       "error": "weak_password"
+                    }
+                  },
+                  "bad_json": {
+                    "value": {
+                      "error": "bad_json"
                     }
                   }
                 }
@@ -1081,7 +1103,7 @@
             }
           },
           "409": {
-            "description": "`job_not_ready`: still being read (the reply carries its `status`). `publish_in_studio`: the proof was adjusted or paired in the Studio, so publish it there (`studio_url`). `publish_in_progress`: it is being published right now (a publish asked for at upload). `slug_taken`, `link_attached`, `link_offline`, `name_required`, `scene_changed` (it changed while publishing: publish again).",
+            "description": "`job_has_link`: `proof_id` names another link than the one this job has (the reply carries that one as `proof`). `job_not_ready`: still being read (the reply carries its `status`). `publish_in_studio`: the proof was adjusted or paired in the Studio, so publish it there (`studio_url`). `publish_in_progress`: it is being published right now (a publish asked for at upload). `slug_taken`, `link_attached`, `link_offline`, `name_required`, `scene_changed` (it changed while publishing: publish again).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1458,6 +1480,16 @@
               "object",
               "null"
             ],
+            "properties": {
+              "viewer": {
+                "type": "string",
+                "description": "`html` once a 3D proof is published on the link."
+              },
+              "rev": {
+                "type": "string",
+                "description": "The build live on the link."
+              }
+            },
             "additionalProperties": true,
             "description": "The link's settings; `viewer: \"html\"` once a 3D proof is published on it."
           }
@@ -1473,15 +1505,18 @@
           },
           "title": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 120,
+            "description": "The title your customer sees on the link."
           },
           "client_name": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 120,
+            "description": "Your customer's company."
           },
           "product_type": {
             "type": "string",
-            "maxLength": 60
+            "maxLength": 60,
+            "description": "The kind of product, such as Cards and credentials."
           },
           "password": {
             "type": "string",
@@ -1642,6 +1677,113 @@
               "object",
               "null"
             ],
+            "properties": {
+              "type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "width_mm": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "height_mm": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "thickness_mm": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "material": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "family": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Such as `pvc` or `wood`."
+                  },
+                  "raw": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "As the sheet names it."
+                  },
+                  "core": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "wood_species": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "recycled": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": true
+              },
+              "shape": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "`rrect` (with `radius_mm`) or `polygon` (with `points`)."
+                  },
+                  "radius_mm": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "points": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
             "additionalProperties": true,
             "description": "What was read: type, label, material, thickness, size, shape, effects such as foil or raised UV."
           },
@@ -1708,7 +1850,7 @@
                 "type": "integer"
               }
             },
-            "description": "Why the publish asked for at upload was refused (such as `link_limit` or `slug_taken`). It is tried again on a read a minute later, or publish it yourself."
+            "description": "Why the publish asked for at upload was refused (such as `link_limit` or `slug_taken`). It is tried again on a read a minute later, and by itself every hour for a week, or publish it yourself."
           },
           "proof": {
             "oneOf": [

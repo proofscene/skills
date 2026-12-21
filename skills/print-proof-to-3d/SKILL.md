@@ -137,12 +137,12 @@ password, `check.asks_password`. Give the person the link and, when set, tell th
 
 | Status | Meaning | Exit |
 |---|---|---|
-| 400 | Bad request (`bad_slug`, `bad_url`, `blocked_url`, `weak_password`, `empty_upload`) | 13 |
+| 400 | Bad request (`bad_slug`, `bad_url`, `blocked_url`, `weak_password`, `empty_upload`, `bad_json`) | 13 |
 | 401 | Bad or missing key | 4 |
 | 402 `quota_exceeded` / `link_limit` | Monthly allowance or live-link limit reached | 6 |
 | 403 `verify_required` | The key owner must verify their email | 5 |
 | 404 | Not found (`not_found`, `link_not_found`) | 12 |
-| 409 | Conflict (`slug_taken`, `job_not_ready`, `publish_in_studio`, `link_attached`, `name_required`) | 11 |
+| 409 | Conflict (`slug_taken`, `job_not_ready`, `publish_in_studio`, `link_attached`, `name_required`, `job_has_link`: the proof is on another link, `proof`) | 11 |
 | `password_unconfirmed` | The live link's password form answered in a way the script does not read: open the link, enter the password, then run the same command without `--password` (and with `PROOFSCENE_LINK_PASSWORD` unset) | 11 |
 | 411 | Length required | 13 |
 | 413 | Over 32 MB; checked locally before upload | 8 |

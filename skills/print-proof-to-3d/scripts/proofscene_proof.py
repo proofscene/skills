@@ -76,7 +76,8 @@ EPILOG = """exit codes:
    9  the reading failed, or the wait ran out of time
   10  the reading has warnings (send --publish or publish): show them to the person, and once they confirm run the
       "next" command from the JSON (publish ... --yes)
-  11  409 conflict (slug_taken, job_not_ready, publish_in_studio, name_required, ...; link_attached when send
+  11  409 conflict (slug_taken, job_not_ready, publish_in_studio, name_required, job_has_link when publish names
+      another link than the job's own, "proof", ...; link_attached when send
       --proof-id names a link whose earlier proof is not live yet: "published": false; link_live when that link is
       live and this send is not proven the same: --expect-sha256 missing or not this file's sha256, or a
       password, --title or --client the live link does not have, a password tried on the link itself; "differs"
@@ -168,6 +169,14 @@ MESSAGES = {
     "reading_failed_on_link":"The reserved link keeps this proof until it is deleted: delete it in the 3D Proof Studio "
                               "(studio_url), then send the corrected PDF with the same --proof-id.",
     "link_not_found": "No reserved link with that proof_id in this workspace.",
+    "job_has_link": "This proof is already on another link, the one in proof, and it is published there only, so no "
+                    "link was changed. Publish it on that link (its --proof-id), or send the PDF to the link you "
+                    "named: send --file <the PDF> --proof-id <that link>.",
+    "bad_json": "Proofscene could not read the request's body as one JSON object, so nothing was made or published. "
+                "Run the command again (a proxy between this computer and proofscene.com may have changed it).",
+    "password_needs_reserved_link": "A proof published by itself at upload takes no password. Reserve the link with "
+                                    "the password first (reserve), then send the PDF to it with --proof-id; send "
+                                    "--publish and publish give the password when they publish.",
     "not_found": "Not found in this workspace.",
     "job_not_ready": "The proof is still being read. Run wait, then publish.",
     "publish_in_studio": "This proof was adjusted or paired in the 3D Proof Studio, so publish it there.",
@@ -449,6 +458,10 @@ def fail(err):
         out["job_status"] = err.body["status"]
     if err.code == "publish_in_studio" and isinstance(err.body.get("studio_url"), str):
         out["message"] += " " + err.body["studio_url"]
+    if err.code == "job_has_link" and valid_proof(err.body.get("proof")):
+        # (the job's own link: the one it was sent to, or published on before)
+        out["proof"] = proof_out(err.body["proof"])
+        out["message"] += " That link: --proof-id %s." % err.body["proof"]["id"]
     code = STATUS_EXIT.get(err.status, "server" if err.status >= 500 else "refused")
     return emit(out, code)
 
