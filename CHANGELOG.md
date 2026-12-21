@@ -6,20 +6,30 @@
   inside it, before its first child element and after each one. CSS written after a child element (an outside
   `background-image` address, `position: fixed`, `@import`) had come through the cleaner as it was; it is cleaned
   with the rest of the sheet, and no element is left inside a style element.
-- **company-logo-finder**: whether a root is of no size (the one place `position: absolute` stays, a hidden sprite
-  sheet) is asked of the clean file, as that is what is written. The source says a size in ways that reading
-  missed: after a child element of a style element, in a `<STYLE>`, with a comment inside a name or before the
-  colon. A root of no size is one that shows nothing in a browser: every width its style attribute gives is a
-  zero a browser takes (`width:100vw!important;width:0` and `width:0 px` are not), every place of its `overflow`
-  value clips, with no clip margin, and it has no outline, shadow, filter, CSS animation or `all`, and no
-  animation of its width or height. Only a rule that may apply to the root counts, whatever stands before its last
-  part (`body svg`) and whatever its `@media`; a sprite sheet's rules for its symbols (`.a{filter:url(#f)}`) leave
-  it its place. The clean file cleaned again is the same file.
+- **company-logo-finder**: a hidden sprite sheet is held hidden by the cleaner itself. `position: absolute` stays
+  only in a file whose root gives itself no size (a width or height of zero in its own attributes, and nothing in its
+  own style to show: an overflow that does not clip, an outline, a shadow, a filter, padding, a border, an animation).
+  The cleaner then ends that root's style attribute with its own declarations, each `!important`: no width, height,
+  minimum size, padding or border, `overflow: hidden`, `opacity: 0`. They stand over every rule of the file's style
+  sheet, its keyframes and its `<set>` and `<animate>`, so the root has no size and shows nothing whatever the sheet
+  says: measured in Chromium, Firefox and WebKit, in standards and quirks mode. The sheet is no longer read to decide
+  it. That reading had missed a size written after a child element of a style element, in a `<STYLE>`, with a comment
+  inside a name, in a class of another case and as a logical width; and it had taken a sprite sheet's place away for
+  rules that style its symbols (`.a:hover{filter:url(#f)}`, `*{outline:none}`). A file is cleaned once, in the time
+  1.0.7 took, and the clean file cleaned again is the same file.
+- **company-logo-finder**: a style attribute is read as a browser reads it: comments are taken out first, nothing is
+  read after a comment left open, and a string broken by a line break or left open ends the list. A quote inside a
+  comment (`x:/*"*/;position:fixed;z-index:9;y:"`) had held the declarations after it inside one value, which was
+  kept as written and which a browser applied. A width or height is zero only in the digits 0 to 9, with no space
+  before its unit (`width:100vw;width:0 px` is the first width).
 - **print-proof-to-3d**: the notice for a set `PROOFSCENE_LINK_PASSWORD` that a command did not read
   (`password_env_ignored`) names the command that puts the password on the link the answer shows
-  (`publish <job> --proof-id <link> --password-from-env`, which updates the live link). It had said to run the
-  command again, and a `send` run again uploads the PDF as a second proof. An argument error hides the word after
-  `--p` and the value of `-P` as it hides the other forms of the password.
+  (`publish <job> --proof-id <link> --password-from-env --yes`, which updates the live link and uploads nothing),
+  and says where the job id is when the answer has none. It had said to run the command again.
+- **print-proof-to-3d**: an argument error repeats no word of the command that the script does not know by name.
+  The value after a mistyped option (`--pasword VALUE`, `--password:VALUE`), after an option of another program
+  (`--secret VALUE`) and after `--p` or `-P` is left out (`[not repeated]`, `[password removed]`); commands, this
+  script's options, a mistyped option's own name and job and link ids are named as before.
 - The 507 different SVGs of the logo corpora come out exactly as in 1.0.7.
 
 ## 1.0.7 (2026-12-20)

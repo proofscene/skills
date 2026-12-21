@@ -26,6 +26,7 @@ arguments), ready to run as it is, with PROOFSCENE_LINK_PASSWORD set to the link
 Python 3.9+ standard library only.
 """
 import argparse
+import difflib
 import hashlib
 import http.client
 import ipaddress
@@ -168,14 +169,17 @@ MESSAGES = {
                             "only with --password-from-env), so it put no password from the variable on any link. "
                             "When the variable is left from an earlier order, nothing is wrong. ",
     "password_env_ignored_live": "When this link is to have that password: it is live, and publishing its job onto "
-                                 "it again with the flag puts the password on (it updates the live link; sending "
-                                 "the PDF again would make a second proof): publish %s --proof-id %s "
-                                 "--password-from-env",
+                                 "it again with the flag puts the password on (this updates the live link and "
+                                 "uploads nothing): publish %s --proof-id %s --password-from-env --yes",
+    "password_env_ignored_live_no_job": "When this link is to have that password: it is live, and publishing the job "
+                                        "of the send that made it onto it again with the flag puts the password on "
+                                        "(this updates the live link and uploads nothing): publish <job> --proof-id "
+                                        "%s --password-from-env --yes, with the job id (stj_...) that send printed. "
+                                        "The 3D Proof Studio sets a link's password too.",
     "password_env_ignored_later": "When this order's link is to have that password, give --password-from-env to the "
                                   "command that publishes the link (publish, wait --publish or send --publish). A "
                                   "link that is already live takes it from publish <job> --proof-id <prf_...> "
-                                  "--password-from-env, which updates the live link; sending its PDF again would "
-                                  "make a second proof.",
+                                  "--password-from-env --yes, which updates the live link and uploads nothing.",
     "password_env": "Set PROOFSCENE_LINK_PASSWORD to the link's password before running a command that names it in "
                     "next_env, then_env or fix_env: the command carries --password-from-env, never the password, and "
                     "stops before sending anything when the variable is not set.",
@@ -459,11 +463,16 @@ ANSWER_EXTRA = {}
 
 def ignored_password_notice(obj):
     """password_env_ignored for this answer: what was not read, and how the link gets the password when it is meant
-    to have it. An answer that shows a live link with its job names the one command that puts the password on that
-    link; running the same send again would upload the PDF as a second proof and leave the first link as it is."""
+    to have it. An answer that shows a live link names the one command that puts the password on that link, with
+    the link's id and, when the answer has it, its job (--yes with it: a reading with warnings was confirmed when the
+    link went live, and publish stops at its warnings without it). The same send run again is no way to do it: it
+    uploads the PDF again, or is refused on a link that is live."""
     proof = obj.get("proof") if isinstance(obj.get("proof"), dict) else {}
-    if obj.get("published") is True and isinstance(obj.get("job"), str) and isinstance(proof.get("id"), str):
-        return MESSAGES["password_env_ignored"] + MESSAGES["password_env_ignored_live"] % (obj["job"], proof["id"])
+    if obj.get("published") is True and isinstance(proof.get("id"), str):
+        if isinstance(obj.get("job"), str):
+            return (MESSAGES["password_env_ignored"]
+                    + MESSAGES["password_env_ignored_live"] % (obj["job"], proof["id"]))
+        return MESSAGES["password_env_ignored"] + MESSAGES["password_env_ignored_live_no_job"] % proof["id"]
     return MESSAGES["password_env_ignored"] + MESSAGES["password_env_ignored_later"]
 
 
@@ -1270,13 +1279,19 @@ def seconds(limit):
         except ValueError:
             raise argparse.ArgumentTypeError("%r is not a number of seconds" % text)
         if not math.isfinite(value) or value <= 0 or value > limit:
-            raise argparse.ArgumentTypeError("give a number of seconds above 0 and at most %d" % limit)
+            # (the limit with its comma: 3,600 is never a word of the arguments, which an error does not repeat)
+            raise argparse.ArgumentTypeError("give a number of seconds above 0 and at most {:,}".format(limit))
         return value
     return parse
 
 
 PASSWORD_REMOVED = "[password removed]"
+WORD_REMOVED = "[not repeated]"
+NOT_REPEATED = " (%s: a word of the command that this script does not know, left out as it may be the link's password)"
 _HIDDEN = []  # what this run's arguments give as the link's password: never in an argument error
+_UNKNOWN = []  # every other word of this run's arguments that this script does not know by name: never in one either
+MIN_PASSWORD_CHARS = 4  # a link's password is 4 characters or more: a shorter word is none
+ID_RE = re.compile(r"(?:stj|prf)_[A-Za-z0-9_-]{1,40}")
 
 
 def option_strings(parser):
@@ -1327,6 +1342,30 @@ def password_values(argv, options=()):
     return [v for v in found if v]
 
 
+def unknown_words(argv, options, commands):
+    """Every part of the arguments that an argument error does not repeat, because this script does not know it by
+    name and it may be the link's password, however the option before it was mistyped (--pasword VALUE, --secret
+    VALUE, a long dash for the two hyphens, password VALUE, --password:VALUE): every word of 4 characters or more,
+    and the value written onto an option after = or :. What is known by name is repeated, so the error still says
+    which argument it is about: a command (send, publish), an option of this script or the start of one (--slug,
+    --pub), an option a letter or two off one (--pasword: the typing mistake shows), one letter after one hyphen
+    (-p), and a job or link id (stj_..., prf_...)."""
+    found = []
+    for arg in argv:
+        if arg in commands or ID_RE.fullmatch(arg) or re.fullmatch(r"-[A-Za-z]", arg):
+            continue
+        parts = [arg]
+        if arg.startswith("-"):
+            name, value = re.match(r"([^=:]*)[=:]?(.*)", arg, re.S).groups()
+            if (name in options or (len(name) > 2 and any(o.startswith(name) for o in options))
+                    or difflib.get_close_matches(name.lower(), sorted(options), 1, 0.75)):
+                parts = [value]
+            else:
+                parts.append(value)
+        found.extend(part for part in parts if len(part) >= MIN_PASSWORD_CHARS)
+    return found
+
+
 def whole_password_option(argv, options):
     """The arguments with a short form of --password (--pass, --passw, --pa) written out. argparse takes a short form
     that fits one option, and --password-from-env starts as --password does, so each short form would fit two; one
@@ -1347,14 +1386,30 @@ class Parser(argparse.ArgumentParser):
     """argparse's parser, with no password in its error messages. argparse repeats an argument it refuses: as written
     (an option a command does not take, an abbreviation it cannot place, with the value after it), through repr() (an
     invalid choice, a number it cannot read: a backslash, a tab or a quote comes out escaped), or after the = of a flag
-    that takes no value; each of those forms is removed, the longest first, in one pass."""
+    that takes no value; each of those forms is removed, the longest first, in one pass. What the arguments give as
+    the password (password_values) is removed wherever it stands in the message; every other word this script does
+    not know (unknown_words) where it stands as a word of its own, so the message's own words are left whole."""
+
+    @staticmethod
+    def forms(values):
+        return {form for value in values
+                for form in (value, repr(value), repr(value)[1:-1], ascii(value), ascii(value)[1:-1])} - {""}
 
     def error(self, message):
-        forms = {form for value in _HIDDEN
-                 for form in (value, repr(value), repr(value)[1:-1], ascii(value), ascii(value)[1:-1])} - {""}
-        if forms:
-            hidden = re.compile("|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True)))
-            message = hidden.sub(lambda m: PASSWORD_REMOVED, message)
+        hidden, unknown = self.forms(_HIDDEN), self.forms(_UNKNOWN)
+        # (one pass, the longest form first, so a word is removed whole before a part of it is)
+        wanted = [re.escape(f) if f in hidden else r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(f)
+                  for f in sorted(hidden | unknown, key=len, reverse=True)]
+        if wanted:
+            removed = set()
+
+            def stand_in(m):
+                removed.add(PASSWORD_REMOVED if m.group() in hidden else WORD_REMOVED)
+                return PASSWORD_REMOVED if m.group() in hidden else WORD_REMOVED
+
+            message = re.sub("|".join(wanted), stand_in, message)
+            if WORD_REMOVED in removed:
+                message += NOT_REPEATED % WORD_REMOVED
         super().error(message)
 
 
@@ -1471,6 +1526,7 @@ def main(argv=None):
     argv = whole_password_option(list(sys.argv[1:] if argv is None else argv), options)
     RUN_ARGV[:] = argv
     _HIDDEN[:] = password_values(argv, options)
+    _UNKNOWN[:] = unknown_words(argv, options, set(COMMANDS))
     args = parser.parse_args(argv)
     refused = take_link_password(args)
     if refused is not None:
