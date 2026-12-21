@@ -153,7 +153,7 @@ password, `check.asks_password`. Give the person the link and, when set, tell th
 | 502, 503, 504 | Upstream error: send again in a minute | 14 |
 | `password_untried` | The live link could not be asked about the password just then: run its `next`, the same command, again in a few minutes | 14 |
 | `link_password_missing` | The command carries `--password-from-env` and `PROOFSCENE_LINK_PASSWORD` is not set: nothing was sent; set it to the link's password and run the command again | 15 |
-| `password_conflict` | `--password` and `PROOFSCENE_LINK_PASSWORD` (read with `--password-from-env`) give two different passwords: nothing was sent; give the link's password once | 2 |
+| `password_conflict` | `--password` and a set `PROOFSCENE_LINK_PASSWORD` give two different passwords (with or without `--password-from-env`): nothing was sent; give the link's password once | 2 |
 
 The script's `message` says each one in plain words; pass it on. Never retry a `send` blindly after a timeout:
 use `list` or a reserved `--proof-id` so the proof is not sent twice. An answer that is not what the API sends exits

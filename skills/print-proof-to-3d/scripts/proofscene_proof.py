@@ -67,8 +67,8 @@ EPILOG = """exit codes:
    0  done
    1  network or unexpected error, or an answer that is not what the Proofscene API sends (bad_answer)
    2  bad arguments (a wait or timeout that is not a number of seconds above 0, an address Proofscene does not
-      fetch, --password and a PROOFSCENE_LINK_PASSWORD read with --password-from-env that differ:
-      password_conflict), a missing file or not a PDF (checked before any upload)
+      fetch, --password and a set PROOFSCENE_LINK_PASSWORD that differ: password_conflict), a missing file or
+      not a PDF (checked before any upload)
    3  no key in PROOFSCENE_API_KEY (or .env): the JSON carries the how-it-works and demo links
    4  401: the key is missing or not valid, or it holds spaces or line breaks (bad_key_format)
    5  403 verify_required: the key's owner must verify their email address
@@ -160,8 +160,9 @@ MESSAGES = {
     "link_password_missing": "This command carries --password-from-env: it takes the link's password from "
                              "PROOFSCENE_LINK_PASSWORD, and that variable is not set (or is empty), so nothing was "
                              "sent. Set PROOFSCENE_LINK_PASSWORD to the link's password and run the command again.",
-    "password_conflict": "--password and PROOFSCENE_LINK_PASSWORD (read with --password-from-env) give two different "
-                         "passwords, so nothing was sent. Give the link's password once: as --password, or in "
+    "password_conflict": "--password and PROOFSCENE_LINK_PASSWORD give two different passwords, so nothing was sent "
+                         "(a command printed for the next step takes the password from the variable). Give the link's "
+                         "password once: as --password with the variable unset or holding the same password, or in "
                          "PROOFSCENE_LINK_PASSWORD with --password-from-env.",
     "password_env_ignored": "PROOFSCENE_LINK_PASSWORD is set, and this command did not read it (the variable is read "
                             "only with --password-from-env), so it gave the link no password. When this link is to "
@@ -1273,8 +1274,10 @@ def password_values(argv, options=()):
     """What the arguments give as the link's password: the value after --password (or an abbreviation of it), as
     --password VALUE or --password=VALUE, and a value written onto --password-from-env (--password-from-env=VALUE, or
     a word after it that is no option). argparse repeats such a value in the error for an argument it refuses. Also
-    a value written onto -- or --p (--p=VALUE: too short to be one option, so refused with the value repeated), and
-    the value of -p, other programs' short form, which this script does not take."""
+    a value written onto -- or --p (--p=VALUE: too short to be one option, so refused with the value repeated), the
+    value of -p, other programs' short form, which this script does not take (-p VALUE, -p=VALUE, -pVALUE), and the
+    value on or after a password option this script does not have (--passwd, --PASSWORD, --pwd, --link-password: any
+    option it does not know with pass or pw in its name)."""
     found = []
     for i, arg in enumerate(argv):
         name, eq, value = arg.partition("=")
@@ -1283,14 +1286,37 @@ def password_values(argv, options=()):
         option = after.startswith("-") and any(o.startswith(after.partition("=")[0]) for o in options)
         if name == "-p":
             found.append(value if eq else "" if option else after)
-        elif len(name) <= 3:
-            if eq and name.startswith("--"):
+        elif len(name) <= 3 and name.startswith("--"):
+            if eq:
                 found.append(value)
-        elif "--password".startswith(name):
+        elif len(name) > 3 and "--password".startswith(name):
             found.append(value if eq else after)
-        elif PASSWORD_FLAG.startswith(name):
+        elif len(name) > 3 and PASSWORD_FLAG.startswith(name):
             found.append(value if eq else "" if option else after)
+        elif name.startswith("-"):
+            low = name.lower()
+            if ("pass" in low or "pw" in low) and not any(o.startswith(name) for o in options):
+                found.append(value if eq else "" if option else after)
+            # (-pVALUE; -publish, one dash short of an option, is no password)
+            if not arg.startswith("--") and arg.startswith("-p") and not any(o.startswith("-" + name) for o in options):
+                found.append(arg[2:])
     return [v for v in found if v]
+
+
+def whole_password_option(argv, options):
+    """The arguments with a short form of --password (--pass, --passw, --pa) written out. argparse takes a short form
+    that fits one option, and --password-from-env starts as --password does, so each short form would fit two; one
+    that fits no third option still means --password, and the commands this script prints carry it as that."""
+    out = []
+    for n, arg in enumerate(argv):
+        name, eq, value = arg.partition("=")
+        if arg == "--":
+            return out + list(argv[n:])
+        if (len(name) > 3 and name != "--password" and "--password".startswith(name)
+                and {o for o in options if o.startswith(name)} <= {"--password", PASSWORD_FLAG}):
+            arg = "--password" + eq + value
+        out.append(arg)
+    return out
 
 
 class Parser(argparse.ArgumentParser):
@@ -1312,16 +1338,21 @@ def take_link_password(args):
     """The link's password for this run, set as args.password: --password, or with --password-from-env the variable
     PROOFSCENE_LINK_PASSWORD, read only then (a variable left set from an earlier order never goes with a command that
     does not ask for it). Stops before anything is sent: link_password_missing (exit 15) when --password-from-env finds
-    the variable missing or empty, password_conflict (exit 2) when --password and the variable differ.
+    the variable missing or empty, password_conflict (exit 2) when --password and the variable differ, with or without
+    --password-from-env: a command printed for the next step carries --password-from-env, so a variable left from
+    another order would put that order's password on this link.
     --remove-password wins over both: the link's password goes off, and the variable is not read.
     A command that gives no password while the variable is set says so in its answer (password_env_ignored), so a
-    forgotten --password-from-env is seen at once; the variable's value is still not read into the link."""
+    forgotten --password-from-env is seen at once; the variable's value is still not read into the link.
+    A line break at the end of the variable (a secret saved from a file) is no part of the password."""
     if not hasattr(args, "password") or getattr(args, "remove_password", False):
         return None  # (me, get and list take no password)
-    given = os.environ.get(PASSWORD_ENV, "")
+    given = os.environ.get(PASSWORD_ENV, "").rstrip("\r\n")
     if not args.password_from_env:
         if given and args.password is None:
             ANSWER_EXTRA["password_env_ignored"] = MESSAGES["password_env_ignored"]
+        elif given and args.password != given:
+            return emit({"error": "password_conflict", "message": MESSAGES["password_conflict"]}, "input")
         return None
     if not given:
         return emit({"error": "link_password_missing", "message": MESSAGES["link_password_missing"]}, "no_password")
@@ -1411,9 +1442,11 @@ COMMANDS = {"me": cmd_me, "send": cmd_send, "wait": cmd_wait, "publish": cmd_pub
 
 def main(argv=None):
     ANSWER_EXTRA.clear()  # (each run's answers carry only its own PDF's sha256, even when main() runs twice)
-    RUN_ARGV[:] = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
-    _HIDDEN[:] = password_values(RUN_ARGV, option_strings(parser))
+    options = option_strings(parser)
+    argv = whole_password_option(list(sys.argv[1:] if argv is None else argv), options)
+    RUN_ARGV[:] = argv
+    _HIDDEN[:] = password_values(argv, options)
     args = parser.parse_args(argv)
     refused = take_link_password(args)
     if refused is not None:

@@ -15,7 +15,11 @@
   before anything is sent, so a retry never puts the client's link live without its password. Run with the variable
   set, each follow-up ends where the first command would have. A command that gives no password while the variable
   is set says so in its answer (`password_env_ignored`), so a forgotten `--password-from-env` is seen at once. A
-  value written onto `--p=` or after `-p` is hidden in the argument error too.
+  value written onto `--p=` or after `-p` is hidden in the argument error too, as is one on a password option the
+  script does not have (`--passwd`, `--pwd`). `--password` beside a variable that holds another password is refused
+  with or without `--password-from-env`, because the follow-up command reads the variable. A short form of
+  `--password` (`--pass`) still means `--password`, and a line break at the end of the variable (a secret saved from
+  a file) is no part of the password.
 - **print-proof-to-3d**: a title or client name that starts with a dash is printed as `--title=-...` in a follow-up
   command, so the command runs as printed.
 - **print-proof-to-3d**: the one-line `next` for PowerShell runs as printed in Windows PowerShell 5.1 and in
