@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.7 (2026-12-20)
+
+- **print-proof-to-3d**: the link's password is never printed. It is given in `PROOFSCENE_LINK_PASSWORD`, which
+  keeps it out of the command line and the process list (`--password` works as before; both given and different is
+  exit 2, `password_conflict`). No answer, message or error carries it, in any command and on any exit: a follow-up
+  command (`next`, `then`, `fix` and their `_args`, the same command again included) carries `--password-from-env`
+  in its place, and `next_env` (`then_env`, `fix_env`) names the variable to set before running it. A command with
+  `--password-from-env` runs only with `PROOFSCENE_LINK_PASSWORD` set: without it, or with it empty, it stops with
+  exit 15 (`link_password_missing`) before anything is sent, so a retry never puts the client's link live without
+  its password. Run with the variable set, each follow-up ends where the first command would have.
+- **print-proof-to-3d**: a title or client name that starts with a dash is printed as `--title=-...` in a follow-up
+  command, so the command runs as printed.
+
 ## 1.0.6 (2026-12-13)
 
 - **company-logo-finder**: an animation is checked as the clean file writes it. Its attributes are written by their
