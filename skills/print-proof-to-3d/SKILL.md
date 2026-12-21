@@ -44,9 +44,9 @@ PROOFSCENE_LINK_PASSWORD=harbor python3 scripts/proofscene_proof.py send --file 
 ```
 
 The link's password goes in `PROOFSCENE_LINK_PASSWORD` (PowerShell: `$env:PROOFSCENE_LINK_PASSWORD = "harbor"`), read
-only with `--password-from-env`, so one left set from an earlier order never goes with another. It stays out of the
-process list, and out of shell history and logs when the program running the script sets it. `--password harbor` works
-too. The script never prints the password, argument errors included.
+only with `--password-from-env`, so one left set from an earlier order never goes with another (a command that left it
+unread says `password_env_ignored`). It stays out of the process list, and out of shell history and logs when the
+program running the script sets it. `--password harbor` works too. The script never prints it, argument errors included.
 
 `--url https://files.example.com/CG1042.pdf` sends the address of a PDF on your own server or file host instead
 of the file. With `--publish` the script sends the PDF, waits for the reading, stops to show warnings (step 5),

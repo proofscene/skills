@@ -1701,7 +1701,9 @@ def refused_argument_lists(p):
                   [command, *job, "--passw=" + p], [command, *job, "--passw", p],
                   [command, *job, "--password-from-env=" + p], [command, *job, "--password-f=" + p],
                   [command, *job, "--password-from-env", p], [command, *job, "--password", p, "--title"],
-                  [command, *job, "--password", p, "--slug", "x", "--password"]]
+                  [command, *job, "--password", p, "--slug", "x", "--password"],
+                  [command, *job, "--p=" + p], [command, *job, "--=" + p], [command, *job, "-p", p],
+                  [command, *job, "-p=" + p]]
     lists += [["send", "--password", p, "--wait-timeout", p], ["send", "--password", p, "--interval", p],
               ["wait", "--password", p, "--wait-timeout", p, "stj_1"], ["publish", "--password", p],
               ["list", "--password", p, "--limit", p], ["get", "--password", p]]
@@ -1714,7 +1716,9 @@ def refused_argument_lists(p):
 @pytest.mark.parametrize("password", AWKWARD_PASSWORDS, ids=ascii)
 def test_no_form_of_the_password_is_in_an_argument_error(password, monkeypatch, capsys, tmp_path):
     """An argument error never repeats the link's password, however argparse writes the value: as given, through
-    repr() (a backslash or a tab doubled, quotes escaped), through ascii(), or after an = it splits off."""
+    repr() (a backslash or a tab doubled, quotes escaped), through ascii(), or after an = it splits off. That holds
+    for a value written onto an abbreviation too short to be one option (--p=VALUE) and for -p VALUE, other
+    programs' short form, which this script refuses."""
     from conftest import load
 
     pp = load("proofscene_proof")
@@ -1859,7 +1863,7 @@ def test_remove_password_takes_no_password_and_needs_no_variable(run, api, PDF, 
     r = run("proofscene_proof", "publish", job, "--remove-password", key="k_warn", base=api.url,
             env_extra={PASSWORD_ENV: SECRET})
     assert r.code == 10 and is_command(r.json["next_args"], "publish", job, "--remove-password", "--yes"), r.out
-    assert "next_env" not in r.json
+    assert "next_env" not in r.json and "password_env_ignored" not in r.json
     done = run_command(r.json["next_args"], "k_warn", api.url, tmp_path)
     assert done.code == 0 and done.json["proof"]["protected"] is False, done.out + done.err
     assert publish_bodies(api)[-1] == {"password": None}
@@ -1877,11 +1881,15 @@ def test_the_variable_is_read_only_with_password_from_env(run, api, PDF, tmp_pat
     """PROOFSCENE_LINK_PASSWORD is read only when the command carries --password-from-env. A variable left set from an
     earlier order (a PowerShell session keeps it) never goes with a command that does not ask for it: reserve, send,
     wait and publish put no password on the link, a retry of a link without a password is still exit 0, and no
-    follow-up names the variable; --password beside it is taken alone (no password_conflict)."""
+    follow-up names the variable; --password beside it is taken alone (no password_conflict). Each answer of a command
+    that left the set variable unread says so in password_env_ignored, which names --password-from-env and never the
+    value, so a forgotten flag is seen at once."""
     stale = {PASSWORD_ENV: "earlier-0rder-77"}
     first = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url, env_extra=stale)
     again = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url, env_extra=stale)
     assert first.code == 0 and first.json["proof"]["protected"] is False, first.out
+    assert FROM_ENV in first.json["password_env_ignored"] and PASSWORD_ENV in first.json["password_env_ignored"]
+    assert "earlier-0rder-77" not in first.out + first.err + again.out + again.err
     assert again.code == 0 and again.json["reused"] is True and "differs" not in again.json, again.out
     reserved = [json.loads(b) for m, p, _, b in api.state.requests if m == "POST" and p == "/api/v1/proofs"]
     assert len(reserved) == 2 and not any("password" in b for b in reserved)
@@ -1889,6 +1897,7 @@ def test_the_variable_is_read_only_with_password_from_env(run, api, PDF, tmp_pat
     sent = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *FAST, key="k_ok",
                base=api.url, env_extra=stale)
     assert sent.code == 0 and sent.json["proof"]["protected"] is False, sent.out
+    assert FROM_ENV in sent.json["password_env_ignored"], sent.out
     retry = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--expect-sha256",
                 sent.json["sha256"], *FAST, key="k_ok", base=api.url, env_extra=stale)
     assert retry.code == 0 and retry.json["already_attached"] is True and "password_opens" not in retry.json, retry.out
@@ -1908,6 +1917,13 @@ def test_the_variable_is_read_only_with_password_from_env(run, api, PDF, tmp_pat
               key="k_ok", base=api.url, env_extra=stale)
     assert own.code == 0 and publish_bodies(api)[-1]["password"] == SECRET, own.out
     assert "earlier-0rder-77" not in own.out + own.err and SECRET not in own.out + own.err
+    assert "password_env_ignored" not in own.json, own.out
+    # no variable, or the variable asked for: nothing to say
+    unset = run("proofscene_proof", "reserve", "--slug", "ORDER-7711", key="k_ok", base=api.url)
+    asked = run("proofscene_proof", "reserve", "--slug", "ORDER-7712", FROM_ENV, key="k_ok", base=api.url,
+                env_extra=stale)
+    assert unset.code == 0 and asked.code == 0, unset.out + asked.out
+    assert "password_env_ignored" not in unset.json and "password_env_ignored" not in asked.json
 
 
 def test_a_value_that_starts_with_a_dash_stays_a_value_in_the_printed_commands(run, api, PDF, tmp_path):

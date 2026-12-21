@@ -163,6 +163,10 @@ MESSAGES = {
     "password_conflict": "--password and PROOFSCENE_LINK_PASSWORD (read with --password-from-env) give two different "
                          "passwords, so nothing was sent. Give the link's password once: as --password, or in "
                          "PROOFSCENE_LINK_PASSWORD with --password-from-env.",
+    "password_env_ignored": "PROOFSCENE_LINK_PASSWORD is set, and this command did not read it (the variable is read "
+                            "only with --password-from-env), so it gave the link no password. When this link is to "
+                            "have that password, run the command again with --password-from-env; when the variable "
+                            "is left from an earlier order, the link is right as it is.",
     "password_env": "Set PROOFSCENE_LINK_PASSWORD to the link's password before running a command that names it in "
                     "next_env, then_env or fix_env: the command carries --password-from-env, never the password, and "
                     "stops before sending anything when the variable is not set.",
@@ -1268,18 +1272,23 @@ def option_strings(parser):
 def password_values(argv, options=()):
     """What the arguments give as the link's password: the value after --password (or an abbreviation of it), as
     --password VALUE or --password=VALUE, and a value written onto --password-from-env (--password-from-env=VALUE, or
-    a word after it that is no option). argparse repeats such a value in the error for an argument it refuses."""
+    a word after it that is no option). argparse repeats such a value in the error for an argument it refuses. Also
+    a value written onto -- or --p (--p=VALUE: too short to be one option, so refused with the value repeated), and
+    the value of -p, other programs' short form, which this script does not take."""
     found = []
     for i, arg in enumerate(argv):
         name, eq, value = arg.partition("=")
         after = argv[i + 1] if i + 1 < len(argv) else ""
-        if len(name) <= 3:
-            continue
-        if "--password".startswith(name):
+        # (a word after it that argparse reads as an option is one: --publish, or --pub for it)
+        option = after.startswith("-") and any(o.startswith(after.partition("=")[0]) for o in options)
+        if name == "-p":
+            found.append(value if eq else "" if option else after)
+        elif len(name) <= 3:
+            if eq and name.startswith("--"):
+                found.append(value)
+        elif "--password".startswith(name):
             found.append(value if eq else after)
         elif PASSWORD_FLAG.startswith(name):
-            # (a word after it that argparse reads as an option is one: --publish, or --pub for it)
-            option = after.startswith("-") and any(o.startswith(after.partition("=")[0]) for o in options)
             found.append(value if eq else "" if option else after)
     return [v for v in found if v]
 
@@ -1304,10 +1313,16 @@ def take_link_password(args):
     PROOFSCENE_LINK_PASSWORD, read only then (a variable left set from an earlier order never goes with a command that
     does not ask for it). Stops before anything is sent: link_password_missing (exit 15) when --password-from-env finds
     the variable missing or empty, password_conflict (exit 2) when --password and the variable differ.
-    --remove-password wins over both: the link's password goes off, and the variable is not read."""
-    if not hasattr(args, "password") or not args.password_from_env or getattr(args, "remove_password", False):
+    --remove-password wins over both: the link's password goes off, and the variable is not read.
+    A command that gives no password while the variable is set says so in its answer (password_env_ignored), so a
+    forgotten --password-from-env is seen at once; the variable's value is still not read into the link."""
+    if not hasattr(args, "password") or getattr(args, "remove_password", False):
         return None  # (me, get and list take no password)
     given = os.environ.get(PASSWORD_ENV, "")
+    if not args.password_from_env:
+        if given and args.password is None:
+            ANSWER_EXTRA["password_env_ignored"] = MESSAGES["password_env_ignored"]
+        return None
     if not given:
         return emit({"error": "link_password_missing", "message": MESSAGES["link_password_missing"]}, "no_password")
     if args.password is not None and args.password != given:

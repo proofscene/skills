@@ -13,7 +13,9 @@
   `fix_env`) names the variable to set before running it. A command with `--password-from-env` runs only with
   `PROOFSCENE_LINK_PASSWORD` set: without it, or with it empty, it stops with exit 15 (`link_password_missing`)
   before anything is sent, so a retry never puts the client's link live without its password. Run with the variable
-  set, each follow-up ends where the first command would have.
+  set, each follow-up ends where the first command would have. A command that gives no password while the variable
+  is set says so in its answer (`password_env_ignored`), so a forgotten `--password-from-env` is seen at once. A
+  value written onto `--p=` or after `-p` is hidden in the argument error too.
 - **print-proof-to-3d**: a title or client name that starts with a dash is printed as `--title=-...` in a follow-up
   command, so the command runs as printed.
 - **print-proof-to-3d**: the one-line `next` for PowerShell runs as printed in Windows PowerShell 5.1 and in
