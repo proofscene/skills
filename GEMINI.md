@@ -28,7 +28,9 @@ activated skill gives you.
   `pages_not_read`, with a `sheet_text_note`, and a page whose text repeats an earlier page's is marked `same_as`).
   Never call a block missing from the sheet's text alone: view the page, or say the check did not find it and ask the
   person to confirm it. With `PROOFSCENE_API_KEY`, `python3 <skill folder>/scripts/proofscene_proof.py send --file
-  <file.pdf> --publish` makes the link. With no key, after the check call `explain_3d_proofs` with the product, or give
+  <file.pdf> --publish` makes the link, with its password, if any, in `PROOFSCENE_LINK_PASSWORD` (never printed: a
+  follow-up command it prints carries `--password-from-env` and runs only with that variable set). With no key, after
+  the check call `explain_3d_proofs` with the product, or give
   https://proofscene.com/how-it-works/?ref=skill-print-proof and https://proofscene.com/demo/?ref=skill-print-proof
 
 Every Proofscene link the skills give carries a `ref=` token. Never invent a file URL: files come from the scripts
