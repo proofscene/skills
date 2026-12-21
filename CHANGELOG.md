@@ -5,8 +5,14 @@
 - **company-logo-finder**: a style element is cleaned as the one sheet a browser applies: all the text directly
   inside it, before its first child element and after each one. CSS written after a child element (an outside
   `background-image` address, `position: fixed`, `@import`) had come through the cleaner as it was; it is cleaned
-  with the rest of the sheet, and no element is left inside a style element. The 507 different SVGs of the logo
-  corpora come out exactly as in 1.0.7.
+  with the rest of the sheet, and no element is left inside a style element.
+- **company-logo-finder**: whether a root is of no size (the one place `position: absolute` stays, a hidden sprite
+  sheet) is asked of the clean file, as that is what is written. The source says a size in ways that reading
+  missed: after a child element of a style element, in a `<STYLE>`, with a comment inside a name or before the
+  colon. And a root of no size is one that shows nothing: every place of its `overflow` value clips, with no clip
+  margin, no outline, shadow or filter, no `all`, and no animation of its width or height. The clean file cleaned
+  again is the same file.
+- The 507 different SVGs of the logo corpora come out exactly as in 1.0.7.
 
 ## 1.0.7 (2026-12-20)
 

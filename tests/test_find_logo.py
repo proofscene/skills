@@ -1293,6 +1293,73 @@ def test_a_root_of_no_size_is_one_by_what_applies(svg):
     assert "position" not in text, text
 
 
+NO_SIZE = ('<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"%s>%s<rect width="5000" height="5000" '
+           'fill="#e00"/></svg>')
+PINNED = "position:absolute;top:0;left:0"
+FLOOD = ('<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="5000" height="5000"><feFlood '
+         'flood-color="red"/></filter>')
+
+
+@pytest.mark.parametrize("attributes, inside", [
+    ("", "<style><g/>:root{width:100vw;height:100vh;%s}</style>" % PINNED),
+    ("", "<style><title>t</title>svg{overflow:visible;%s}</style>" % PINNED),
+    ("", "<STYLE>:root{width:100vw;height:100vh;%s}</STYLE>" % PINNED),
+    ("", "<style>svg{wid/**/th:100vw;hei/**/ght:100vh;%s}</style>" % PINNED),
+    ("", "<style>svg{width/**/:100vw;height/**/:100vh;%s}</style>" % PINNED),
+    ("", "<style>svg{overflow/**/:visible;%s}</style>" % PINNED),
+    ("", "<style>svg{overflow:clip visible;%s}</style>" % PINNED),
+    (' style="overflow:hidden visible;%s"' % PINNED, ""),
+    (' overflow="hidden visible" style="%s"' % PINNED, ""),
+    ("", "<style>svg{overflow:clip;overflow-clip-margin:5000px;%s}</style>" % PINNED),
+    (' style="outline:9999px solid red;%s"' % PINNED, ""),
+    ("", "<style>svg{box-shadow:0 0 0 9999px red;%s}</style>" % PINNED),
+    (' style="-webkit-box-shadow:0 0 0 9999px red;%s"' % PINNED, ""),
+    (' style="filter:url(#f);%s"' % PINNED, FLOOD),
+    (' filter="url(#f)" style="%s"' % PINNED, FLOOD),
+    ("", "<style>svg{all:unset;%s}</style>" % PINNED),
+    (' style="%s"' % PINNED, '<set attributeName="width" to="100vw"/><set attributeName="height" to="100vh"/>'),
+    (' style="%s"' % PINNED, '<animate attributeName="width" values="5000;5000" dur="1s" repeatCount="indefinite"/>'
+                             '<animate attributeName="height" values="5000;5000" dur="1s" repeatCount="indefinite"/>'),
+    (' id="r" style="%s"' % PINNED, '<defs><set href="#r" attributeName="width" to="100vw"/><set href="#r" '
+                                    'attributeName="height" to="100vh"/></defs>'),
+], ids=["size-after-a-child", "overflow-after-a-child", "upper-case-style", "comment-in-a-name",
+        "comment-before-the-colon", "overflow-comment-before-the-colon", "overflow-second-place",
+        "overflow-second-place-own-style", "overflow-attribute-second-place", "clip-margin", "outline", "shadow",
+        "prefixed-shadow", "filter", "filter-attribute", "all", "set-size", "animate-size", "set-size-by-href"])
+def test_a_root_of_no_size_is_asked_of_the_clean_file(attributes, inside):
+    """Review of 1.0.8: whether the root is of no size was read from the source, which says a size in ways that
+    reading missed while the clean file wrote it plainly: after an element inside a style element, in a <STYLE>, with
+    a comment inside a name or before the colon. The root kept position:absolute at the size of the page. It is asked
+    of the clean file. And a root of no size is one that shows nothing: an overflow that clips in every place of its
+    value and has no clip margin, no outline, shadow or filter (drawn outside the box whatever its overflow), no all
+    (it takes the size back) and no animation of its width or height."""
+    text = fl.svg_sanitize.sanitize((NO_SIZE % (attributes, inside)).encode())[0].decode()
+    assert "position" not in text, text
+    assert fl.svg_sanitize.sanitize(text.encode())[0].decode() == text, "the clean file cleaned again is the same file"
+
+
+@pytest.mark.parametrize("sprite", [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute">%s</svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden">%s</svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"><style>svg{position:absolute}.a{fill:red}</style>'
+    '%s</svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"><style>svg{position:absolute}<title>t</title>'
+    '.a{fill:red}</style>%s</svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"><STYLE>svg{position:absolute;overflow:hidden clip}'
+    '</STYLE>%s</svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute"><filter id="f">'
+    '<feFlood flood-color="red"/></filter><set attributeName="opacity" to="1"/>%s</svg>',
+], ids=["attributes", "own-style", "sheet", "sheet-in-pieces", "upper-case-style", "filter-and-animation-inside"])
+def test_a_hidden_sprite_sheet_keeps_its_place(sprite):
+    """A sprite sheet of no size keeps position:absolute (it takes no room in the page's text), however its sheet is
+    written, with a filter for its symbols to use and an animation of something other than its size; and the clean
+    file cleaned again is the same file."""
+    symbol = '<symbol id="s" viewBox="0 0 9 9"><path class="a" filter="url(#f)" d="M0 0h9v9H0z"/></symbol>'
+    text = fl.svg_sanitize.sanitize((sprite % symbol).encode())[0].decode()
+    assert "position:absolute" in text, text
+    assert fl.svg_sanitize.sanitize(text.encode())[0].decode() == text
+
+
 def test_a_logo_never_joins_the_page_s_counters_anchors_or_view_transitions():
     """Final review of 1.0.3: svg{counter-increment:sec 40} renumbered the page's next heading and svg{anchor-name}
     took the page's tooltip anchor, by name, whatever selected the logo."""
