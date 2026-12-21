@@ -127,9 +127,10 @@ The skills call the Proofscene API at proofscene.com over HTTPS:
 
 - the company website you ask about (its host name), to find its logo;
 - the proof PDF you send, or its address, to build the 3D proof;
-- the proof link's password, when you set one (in `PROOFSCENE_LINK_PASSWORD`, which keeps it out of the command
-  line): with the request that publishes the link, and to the link's own password form when a retry checks it; the
-  script never prints it, and a follow-up command it prints carries `--password-from-env` in its place;
+- the proof link's password, when you set one (in `PROOFSCENE_LINK_PASSWORD` with `--password-from-env`, which keeps
+  it out of the command line): with the request that publishes the link, and to the link's own password form when a
+  retry checks it; the script never prints it, and a follow-up command it prints carries `--password-from-env` in its
+  place;
 - your API key, in the `Authorization` header only; the scripts never print it or write it to a file.
 
 The logo files download from the addresses the API returns: the company's own website or the public source it names.

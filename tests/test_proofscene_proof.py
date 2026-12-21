@@ -1,4 +1,5 @@
 """proofscene_proof.py against the local mock API (tests/mock_api.py, shapes from tests/fixtures/openapi.json)."""
+import base64
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from conftest import SCRIPTS, SKILLS, Result
+from conftest import SCRIPTS, SKILLS, Result, script_env
 from mock_api import minimal_pdf
 
 FAST = ["--interval", "0.01"]
@@ -183,39 +184,126 @@ def test_two_step_hints_keep_the_link_options(run, api, PDF, tmp_path):
     assert w.code == 0 and is_command(w.json["next_args"], "publish", w.json["job"]["id"], "--slug", "ORDER-8")
 
 
+POWERSHELLS = ("powershell", "pwsh")  # Windows PowerShell 5.1 and PowerShell 7: a printed line runs in both
+
+
+def powershell(name):
+    """powershell.exe or pwsh, to run a printed line in; the test is skipped when this machine has not that one, and
+    fails on a Windows machine that has neither (the PowerShell lines would go unchecked)."""
+    if os.name != "nt":
+        pytest.skip("PowerShell lines are printed on Windows only")
+    exe = shutil.which(name)
+    if exe is None:
+        if not any(shutil.which(n) for n in POWERSHELLS):
+            pytest.fail("no PowerShell on this Windows machine, so its one-line commands are not checked")
+        pytest.skip("no %s on this machine" % name)
+    return exe
+
+
+def powershell_run(exe, script, env=None):
+    """The script run as PowerShell runs what is typed at its prompt (-EncodedCommand: no quoting between)."""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return subprocess.run([exe, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], capture_output=True,
+                          env=env, timeout=300)
+
+
 def shell_for(line_mode):
-    """The shell a printed one-line command is meant for, or None when this machine has none of that kind."""
-    if line_mode == "powershell":
-        exe = shutil.which("pwsh") or shutil.which("powershell")
-        return [exe, "-NoProfile", "-NonInteractive", "-Command"] if exe else None
+    """The shell a printed one-line command is meant for (as the argument list that runs one line), or None."""
+    if line_mode in POWERSHELLS:
+        return [powershell(line_mode)]
     exe = shutil.which("sh")
     if not exe or (os.name == "nt" and "system32" in exe.lower()):  # never WSL
         return None
     return [exe, "-c"]
 
 
-@pytest.mark.parametrize("line_mode", ["posix", "powershell"])
-def test_the_one_line_command_runs_in_its_shell(run, api, PDF, tmp_path, line_mode):
-    # the next line is meant for the shell the script ran in: PowerShell on Windows, sh elsewhere and in Git Bash
-    if line_mode == "powershell" and os.name != "nt":
-        pytest.skip("PowerShell lines are printed on Windows only")
+ONE_LINE_CASES = [("Alder House & Co's \"best\" card", "O'Neil \u2018North\u2019 $HOME `x`"),
+                  ("Two \"\"quoted\"\" words, it's (one) & ends in \\",
+                   "-Caf\u00e9 M\u00fcller \"Co\" 100% %PATH% $env:PATH | \u4e2d"),
+                  ("Harbor Hotel key card", "Harbor Hotel")]
+
+
+@pytest.mark.parametrize("line_mode", ["posix", *POWERSHELLS])
+@pytest.mark.parametrize("title,client", ONE_LINE_CASES, ids=["quotes", "awkward", "plain"])
+def test_the_one_line_command_runs_in_its_shell(run, api, PDF, tmp_path, line_mode, title, client):
+    # the next line is meant for the shell the script ran in: PowerShell on Windows (5.1 and 7 alike), sh elsewhere and
+    # in Git Bash
     shell = shell_for(line_mode)
     if shell is None:
         pytest.skip("no %s shell on this machine" % line_mode)
     env = {"MSYSTEM": "MINGW64" if line_mode == "posix" else ""}
-    title, client, password = "Alder House & Co's \"best\" card", "O'Neil \u2018North\u2019 $HOME `x`", "harbor $1 ;&|"
-    r = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "AH-9", "--title", title, "--client",
-            client, "--password", password, "--no-link-check", *FAST, key="k_warn", base=api.url, env_extra=env)
+    password = "harbor $1 ;&|"
+    r = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "AH-9", "--title=" + title,
+            "--client=" + client, "--password", password, "--no-link-check", *FAST, key="k_warn", base=api.url,
+            env_extra=env)
     assert r.code == 10, r.out
     line = r.json["next"]
-    if line_mode == "powershell":
-        assert line.startswith("& ")
     assert FROM_ENV in line and password not in line
-    p = run_command(shell + [line], "k_warn", api.url, tmp_path, env_extra=dict(env, **{PASSWORD_ENV: password}))
-    assert p.code == 0, line + "\n" + p.out + p.err
-    proof = json.loads(p.out)["proof"]
+    if line_mode == "posix":
+        p = run_command(shell + [line], "k_warn", api.url, tmp_path, env_extra=dict(env, **{PASSWORD_ENV: password}))
+        code, out, err = p.code, p.out, p.err
+    else:
+        assert line.startswith("& ")
+        p = powershell_run(shell[0], line, env=script_env("k_warn", api.url, dict(env, **{PASSWORD_ENV: password})))
+        code, out, err = p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    assert code == 0, line + "\n" + out + err
+    proof = json.loads(out)["proof"]
     assert (proof["slug"], proof["title"], proof["client_name"], proof["protected"]) == ("AH-9", title, client, True)
     assert api.state.passwords[proof["id"]] == password
+
+
+# every awkward value a title, client name or link code can hold, as one argument list each
+SHELL_LINE_CASES = [['Alder "best" card'], ['Two ""double"" quotes'], ["it's \"both\""], ["ends in a backslash\\"],
+                    ['\\"', 'x\\"y\\', '"\\\\'], ["-leading dash", '--title=-x "y"'], ["100%", "%PATH%", '%PATH% "q"'],
+                    ["$env:PATH", '$env:PATH "q"'], ["back`tick", '`"`'], ["a & b", 'a&b"', "a&&b"],
+                    ["a | b", 'a|b"', '"|"'], ["(parens)", '("x")'],
+                    ["Caf\u00e9 M\u00fcller \u2603 \u4e2d \U0001F600", '\u00e9"\u4e2d'],
+                    ["O'Neil \u2018North\u2019", '\u201ccurly\u201d "x"', '3.5\u201d "card"'], ["", "after an empty one"],
+                    ["tab\there\\"], ['line\nbreak "q"'], ["plain", "words", "only"]]
+
+
+@pytest.fixture(scope="module")
+def spaced_paths(tmp_path_factory):
+    """A receiver script that prints the arguments it was given (json.dumps(sys.argv[1:])), in a folder whose name has
+    spaces and parentheses, and a Python whose path has them too (a venv there)."""
+    folder = tmp_path_factory.mktemp("one line") / "a folder (1)"
+    folder.mkdir()
+    receiver = folder / "receiver script.py"
+    receiver.write_text("import json, sys\nsys.stdout.write(json.dumps(sys.argv[1:]) + '\\n')\n", encoding="utf-8")
+    python = sys.executable
+    if os.name == "nt":
+        venv = folder / "python env"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True,
+                       timeout=300)
+        python = str(venv / "Scripts" / "python.exe")
+    return python, str(receiver)
+
+
+@pytest.mark.parametrize("shell", POWERSHELLS)
+def test_the_powershell_line_passes_every_argument_as_it_is(shell, spaced_paths, monkeypatch):
+    """Windows PowerShell 5.1 passes a value holding a double quote to a program without it (Alder "best" card reached
+    Python as Alder best card), and PowerShell 7 splits the text after --% at every space. The line printed for
+    PowerShell gives the program exactly the arguments listed, in both, with the program and script paths holding
+    spaces too, and leaves the session's own argument passing as it was."""
+    exe = powershell(shell)
+    from conftest import load
+
+    pp = load("proofscene_proof")
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    lines, wanted = [], []
+    for python, receiver in ((sys.executable, spaced_paths[1]), spaced_paths):
+        for case in SHELL_LINE_CASES:
+            lines.append(pp.shell_line([python, receiver, "publish", *case]))
+            wanted.append(["publish", *case])
+    p = powershell_run(exe, "\n".join(lines + ["ConvertTo-Json -Compress @(\"$PSNativeCommandArgumentPassing\")"]))
+    got = [json.loads(x) for x in p.stdout.decode("ascii").splitlines() if x.strip()]
+    if got[:-1] != wanted:  # (each line on its own, to name the ones that are wrong)
+        wrong = [(line, want, powershell_run(exe, line).stdout.decode("ascii", "replace").strip())
+                 for line, want in zip(lines, wanted)]
+        wrong = [w for w in wrong if w[2] != json.dumps(w[1])]
+        pytest.fail("\n".join("%s\n  wanted %s\n  got    %s" % (ascii(a), ascii(b), ascii(c)) for a, b, c in wrong)
+                    or p.stderr.decode("utf-8", "replace"))
+    assert got[-1] != ["Legacy"], "the line changed how the session passes arguments"
 
 
 def test_reading_failure_explained(run, api, PDF):
@@ -1432,12 +1520,13 @@ def test_the_error_table_gives_each_error_its_own_exit():
         for status in statuses:
             assert pp.EXIT[pp.STATUS_EXIT[int(status)]] == int(code), (first, code)
         if not statuses:
-            assert first in ("`password_untried`", "`password_unconfirmed`", "`link_password_missing`"), first
+            assert first in ("`password_untried`", "`password_unconfirmed`", "`link_password_missing`",
+                             "`password_conflict`"), first
         if "502" in first:
             assert "password" not in meaning, meaning
     own = {first: int(code) for first, _, code in rows}
     assert own["`password_untried`"] == pp.EXIT["server"] and own["`password_unconfirmed`"] == pp.EXIT["conflict"]
-    assert own["`link_password_missing`"] == pp.EXIT["no_password"]
+    assert own["`link_password_missing`"] == pp.EXIT["no_password"] and own["`password_conflict`"] == pp.EXIT["input"]
     assert set(pp.STATUS_EXIT) <= {int(s) for first, _, _ in rows for s in re.findall(r"\b([1-5]\d\d)\b", first)}
 
 
@@ -1450,15 +1539,16 @@ FROM_ENV = "--password-from-env"
 
 
 class Runs:
-    """One scenario's runs, the link's password given one way: as --password, or in PROOFSCENE_LINK_PASSWORD. Each
-    run is kept with the exit it ends with and its follow-ups (next, then, fix) that need the password."""
+    """One scenario's runs, the link's password given one way: as --password, or in PROOFSCENE_LINK_PASSWORD with
+    --password-from-env. Each run is kept with the exit it ends with and its follow-ups (next, then, fix) that need
+    the password."""
 
     def __init__(self, run, api, odd_api, pdf, how):
         self.run, self.api, self.odd_api, self.pdf, self.how = run, api, odd_api, pdf, how
         self.seen = []
 
     def __call__(self, label, *args, key="k_ok", base=None, code=0, follow=(), password=True):
-        extra = ["--password", SECRET] if password and self.how == "option" else []
+        extra = (["--password", SECRET] if self.how == "option" else [FROM_ENV]) if password else []
         env = {PASSWORD_ENV: SECRET} if password and self.how == "variable" else {}
         r = self.run("proofscene_proof", *args, *extra, key=key, base=self.api.url if base is None else base,
                      env_extra=env)
@@ -1529,7 +1619,7 @@ def refusals(s):
     s("publish, not ready", "publish", job.json["job"]["id"], key="k_notready", code=11)
     s("no key", "send", "--file", s.pdf, "--publish", key=None, code=3)
     # (argparse echoes an option a command does not take, its value included)
-    s("an option get does not take", "get", "prf_x", code=2 if s.how == "option" else 12)
+    s("an option get does not take", "get", "prf_x", code=2)
     if s.how == "option":
         s("an abbreviated --password", "send", "--file", s.pdf, "--passw=" + SECRET, password=False, code=2)
 
@@ -1544,9 +1634,10 @@ def remove_password(s):
 @pytest.mark.parametrize("scenario", [two_steps, send_publish, stops_while_following, retries, reserves, refusals,
                                       remove_password], ids=lambda f: f.__name__.replace("_", " "))
 def test_the_link_password_is_never_printed(run, api, odd_api, PDF, how, scenario):
-    """Given as --password or in PROOFSCENE_LINK_PASSWORD, the link's password is in nothing the script prints, on
-    stdout or stderr, in any command and on any exit. A follow-up that needs it carries --password-from-env instead
-    and names the variable in its own field (next_env, then_env, fix_env), with env_message saying to set it."""
+    """Given as --password or in PROOFSCENE_LINK_PASSWORD with --password-from-env, the link's password is in nothing
+    the script prints, on stdout or stderr, in any command and on any exit. A follow-up that needs it carries
+    --password-from-env instead and names the variable in its own field (next_env, then_env, fix_env), with
+    env_message saying to set it."""
     s = Runs(run, api, odd_api, PDF, how)
     scenario(s)
     for label, r, _, _ in s.seen:
@@ -1564,6 +1655,67 @@ def publish_bodies(api):
     return [json.loads(b) for m, p, _, b in api.state.requests if m == "POST" and p.endswith("/publish")]
 
 
+# ---------------------------------------------------------------- no form of the password in an argument error
+# (argparse repeats a value as written, through repr() as in "invalid choice: 'Sec\\ret'", or as the script's own types
+# word it; each password holds Qz7 and Wv9k, which no message, usage line or escape of them contains otherwise)
+
+AWKWARD_PASSWORDS = ["Qz7\\Wv9k", "Qz7'Wv\"9k", "Qz7\tWv9k", "Qz7\nWv9k", "Qz7\u00e9Wv9k\u2603\u4e2d", "-Qz7Wv9k",
+                     "Qz7%sWv9k%(prog)s", "Qz7=Wv9k", "Qz7 Wv9k", "Qz7\\'\u00e9\"Wv9k\\", "--Qz7Wv9k"]
+
+
+def refused_argument_lists(p):
+    """Every way of writing the password p into an argument list that argparse refuses, for every command."""
+    lists = [["--password", p, "send", "--file", "x.pdf"], ["--password=" + p, "send", "--file", "x.pdf"],
+             ["--timeout", p, "me", "--password", p], ["--password", p], ["--password-from-env=" + p, "me"]]
+    for command, job in (("send", []), ("wait", ["stj_1"]), ("publish", ["stj_1"]), ("reserve", [])):
+        lists += [[command, *job, "--password", p, "--bogus"], [command, *job, "--password=" + p, "extra", "words"],
+                  [command, *job, "--passw=" + p], [command, *job, "--passw", p],
+                  [command, *job, "--password-from-env=" + p], [command, *job, "--password-f=" + p],
+                  [command, *job, "--password-from-env", p], [command, *job, "--password", p, "--title"],
+                  [command, *job, "--password", p, "--slug", "x", "--password"]]
+    lists += [["send", "--password", p, "--wait-timeout", p], ["send", "--password", p, "--interval", p],
+              ["wait", "--password", p, "--wait-timeout", p, "stj_1"], ["publish", "--password", p],
+              ["list", "--password", p, "--limit", p], ["get", "--password", p]]
+    for command, proof in (("me", []), ("get", ["prf_1"]), ("list", [])):
+        lists += [[command, *proof, "--password", p], [command, *proof, "--password=" + p],
+                  [command, *proof, "--password-from-env", p]]
+    return lists
+
+
+@pytest.mark.parametrize("password", AWKWARD_PASSWORDS, ids=ascii)
+def test_no_form_of_the_password_is_in_an_argument_error(password, monkeypatch, capsys, tmp_path):
+    """An argument error never repeats the link's password, however argparse writes the value: as given, through
+    repr() (a backslash or a tab doubled, quotes escaped), through ascii(), or after an = it splits off."""
+    from conftest import load
+
+    pp = load("proofscene_proof")
+    for name in [n for n in os.environ if n.startswith("PROOFSCENE_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.chdir(tmp_path)
+    for argv in refused_argument_lists(password):
+        with pytest.raises(SystemExit) as stop:
+            pp.main(argv)
+        out, err = capsys.readouterr()
+        assert stop.value.code == 2 and "error:" in err, (argv, out, err)
+        assert "Qz7" not in out + err and "Wv9k" not in out + err, (argv, err)
+
+
+@pytest.mark.parametrize("password", AWKWARD_PASSWORDS, ids=ascii)
+def test_no_form_of_the_password_reaches_the_terminal(password):
+    """The same, run as a program: what reaches stdout and stderr, in the console's own encoding (a character it
+    cannot write comes out escaped), holds no part of the password, on an argument error, a password given two ways
+    that differ (exit 2) or --password-from-env without the variable (exit 15)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PROOFSCENE_")}
+    runs = [(["--password", password, "send"], {}), (["send", "--password", password, "--wait-timeout", password], {}),
+            (["send", "--passw=" + password], {}), (["me", "--password", password], {}),
+            (["send", "--file", "x.pdf", "--password=" + password, FROM_ENV], {PASSWORD_ENV: "Wv9k-" + password}),
+            (["send", "--file", "x.pdf", "--password=" + password, FROM_ENV], {})]
+    for argv, extra in runs:
+        p = subprocess.run([sys.executable, SCRIPT] + argv, capture_output=True, env=dict(env, **extra), timeout=60)
+        assert p.returncode in (2, 15), (argv, p.stdout, p.stderr)
+        assert b"Qz7" not in p.stdout + p.stderr and b"Wv9k" not in p.stdout + p.stderr, (argv, p.stdout, p.stderr)
+
+
 def test_a_follow_up_without_the_variable_sends_and_publishes_nothing(run, api, PDF, tmp_path):
     """The property that matters most: a printed follow-up never puts the client's link live without its password
     because the password was left out of the command. Run without PROOFSCENE_LINK_PASSWORD, or with it empty, it
@@ -1571,17 +1723,17 @@ def test_a_follow_up_without_the_variable_sends_and_publishes_nothing(run, api, 
     env = {PASSWORD_ENV: SECRET}
     pid = run("proofscene_proof", "reserve", "--slug", "ORDER-6001", key="k_warn", base=api.url).json["proof"]["id"]
     warned = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--title", "Order 6001",
-                 *FAST, key="k_warn", base=api.url, env_extra=env)
+                 FROM_ENV, *FAST, key="k_warn", base=api.url, env_extra=env)
     assert warned.code == 10, warned.out
     slow = run("proofscene_proof", "send", "--file", PDF, "--slug", "ORDER-6002", "--publish", "--password", SECRET,
                "--wait-timeout", "0.3", *FAST, key="k_slow", base=api.url)
     assert slow.code == 9, slow.out
     live = run("proofscene_proof", "reserve", "--slug", "ORDER-6003", key="k_ok", base=api.url).json["proof"]["id"]
-    first = run("proofscene_proof", "send", "--file", PDF, "--proof-id", live, "--publish", *FAST, key="k_ok",
+    first = run("proofscene_proof", "send", "--file", PDF, "--proof-id", live, "--publish", FROM_ENV, *FAST, key="k_ok",
                 base=api.url, env_extra=env)
     api.state.viewer_down = True
     untried = run("proofscene_proof", "send", "--file", PDF, "--proof-id", live, "--publish", "--expect-sha256",
-                  first.json["sha256"], *FAST, key="k_ok", base=api.url, env_extra=env)
+                  first.json["sha256"], FROM_ENV, *FAST, key="k_ok", base=api.url, env_extra=env)
     assert untried.code == 14, untried.out
     follow_ups = [(warned.json["next_args"], "k_warn"), (slow.json["next_args"], "k_slow"),
                   (slow.json["then_args"], "k_slow"), (untried.json["next_args"], "k_ok")]
@@ -1602,8 +1754,8 @@ def test_a_follow_up_with_the_variable_ends_where_the_original_command_would_hav
     what the first command asked for: the reserved link, its title and client name, and the password itself (what the
     API received, and what the link's own form opens with)."""
     env = {PASSWORD_ENV: SECRET}
-    for n, how in enumerate((["--password", SECRET], [])):
-        given = {} if how else env
+    for n, how in enumerate((["--password", SECRET], [FROM_ENV])):
+        given = {} if how[0] == "--password" else env
         pid = run("proofscene_proof", "reserve", "--slug", "ORDER-610%d" % n, key="k_warn", base=api.url)
         pid = pid.json["proof"]["id"]
         warned = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *LINK[:4], *how,
@@ -1616,20 +1768,20 @@ def test_a_follow_up_with_the_variable_ends_where_the_original_command_would_hav
                                            "password": SECRET}
         assert api.state.passwords[pid] == SECRET and SECRET not in done.out + done.err
     # a reading that outlasts its wait: the printed wait, then what it prints, run with the variable
-    first = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "CG6201", *LINK[:4],
+    first = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "CG6201", *LINK[:4], FROM_ENV,
                 "--wait-timeout", "0.05", "--interval", "1", key="k_late", base=api.url, env_extra=env)
     assert first.code == 9 and FROM_ENV in first.json["next_args"], first.out
     done = follow_waits(first, "k_late", api.url, tmp_path, env_extra=env)
     assert done.code == 0 and published_as_sent(done.json["proof"], "--slug", "CG6201"), done.out + done.err
     assert api.state.passwords[done.json["proof"]["id"]] == SECRET
-    # the same command again (password_untried): the variable alone gave the password, the command names it
+    # the same command again (password_untried): the command names the variable where it was given
     pid = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url).json["proof"]["id"]
-    s = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *FAST, key="k_ok", base=api.url,
-            env_extra=env)
+    s = run("proofscene_proof", "send", FROM_ENV, "--file", PDF, "--proof-id", pid, "--publish", *FAST, key="k_ok",
+            base=api.url, env_extra=env)
     assert s.code == 0 and api.state.passwords[pid] == SECRET, s.out
     api.state.viewer_down = True
     again = ["send", "--file", PDF, "--proof-id", pid, "--publish", "--expect-sha256", s.json["sha256"], *FAST]
-    untried = run("proofscene_proof", *again, key="k_ok", base=api.url, env_extra=env)
+    untried = run("proofscene_proof", "send", FROM_ENV, *again[1:], key="k_ok", base=api.url, env_extra=env)
     assert untried.code == 14 and is_command(untried.json["next_args"], "send", FROM_ENV, *again[1:]), untried.out
     # (an abbreviation of --password-from-env comes back written out, so next_env names the variable)
     short = run("proofscene_proof", "send", "--password-fr", *again[1:], key="k_ok", base=api.url, env_extra=env)
@@ -1641,8 +1793,8 @@ def test_a_follow_up_with_the_variable_ends_where_the_original_command_would_hav
     assert password_tries(api)[-1][1] == "password=" + SECRET
     # reserve's fix for the same order with other settings: the proof goes on the link with them and the password
     run("proofscene_proof", "reserve", "--slug", "R-6301", "--title", "Order 6301", key="k_ok", base=api.url)
-    r = run("proofscene_proof", "reserve", "--slug", "R-6301", "--title", "Order 6301 v2", key="k_ok", base=api.url,
-            env_extra=env)
+    r = run("proofscene_proof", "reserve", "--slug", "R-6301", "--title", "Order 6301 v2", FROM_ENV, key="k_ok",
+            base=api.url, env_extra=env)
     assert r.code == 11 and r.json["fix_env"] == [PASSWORD_ENV], r.out
     fix = [PDF if a == "<proof.pdf>" else a for a in r.json["fix_args"]] + FAST
     done = run_command(fix, "k_ok", api.url, tmp_path, env_extra=env)
@@ -1651,13 +1803,13 @@ def test_a_follow_up_with_the_variable_ends_where_the_original_command_would_hav
 
 
 def test_the_password_given_both_ways_must_be_the_same(run, api, PDF):
-    """--password and PROOFSCENE_LINK_PASSWORD that differ: an input error (exit 2) before anything is sent, neither
-    value printed. Given both ways alike, the link gets it."""
+    """--password, and --password-from-env with a PROOFSCENE_LINK_PASSWORD that differs: an input error (exit 2)
+    before anything is sent, neither value printed. Given both ways alike, the link gets it."""
     other = "0ther-Pass-55"
     env = {PASSWORD_ENV: SECRET}
     for args in (["send", "--file", PDF, "--publish", *FAST], ["wait", "stj_6401", "--publish", *FAST],
                  ["publish", "stj_6401"], ["reserve", "--slug", "R-6401"]):
-        for flags in (["--password", other], ["--password=" + other, FROM_ENV]):
+        for flags in (["--password", other, FROM_ENV], ["--password=" + other, "--password-fr"]):
             r = run("proofscene_proof", *args, *flags, key="k_ok", base=api.url, env_extra=env)
             assert r.code == 2 and r.json["error"] == "password_conflict", (args, flags, r.out + r.err)
             assert SECRET not in r.out + r.err and other not in r.out + r.err
@@ -1670,8 +1822,9 @@ def test_the_password_given_both_ways_must_be_the_same(run, api, PDF):
 
 
 def test_remove_password_takes_no_password_and_needs_no_variable(run, api, PDF, tmp_path):
-    """--remove-password keeps its behaviour: the link's password goes off, PROOFSCENE_LINK_PASSWORD is not read, and
-    its follow-up (publish ... --remove-password --yes) runs with no variable."""
+    """--remove-password wins over every other way of giving a password: the link's password goes off,
+    PROOFSCENE_LINK_PASSWORD is not read (with --password-from-env too, and without the variable that is no exit 15),
+    and its follow-up (publish ... --remove-password --yes) runs with no variable."""
     job = run("proofscene_proof", "send", "--file", PDF, key="k_warn", base=api.url).json["job"]["id"]
     run("proofscene_proof", "wait", job, *FAST, key="k_warn", base=api.url)
     r = run("proofscene_proof", "publish", job, "--remove-password", key="k_warn", base=api.url,
@@ -1681,6 +1834,51 @@ def test_remove_password_takes_no_password_and_needs_no_variable(run, api, PDF, 
     done = run_command(r.json["next_args"], "k_warn", api.url, tmp_path)
     assert done.code == 0 and done.json["proof"]["protected"] is False, done.out + done.err
     assert publish_bodies(api)[-1] == {"password": None}
+    for env in ({}, {PASSWORD_ENV: ""}, {PASSWORD_ENV: SECRET}):
+        fresh = run("proofscene_proof", "send", "--file", PDF, key="k_ok", base=api.url).json["job"]["id"]
+        for command in (["wait", fresh, "--publish", *FAST], ["publish", fresh]):
+            before = len(publish_bodies(api))
+            r = run("proofscene_proof", *command, "--remove-password", FROM_ENV, key="k_ok", base=api.url,
+                    env_extra=env)
+            assert r.code == 0 and r.json["proof"]["protected"] is False, (command, env, r.out + r.err)
+            assert publish_bodies(api)[before:] == [{"password": None}] and SECRET not in r.out + r.err
+
+
+def test_the_variable_is_read_only_with_password_from_env(run, api, PDF, tmp_path):
+    """PROOFSCENE_LINK_PASSWORD is read only when the command carries --password-from-env. A variable left set from an
+    earlier order (a PowerShell session keeps it) never goes with a command that does not ask for it: reserve, send,
+    wait and publish put no password on the link, a retry of a link without a password is still exit 0, and no
+    follow-up names the variable; --password beside it is taken alone (no password_conflict)."""
+    stale = {PASSWORD_ENV: "earlier-0rder-77"}
+    first = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url, env_extra=stale)
+    again = run("proofscene_proof", "reserve", *ORDER, key="k_ok", base=api.url, env_extra=stale)
+    assert first.code == 0 and first.json["proof"]["protected"] is False, first.out
+    assert again.code == 0 and again.json["reused"] is True and "differs" not in again.json, again.out
+    reserved = [json.loads(b) for m, p, _, b in api.state.requests if m == "POST" and p == "/api/v1/proofs"]
+    assert len(reserved) == 2 and not any("password" in b for b in reserved)
+    pid = first.json["proof"]["id"]
+    sent = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", *FAST, key="k_ok",
+               base=api.url, env_extra=stale)
+    assert sent.code == 0 and sent.json["proof"]["protected"] is False, sent.out
+    retry = run("proofscene_proof", "send", "--file", PDF, "--proof-id", pid, "--publish", "--expect-sha256",
+                sent.json["sha256"], *FAST, key="k_ok", base=api.url, env_extra=stale)
+    assert retry.code == 0 and retry.json["already_attached"] is True and "password_opens" not in retry.json, retry.out
+    # two steps, and their printed commands run with the variable still set
+    two = run("proofscene_proof", "send", "--file", PDF, "--slug", "CG7002", key="k_warn", base=api.url,
+              env_extra=stale)
+    assert two.code == 0 and FROM_ENV not in two.json["next_args"] + two.json["then_args"], two.out
+    assert "next_env" not in two.json and "then_env" not in two.json
+    waited = run_command(two.json["next_args"] + ["--publish"] + FAST, "k_warn", api.url, tmp_path, env_extra=stale)
+    assert waited.code == 10 and FROM_ENV not in waited.json["next_args"], waited.out
+    done = run_command(waited.json["next_args"], "k_warn", api.url, tmp_path, env_extra=stale)
+    assert done.code == 0 and done.json["proof"]["protected"] is False, done.out + done.err
+    assert all("password" not in b for b in publish_bodies(api)), publish_bodies(api)
+    assert not api.state.passwords and not password_tries(api)
+    # --password with another value in the variable: the option alone, no conflict
+    own = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "CG7003", "--password", SECRET, *FAST,
+              key="k_ok", base=api.url, env_extra=stale)
+    assert own.code == 0 and publish_bodies(api)[-1]["password"] == SECRET, own.out
+    assert "earlier-0rder-77" not in own.out + own.err and SECRET not in own.out + own.err
 
 
 def test_a_value_that_starts_with_a_dash_stays_a_value_in_the_printed_commands(run, api, PDF, tmp_path):
@@ -1737,10 +1935,10 @@ def test_the_password_never_goes_with_the_upload(run, api, PDF):
     link is reserved with it, and named in proof_id). The script asks for no publish at upload: send --publish sends
     the PDF alone, follows the reading, then publishes with the password (or onto the link reserved with it)."""
     env = {PASSWORD_ENV: SECRET}
-    by_file = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "ORDER-8201", *FAST, key="k_ok",
-                  base=api.url, env_extra=env)
+    by_file = run("proofscene_proof", "send", "--file", PDF, "--publish", "--slug", "ORDER-8201", FROM_ENV, *FAST,
+                  key="k_ok", base=api.url, env_extra=env)
     by_url = run("proofscene_proof", "send", "--url", "https://files.example-print.com/ORDER-8202.pdf", "--publish",
-                 "--slug", "ORDER-8202", *FAST, key="k_ok", base=api.url, env_extra=env)
+                 "--slug", "ORDER-8202", FROM_ENV, *FAST, key="k_ok", base=api.url, env_extra=env)
     assert by_file.code == 0 and by_url.code == 0, by_file.out + by_url.out
     uploads = [(h, b) for m, p, h, b in api.state.requests if m == "POST" and p == "/api/v1/jobs"]
     assert len(uploads) == 2 and uploads[0][1].startswith(b"%PDF-")
@@ -1764,7 +1962,7 @@ def test_the_password_never_goes_with_the_upload(run, api, PDF):
 
 def test_a_password_needs_reserved_link_answer_is_explained(run, odd_api, PDF):
     odd_api.handler.routes = {("POST", "/api/v1/jobs"): (400, b'{"error": "password_needs_reserved_link"}')}
-    r = run("proofscene_proof", "send", "--file", PDF, "--publish", key="k_ok", base=odd_api.url,
+    r = run("proofscene_proof", "send", "--file", PDF, "--publish", FROM_ENV, key="k_ok", base=odd_api.url,
             env_extra={PASSWORD_ENV: SECRET})
     assert r.code == 13 and r.json["error"] == "password_needs_reserved_link", r.out + r.err
     assert "reserve" in r.json["message"] and "--proof-id" in r.json["message"] and SECRET not in r.out + r.err
@@ -1780,12 +1978,12 @@ def test_a_job_published_onto_another_link_than_its_own_is_refused(run, api, PDF
     job = run("proofscene_proof", "send", "--file", PDF, "--proof-id", own, key="k_ok", base=api.url).json["job"]["id"]
     assert run("proofscene_proof", "wait", job, *FAST, key="k_ok", base=api.url).code == 0
     for command in (["publish", job, "--proof-id", other], ["wait", job, "--publish", "--proof-id", other, *FAST]):
-        r = run("proofscene_proof", *command, key="k_ok", base=api.url, env_extra=env)
+        r = run("proofscene_proof", *command, FROM_ENV, key="k_ok", base=api.url, env_extra=env)
         assert r.code == 11 and r.json["error"] == "job_has_link", (command, r.out + r.err)
         assert r.json["proof"]["id"] == own and "next" not in r.json and SECRET not in r.out + r.err
         assert "--proof-id %s" % own in r.json["message"] and "send" in r.json["message"], r.json["message"]
     assert not any(api.state.proofs[p]["settings"] for p in (own, other)) and not api.state.jobs[job]["published"]
-    done = run("proofscene_proof", "publish", job, "--proof-id", own, key="k_ok", base=api.url, env_extra=env)
+    done = run("proofscene_proof", "publish", job, "--proof-id", own, FROM_ENV, key="k_ok", base=api.url, env_extra=env)
     assert done.code == 0 and done.json["proof"]["id"] == own and api.state.passwords[own] == SECRET, done.out
 
 

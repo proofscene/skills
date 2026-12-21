@@ -2,16 +2,24 @@
 
 ## 1.0.7 (2026-12-20)
 
-- **print-proof-to-3d**: the link's password is never printed. It is given in `PROOFSCENE_LINK_PASSWORD`, which
-  keeps it out of the command line and the process list (`--password` works as before; both given and different is
-  exit 2, `password_conflict`). No answer, message or error carries it, in any command and on any exit: a follow-up
-  command (`next`, `then`, `fix` and their `_args`, the same command again included) carries `--password-from-env`
-  in its place, and `next_env` (`then_env`, `fix_env`) names the variable to set before running it. A command with
-  `--password-from-env` runs only with `PROOFSCENE_LINK_PASSWORD` set: without it, or with it empty, it stops with
-  exit 15 (`link_password_missing`) before anything is sent, so a retry never puts the client's link live without
-  its password. Run with the variable set, each follow-up ends where the first command would have.
+- **print-proof-to-3d**: the link's password is never printed. It is given in `PROOFSCENE_LINK_PASSWORD` with
+  `--password-from-env`, which keeps it out of the command line and the process list (`--password` works as before).
+  The variable is read only with `--password-from-env`, so a value left set from an earlier order (a PowerShell
+  session keeps it) never goes with another order's link; `--password` and a variable that differs is exit 2
+  (`password_conflict`), and `--remove-password` takes the password off and reads neither. No answer, message or
+  error carries it, in any command and on any exit, argument errors included (argparse repeats a value it refuses
+  as written or escaped; every such form is removed): a follow-up command (`next`, `then`, `fix` and their `_args`,
+  the same command again included) carries `--password-from-env` in its place, and `next_env` (`then_env`,
+  `fix_env`) names the variable to set before running it. A command with `--password-from-env` runs only with
+  `PROOFSCENE_LINK_PASSWORD` set: without it, or with it empty, it stops with exit 15 (`link_password_missing`)
+  before anything is sent, so a retry never puts the client's link live without its password. Run with the variable
+  set, each follow-up ends where the first command would have.
 - **print-proof-to-3d**: a title or client name that starts with a dash is printed as `--title=-...` in a follow-up
   command, so the command runs as printed.
+- **print-proof-to-3d**: the one-line `next` for PowerShell runs as printed in Windows PowerShell 5.1 and in
+  PowerShell 7 alike. A value holding a double quote (`Alder "best" card`), an empty value, or one with a space that
+  ends in a backslash reaches the script as it is: the line gives it quoted for the Windows C runtime and runs that one
+  command with PowerShell's `Legacy` argument passing, in a script block, so the session keeps its own setting.
 - **print-proof-to-3d**: the answers API 1.1.0 describes each have a plain message: `job_has_link` (exit 11, publish
   named another link than the job's own; the answer carries that link as `proof` and its `--proof-id`), `bad_json`
   and `password_needs_reserved_link` (exit 13). A password never goes with the upload: it goes with the publish, or

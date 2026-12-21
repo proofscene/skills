@@ -69,14 +69,14 @@ Two **HTTP Request** nodes with a Header Auth credential (`Authorization` = `Bea
 python3 scripts/proofscene_proof.py reserve --slug ORDER-1042 --title "Order 1042 key cards" --client "Harbor Hotel" \
   --product-type "Key cards"
 # 2. send when prepress exports the proof (a retry never makes a second link), the password in PROOFSCENE_LINK_PASSWORD
-python3 scripts/proofscene_proof.py send --file exports/ORDER-1042.pdf --proof-id prf_8c1e2f9a7b --publish
+python3 scripts/proofscene_proof.py send --file ORDER-1042.pdf --proof-id prf_8c1e2f9a7b --publish --password-from-env
 ```
 
 A proof that reads cleanly goes live on the reserved link. When the reading has warnings, the script stops with exit
-code 10 and prints them with a `next` command: route the warnings to the person who approves proofs (an email, a
-ticket, a dashboard task), and run that command, which adds `--yes`, once they confirm. `next_args` holds the same
-command as a complete argument list (Python, the script, the arguments), ready for `subprocess.run(next_args)`.
-Its password is `--password-from-env`: set `PROOFSCENE_LINK_PASSWORD` (`next_env`) first; without it, exit 15.
+code 10 and prints them with a `next` command: route the warnings to the person who approves proofs (an email, a ticket,
+a dashboard task), and run that command, which adds `--yes`, once they confirm. `next_args` holds the same command as a
+complete argument list, ready for `subprocess.run(next_args)`. Its password is `--password-from-env`, the only way the
+variable is read: set `PROOFSCENE_LINK_PASSWORD` (`next_env`) first; without it, exit 15.
 
 Store each send's JSON with the order. A send that stopped (a reading longer than `--wait-timeout`, a dropped
 connection) prints a `next` command with every option of the send that picks the reading up and publishes it. Every

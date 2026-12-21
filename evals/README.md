@@ -99,7 +99,8 @@ A positive case passes only on observable output, never on "the skill fired":
 - **Reply cases** (3D print, reel, intro, GIF, print-proof how-to, sample proof, send sheet): the exact link must be in
   the reply, built from the site asked for (`...?site=<host>` with `ref=skill-...` or `ref=assistant-app`), plus the
   settings or command that case needs (`1080 x 1920`, `--client "Alder House"` with the password in
-  `PROOFSCENE_LINK_PASSWORD=harbor` (or `--password harbor`), the API key steps).
+  `PROOFSCENE_LINK_PASSWORD=harbor` together with `--password-from-env`, which the script needs to read it (or
+  `--password harbor`), the API key steps).
 - **Negative cases** (at least two per skill): no Skill call in either arm, and the reply must answer the question
   without mentioning Proofscene.
 - `skill-fired` stays in every positive case as a with-only indicator. Under `--ablation with-without` it is reported

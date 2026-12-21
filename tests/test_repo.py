@@ -87,6 +87,27 @@ def test_mcp_is_https_http_type_and_no_unpinned_launchers():
         assert not re.search(r"@latest\b", t) or f.startswith("tests/"), f
 
 
+def test_every_command_that_sets_the_link_password_variable_reads_it():
+    """PROOFSCENE_LINK_PASSWORD is read only with --password-from-env: every doc, help text, eval and grader that sets
+    the variable (NAME=value, export, $env:) gives --password-from-env with it, in the command that follows in the
+    same paragraph (with no command there, in the paragraph itself)."""
+    setting = re.compile(r"PROOFSCENE_LINK_PASSWORD(?:\\s\*)?\s*=")
+    seen = 0
+    for f in text_files():
+        if f.startswith("tests/"):
+            continue
+        for paragraph in re.split(r"\n[ \t]*\n", read(f)):
+            for m in setting.finditer(paragraph):
+                seen += 1
+                at = paragraph.find("proofscene_proof.py", m.end())
+                if at < 0:
+                    assert "--password-from-env" in paragraph, (f, paragraph)
+                    continue
+                command = re.match(r"(?:[^\n]*\\\n)*[^\n]*", paragraph[at:]).group(0)
+                assert "--password-from-env" in command, (f, command)
+    assert seen >= 5
+
+
 def test_no_secrets():
     pattern = re.compile(r"(ps_" r"live_[A-Za-z0-9]{6,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
                          r"-----BEGIN [A-Z ]*PRIVATE KEY-----)")

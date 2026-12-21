@@ -14,13 +14,15 @@ Commands:
 
 Reads the API key from PROOFSCENE_API_KEY (the environment, else a `.env` file in the current folder) and sends it
 only to proofscene.com. Never prints or writes the key, nor anything shaped like a Proofscene key.
-Reads the link's password from PROOFSCENE_LINK_PASSWORD (or --password) and sends it only with the request that
-publishes or reserves the link, and to the link's own password form when a retry tries it. Never prints it: a
-follow-up command carries --password-from-env in its place, which runs only with PROOFSCENE_LINK_PASSWORD set (without
-it, exit 15 and nothing sent), so a retry never puts the link live without its password.
+Takes the link's password from --password, or from PROOFSCENE_LINK_PASSWORD with --password-from-env (the variable is
+read only then, so one left set from an earlier order never goes with another order's link), and sends it only with
+the request that publishes or reserves the link, and to the link's own password form when a retry tries it. Never
+prints it, argument errors included: a follow-up command carries --password-from-env in its place, which runs only with
+PROOFSCENE_LINK_PASSWORD set (without it, exit 15 and nothing sent), so a retry never puts the link live without its
+password.
 Every follow-up command it prints is complete: "next_args" is the whole argument list (this Python, this script, the
 arguments), ready to run as it is, with PROOFSCENE_LINK_PASSWORD set to the link's password when "next_env" names it;
-"next" is the same command as one line for the shell.
+"next" is the same command as one line for the shell (on Windows for PowerShell, 5.1 and 7 alike).
 Python 3.9+ standard library only.
 """
 import argparse
@@ -65,8 +67,8 @@ EPILOG = """exit codes:
    0  done
    1  network or unexpected error, or an answer that is not what the Proofscene API sends (bad_answer)
    2  bad arguments (a wait or timeout that is not a number of seconds above 0, an address Proofscene does not
-      fetch, --password and PROOFSCENE_LINK_PASSWORD that differ: password_conflict), a missing file or not a PDF
-      (checked before any upload)
+      fetch, --password and a PROOFSCENE_LINK_PASSWORD read with --password-from-env that differ:
+      password_conflict), a missing file or not a PDF (checked before any upload)
    3  no key in PROOFSCENE_API_KEY (or .env): the JSON carries the how-it-works and demo links
    4  401: the key is missing or not valid, or it holds spaces or line breaks (bad_key_format)
    5  403 verify_required: the key's owner must verify their email address
@@ -85,7 +87,7 @@ EPILOG = """exit codes:
       password, or by a link with a password that is not live yet, or whose title and client name this request
       leaves out ("differs" and "fix"); password_unconfirmed when the live link answers its password form in a way
       this script does not read: open the link and enter the password, and once it opens the proof run the same
-      command without the password (no --password or --password-from-env, PROOFSCENE_LINK_PASSWORD unset)
+      command without the password (no --password or --password-from-env)
   12  404 not found
   13  400, 411, 415 or 422 refused (the message says why)
   14  502, 503 or 504: try again in a minute; or a password that could not be tried on the live link just then (no
@@ -97,7 +99,8 @@ EPILOG = """exit codes:
 examples:
   python3 proofscene_proof.py me
   export PROOFSCENE_LINK_PASSWORD=harbor   (PowerShell: $env:PROOFSCENE_LINK_PASSWORD = "harbor")
-  python3 proofscene_proof.py send --file proof.pdf --publish --title "Harbor Hotel key card" --client "Harbor Hotel"
+  python3 proofscene_proof.py send --file proof.pdf --publish --title "Harbor Hotel key card" --client "Harbor Hotel" \\
+      --password-from-env
   python3 proofscene_proof.py send --url https://files.example.com/CG1042.pdf
   python3 proofscene_proof.py wait stj_4kq9x2m1za
   python3 proofscene_proof.py wait stj_4kq9x2m1za --publish --proof-id prf_8c1e2f9a7b --password-from-env
@@ -106,10 +109,11 @@ examples:
   python3 proofscene_proof.py send --file proof.pdf --proof-id prf_8c1e2f9a7b --publish
   python3 proofscene_proof.py send --file proof.pdf --proof-id prf_8c1e2f9a7b --publish --expect-sha256 <its sha256>
 
-the link's password: set PROOFSCENE_LINK_PASSWORD, which keeps it out of the command line and the process list, and
-out of shell history and logs when the program that runs this script sets it (--password works too). It is never
-printed: a follow-up command carries --password-from-env in its place, and "next_env" ("then_env", "fix_env") names
-the variable to set before running it.
+the link's password: set PROOFSCENE_LINK_PASSWORD and add --password-from-env, which keeps it out of the command line
+and the process list, and out of shell history and logs when the program that runs this script sets it (--password
+works too). The variable is read only with --password-from-env, so one left set from an earlier order never goes with
+another. It is never printed: a follow-up command carries --password-from-env in its place, and "next_env"
+("then_env", "fix_env") names the variable to set before running it.
 every send --file answer carries the PDF's sha256: an order system stores it and passes it back on a retry.
 """
 
@@ -151,14 +155,14 @@ MESSAGES = {
     "password_unconfirmed": "The live link has a password, and its password form answered in a way this script does "
                             "not read, so this password could not be tried on it.",
     "password_unconfirmed_next": "Nothing was changed: open proof.url in a browser and enter the password; once it "
-                                 "opens the proof, run the same command without --password (and without "
-                                 "--password-from-env, PROOFSCENE_LINK_PASSWORD unset), which takes the link as it "
-                                 "is.",
+                                 "opens the proof, run the same command without --password and --password-from-env, "
+                                 "which takes the link as it is.",
     "link_password_missing": "This command carries --password-from-env: it takes the link's password from "
                              "PROOFSCENE_LINK_PASSWORD, and that variable is not set (or is empty), so nothing was "
                              "sent. Set PROOFSCENE_LINK_PASSWORD to the link's password and run the command again.",
-    "password_conflict": "--password and PROOFSCENE_LINK_PASSWORD give two different passwords, so nothing was sent. "
-                         "Give the link's password once: in PROOFSCENE_LINK_PASSWORD, or as --password.",
+    "password_conflict": "--password and PROOFSCENE_LINK_PASSWORD (read with --password-from-env) give two different "
+                         "passwords, so nothing was sent. Give the link's password once: as --password, or in "
+                         "PROOFSCENE_LINK_PASSWORD with --password-from-env.",
     "password_env": "Set PROOFSCENE_LINK_PASSWORD to the link's password before running a command that names it in "
                     "next_env, then_env or fix_env: the command carries --password-from-env, never the password, and "
                     "stops before sending anything when the variable is not set.",
@@ -737,11 +741,41 @@ def _ps_quote(arg):
     return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", arg) + "'"
 
 
+def _crt_quote(arg):
+    """One argument in double quotes, as the Windows C runtime reads it back (Python's own sys.argv): a double quote in
+    it written \\", and the backslashes before a double quote, or before the closing one, doubled."""
+    out, slashes = [], 0
+    for ch in arg:
+        if ch == "\\":
+            slashes += 1
+            continue
+        out.append("\\" * (2 * slashes + 1) + '"' if ch == '"' else "\\" * slashes + ch)
+        slashes = 0
+    return '"' + "".join(out) + "\\" * (2 * slashes) + '"'
+
+
+def _ps_passes_as_is(arg):
+    """Whether every PowerShell gives a program this argument as it is. Windows PowerShell 5.1 (and PowerShell 7 set to
+    Legacy) drops the double quotes in a value, drops an empty value, and turns the last backslash of a value with a
+    space into a double quote."""
+    return bool(arg) and '"' not in arg and not (arg.endswith("\\") and any(c.isspace() for c in arg))
+
+
 def shell_line(argv, keep=()):
     """The command as one line for the shell this script ran in: PowerShell on Windows (& runs the program), sh, bash
-    or zsh elsewhere and in Git Bash. Values in keep (placeholders such as <proof.pdf>) are left unquoted."""
+    or zsh elsewhere and in Git Bash. Values in keep (placeholders such as <proof.pdf>) are left unquoted.
+
+    For PowerShell the line is right in Windows PowerShell 5.1 and in PowerShell 7 alike. A value they would pass
+    differently (a double quote in it, empty, or a space in it and a backslash at its end) is given already quoted for
+    the Windows C runtime, and the program runs with PowerShell's Legacy argument passing, which passes such a value on
+    as it is: set in a script block, for that one command, so the session keeps its own. (The --% token does not do
+    it: PowerShell 7 splits the text after it at every space.)"""
     if os.name == "nt" and not os.environ.get("MSYSTEM"):
-        return "& " + " ".join(a if a in keep else _ps_quote(a) for a in argv)
+        if all(a in keep or _ps_passes_as_is(a) for a in argv[2:]):
+            return "& " + " ".join(a if a in keep else _ps_quote(a) for a in argv)
+        words = [a if a in keep else _ps_quote(a if n < 2 or _ps_passes_as_is(a) else _crt_quote(a))
+                 for n, a in enumerate(argv)]
+        return "& { $PSNativeCommandArgumentPassing = 'Legacy'; & " + " ".join(words) + " }"
     return " ".join(a if a in keep else shlex.quote(a) for a in argv)
 
 
@@ -901,8 +935,9 @@ RUN_ARGV = []  # this run's own arguments, for a "next" that runs the same comma
 
 
 def same_command(argv, args):
-    """This run's arguments for a "next" that runs the same command again: a --password given as --password-from-env,
-    and --password-from-env added after the command when the password came from PROOFSCENE_LINK_PASSWORD alone."""
+    """This run's arguments for a "next" that runs the same command again: a --password given as --password-from-env
+    (and, as a safeguard, --password-from-env added after the command whenever this run has a password and the
+    arguments do not name the flag)."""
     out = hide_password(argv)
     if getattr(args, "password", None) and not getattr(args, "remove_password", False) and PASSWORD_FLAG not in out:
         out.insert(out.index(args.command) + 1 if args.command in out else len(out), PASSWORD_FLAG)
@@ -1196,41 +1231,65 @@ def seconds(limit):
 
 
 PASSWORD_REMOVED = "[password removed]"
-_HIDDEN = []  # the values written after --password in this run's arguments: never in an argument error
+_HIDDEN = []  # what this run's arguments give as the link's password: never in an argument error
 
 
-def password_values(argv):
-    """The values given after --password (or an abbreviation of it), as --password VALUE or --password=VALUE."""
+def option_strings(parser):
+    """Every option of the parser and of its commands' parsers (--slug, --publish, -h, ...)."""
+    names = set()
+    for action in parser._actions:
+        names.update(action.option_strings)
+        if isinstance(action, argparse._SubParsersAction):
+            for command in action.choices.values():
+                names |= option_strings(command)
+    return names
+
+
+def password_values(argv, options=()):
+    """What the arguments give as the link's password: the value after --password (or an abbreviation of it), as
+    --password VALUE or --password=VALUE, and a value written onto --password-from-env (--password-from-env=VALUE, or
+    a word after it that is no option). argparse repeats such a value in the error for an argument it refuses."""
     found = []
     for i, arg in enumerate(argv):
         name, eq, value = arg.partition("=")
-        if len(name) > 3 and "--password".startswith(name):
-            found.append(value if eq else (argv[i + 1] if i + 1 < len(argv) else ""))
+        after = argv[i + 1] if i + 1 < len(argv) else ""
+        if len(name) <= 3:
+            continue
+        if "--password".startswith(name):
+            found.append(value if eq else after)
+        elif PASSWORD_FLAG.startswith(name):
+            # (a word after it that argparse reads as an option is one: --publish, or --pub for it)
+            option = after.startswith("-") and any(o.startswith(after.partition("=")[0]) for o in options)
+            found.append(value if eq else "" if option else after)
     return [v for v in found if v]
 
 
 class Parser(argparse.ArgumentParser):
-    """argparse's parser, with no password in its error messages (it repeats an option a command does not take, or an
-    abbreviation it cannot place, with the value written after it)."""
+    """argparse's parser, with no password in its error messages. argparse repeats an argument it refuses: as written
+    (an option a command does not take, an abbreviation it cannot place, with the value after it), through repr() (an
+    invalid choice, a number it cannot read: a backslash, a tab or a quote comes out escaped), or after the = of a flag
+    that takes no value; each of those forms is removed, the longest first, in one pass."""
 
     def error(self, message):
-        for value in sorted(_HIDDEN, key=len, reverse=True):
-            message = message.replace(value, PASSWORD_REMOVED)
+        forms = {form for value in _HIDDEN
+                 for form in (value, repr(value), repr(value)[1:-1], ascii(value), ascii(value)[1:-1])} - {""}
+        if forms:
+            hidden = re.compile("|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True)))
+            message = hidden.sub(lambda m: PASSWORD_REMOVED, message)
         super().error(message)
 
 
 def take_link_password(args):
-    """The link's password for this run, from --password or PROOFSCENE_LINK_PASSWORD, set as args.password. Stops before
-    anything is sent: link_password_missing (exit 15) when --password-from-env finds the variable missing or empty,
-    password_conflict (exit 2) when --password and the variable differ. With --remove-password the variable is not
-    read (the link's password goes off)."""
-    if not hasattr(args, "password"):
+    """The link's password for this run, set as args.password: --password, or with --password-from-env the variable
+    PROOFSCENE_LINK_PASSWORD, read only then (a variable left set from an earlier order never goes with a command that
+    does not ask for it). Stops before anything is sent: link_password_missing (exit 15) when --password-from-env finds
+    the variable missing or empty, password_conflict (exit 2) when --password and the variable differ.
+    --remove-password wins over both: the link's password goes off, and the variable is not read."""
+    if not hasattr(args, "password") or not args.password_from_env or getattr(args, "remove_password", False):
         return None  # (me, get and list take no password)
     given = os.environ.get(PASSWORD_ENV, "")
-    if args.password_from_env and not given:
+    if not given:
         return emit({"error": "link_password_missing", "message": MESSAGES["link_password_missing"]}, "no_password")
-    if getattr(args, "remove_password", False) or not given:
-        return None
     if args.password is not None and args.password != given:
         return emit({"error": "password_conflict", "message": MESSAGES["password_conflict"]}, "input")
     args.password = given
@@ -1252,10 +1311,11 @@ def build_parser():
         sp.add_argument("--title", help="the link's title (the proof sheet's job name when left out)")
         sp.add_argument("--client", help="the client's company name")
         sp.add_argument("--password", help="ask for this password before the proof opens (4+ characters); "
-                        "PROOFSCENE_LINK_PASSWORD gives it without writing it in the command")
+                        "--password-from-env gives it from PROOFSCENE_LINK_PASSWORD, without writing it in the command")
         sp.add_argument("--password-from-env", action="store_true", help="take the password from "
-                        "PROOFSCENE_LINK_PASSWORD, and stop before sending anything when it is not set (the follow-up "
-                        "commands this script prints carry this in the password's place)")
+                        "PROOFSCENE_LINK_PASSWORD (the variable is read only with this), and stop before sending "
+                        "anything when it is not set (the follow-up commands this script prints carry this in the "
+                        "password's place)")
         if reserve:
             sp.add_argument("--product-type", help="what is printed, for example Key cards")
             sp.add_argument("--no-reuse", action="store_true", help="fail on a taken --slug instead of reusing that link")
@@ -1317,8 +1377,9 @@ COMMANDS = {"me": cmd_me, "send": cmd_send, "wait": cmd_wait, "publish": cmd_pub
 def main(argv=None):
     ANSWER_EXTRA.clear()  # (each run's answers carry only its own PDF's sha256, even when main() runs twice)
     RUN_ARGV[:] = list(sys.argv[1:] if argv is None else argv)
-    _HIDDEN[:] = password_values(RUN_ARGV)
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    _HIDDEN[:] = password_values(RUN_ARGV, option_strings(parser))
+    args = parser.parse_args(argv)
     refused = take_link_password(args)
     if refused is not None:
         return refused

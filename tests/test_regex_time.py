@@ -420,8 +420,10 @@ def test_many_url_references_are_read_once(scripts):
 
 
 # patterns built from a function's own values, which the scan above cannot build; each was read by hand:
-# _title_parts splits on one character from a fixed set, between single spaces, after the spaces are collapsed
-REVIEWED_BY_HAND = {"find_logo:_title_parts"}
+# _title_parts splits on one character from a fixed set, between single spaces, after the spaces are collapsed;
+# Parser.error (proofscene_proof) is an alternation of escaped literals (each form of a hidden value, longest first),
+# with no quantifier or group: one pass over an argument error of a line or two
+REVIEWED_BY_HAND = {"find_logo:_title_parts", "proofscene_proof:Parser"}
 
 
 def test_every_pattern_is_scanned_or_reviewed_by_hand():

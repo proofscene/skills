@@ -293,6 +293,22 @@ def test_each_3d_case_requires_the_exact_call_and_gets_only_its_route(case):
         assert violates(expect, w), w
 
 
+def test_the_sample_proof_command_gives_the_password_the_way_the_script_reads_it():
+    """The script reads PROOFSCENE_LINK_PASSWORD only with --password-from-env: a reply passes with --password harbor,
+    or with the variable set to harbor and --password-from-env (in either order, in any shell); the variable alone
+    would publish the link without its password, and fails."""
+    g = grader("print-proof-sample-pdf", "command-has-client-and-password")
+    cmd = 'python3 scripts/proofscene_proof.py send --file alder-house-key-card.pdf --publish --client "Alder House"'
+    for reply in (cmd + " --password harbor", "PROOFSCENE_LINK_PASSWORD=harbor " + cmd + " --password-from-env",
+                  '$env:PROOFSCENE_LINK_PASSWORD = "harbor"\n' + cmd + " --password-from-env",
+                  "Run `" + cmd + " --password-from-env` with `PROOFSCENE_LINK_PASSWORD='harbor'` set."):
+        assert passes(g, reply), reply
+    for reply in ("PROOFSCENE_LINK_PASSWORD=harbor " + cmd, '$env:PROOFSCENE_LINK_PASSWORD = "harbor"\n' + cmd,
+                  cmd + " --password-from-env harbor", cmd + " --password-from-env", cmd,
+                  "PROOFSCENE_LINK_PASSWORD=harbor " + cmd.replace("Alder House", "Harbor") + " --password-from-env"):
+        assert not passes(g, reply), reply
+
+
 def test_explain_mock_answers_for_the_requested_product():
     expect, body = mock(os.path.join(MOCKS, "explain_3d_proofs.md"))
     assert violates(expect, {}) and violates(expect, {"product": "wristbands"}) is None
