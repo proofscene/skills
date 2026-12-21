@@ -1587,11 +1587,16 @@ def _copy(el, count):
         count.unsafe += 1
         return None
     if name == "style":
-        clean, gone = sanitize_stylesheet(el.text or "", absolute=count.absolute)
+        # the sheet a browser applies is all the text directly inside the element: the text before its first child
+        # element and the text after each one. It is cleaned as that one sheet; an element inside a style element
+        # draws nothing and is left out (its text is no part of the sheet).
+        sheet = (el.text or "") + "".join(child.tail or "" for child in el)
+        clean, gone = sanitize_stylesheet(sheet, absolute=count.absolute)
         count.unsafe += gone
+        count.other += len(el)
         new.text = clean
-    else:
-        new.text = el.text
+        return new
+    new.text = el.text
     last = None
     for child in el:
         copy = _copy(child, count)

@@ -1356,6 +1356,46 @@ def test_a_string_broken_by_a_line_is_never_read_as_one():
     assert SS.sanitize_stylesheet('.a{content:"x y"}') == ('.a{content:"x y"}', 0)
 
 
+STYLE_CHILDREN = ["<script/>", "<script>x</script>", "<title>t</title>", "<g/>", "<foreignObject/>", "<x:y xmlns:x='u'/>",
+                  "<style>.c{fill:#00f}</style>", "<g><title>t</title></g>", "<!-- c --><desc>d</desc>"]
+UNSAFE_SHEETS = [".b{background-image:url(https://evil.example/x.png)}", ".b{position:fixed;z-index:9999}",
+                 "@import url(https://evil.example/a.css);", ".b{fill:url(//evil.example/p#x)}",
+                 "@font-face{font-family:f;src:url(https://evil.example/f.woff)}"]
+
+
+@pytest.mark.parametrize("child", STYLE_CHILDREN)
+@pytest.mark.parametrize("css", UNSAFE_SHEETS)
+def test_css_after_an_element_inside_a_style_element_is_cleaned_as_part_of_the_sheet(child, css):
+    """A browser applies all the text directly inside a style element: what stands before its first child element
+    and what follows each one. The text after a child (an element the cleaner removes, or one it keeps) was written
+    out as it came: an outside background-image address, position:fixed and @import stayed in the clean file. It is
+    cleaned as one sheet with the rest, and no element is left inside a style element."""
+    svg = (SVG_HEAD + "<style>.a{fill:#f00}%s%s</style><style>%s.b{stroke:#0f0}%s%s</style>"
+           "<rect class=\"a b\" width=\"10\" height=\"10\"/></svg>" % (child, css, child, child, css)).encode("utf-8")
+    clean, info = fl.clean_svg(svg)
+    assert clean is not None and info["removed_unsafe"] >= 2, info
+    for word in (b"evil", b"position", b"z-index", b"@import", b"@font-face", b"background"):
+        assert word not in clean, (word, clean)
+    assert b"fill:#f00" in clean and b"stroke:#0f0" in clean, clean  # the sheet's own safe rules are kept
+    root = ET.fromstring(clean)
+    for el in root.iter():
+        if el.tag.endswith("}style"):
+            assert len(el) == 0 and SS.sanitize_stylesheet(el.text or "")[1] == 0, clean
+
+
+def test_a_style_element_split_by_a_child_is_read_as_the_one_sheet_a_browser_reads():
+    """Two halves of one rule either side of a child element are one rule to a browser, and are cleaned as one: a
+    safe rule is kept whole, and an unsafe value split across the child is not put back together."""
+    whole, info = fl.clean_svg((SVG_HEAD + "<style>.a{fill:<g/>#f00}</style><rect class=\"a\" width=\"10\" "
+                                "height=\"10\"/></svg>").encode("utf-8"))
+    assert whole is not None and b"fill:#f00" in whole and b"<g" not in whole.split(b"</style>")[0], whole
+    split, info = fl.clean_svg((SVG_HEAD + "<style>.a{fill:#f00}.b{background:ur<title>t</title>l(https://evil."
+                                "example/x)}</style><rect class=\"a b\" width=\"10\" height=\"10\"/></svg>"
+                                ).encode("utf-8"))
+    assert split is not None and b"evil" not in split and b"background" not in split, split
+    assert info["removed_unsafe"] >= 1 and b"fill:#f00" in split, (info, split)
+
+
 def test_rules_scoped_for_another_root_are_taken_over_by_the_file_they_are_copied_into():
     """A sprite cleaned first (its rules scoped to its own root), then drawn inside another <svg> and cleaned again:
     its rules reach its shapes there (1.0.3 review: they had matched nothing)."""
