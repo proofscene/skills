@@ -208,6 +208,17 @@ def powershell_run(exe, script, env=None):
                           env=env, timeout=300)
 
 
+def powershell_sessions(lines, room=6000):
+    """The lines in groups that each fit one PowerShell command line: Windows takes 32,767 characters, and
+    -EncodedCommand makes each character of the script 2.7 of them (long folder names once put forty lines past it)."""
+    groups = [[]]
+    for line in lines:
+        if groups[-1] and sum(len(x) + 1 for x in groups[-1]) + len(line) > room:
+            groups.append([])
+        groups[-1].append(line)
+    return groups
+
+
 def shell_for(line_mode):
     """The shell a printed one-line command is meant for (as the argument list that runs one line), or None."""
     if line_mode in POWERSHELLS:
@@ -297,15 +308,18 @@ def test_the_powershell_line_passes_every_argument_as_it_is(shell, spaced_paths,
         for case in SHELL_LINE_CASES:
             lines.append(pp.shell_line([python, receiver, "publish", *case]))
             wanted.append(["publish", *case])
-    p = powershell_run(exe, "\n".join(lines + ["ConvertTo-Json -Compress @(\"$PSNativeCommandArgumentPassing\")"]))
-    got = [json.loads(x) for x in p.stdout.decode("ascii").splitlines() if x.strip()]
-    if got[:-1] != wanted:  # (each line on its own, to name the ones that are wrong)
+    got, passing, errors = [], [], ""
+    for group in powershell_sessions(lines):
+        p = powershell_run(exe, "\n".join(group + ["ConvertTo-Json -Compress @(\"$PSNativeCommandArgumentPassing\")"]))
+        out = [json.loads(x) for x in p.stdout.decode("ascii").splitlines() if x.strip()]
+        got, passing, errors = got + out[:-1], passing + out[-1:], errors + p.stderr.decode("utf-8", "replace")
+    if got != wanted:  # (each line on its own, to name the ones that are wrong)
         wrong = [(line, want, powershell_run(exe, line).stdout.decode("ascii", "replace").strip())
                  for line, want in zip(lines, wanted)]
         wrong = [w for w in wrong if w[2] != json.dumps(w[1])]
         pytest.fail("\n".join("%s\n  wanted %s\n  got    %s" % (ascii(a), ascii(b), ascii(c)) for a, b, c in wrong)
-                    or p.stderr.decode("utf-8", "replace"))
-    assert got[-1] != ["Legacy"], "the line changed how the session passes arguments"
+                    or errors)
+    assert passing and ["Legacy"] not in passing, "the line changed how the session passes arguments"
 
 
 @pytest.mark.parametrize("shell", POWERSHELLS)
