@@ -17,9 +17,10 @@
 - **print-proof-to-3d**: a title or client name that starts with a dash is printed as `--title=-...` in a follow-up
   command, so the command runs as printed.
 - **print-proof-to-3d**: the one-line `next` for PowerShell runs as printed in Windows PowerShell 5.1 and in
-  PowerShell 7 alike. A value holding a double quote (`Alder "best" card`), an empty value, or one with a space that
-  ends in a backslash reaches the script as it is: the line gives it quoted for the Windows C runtime and runs that one
-  command with PowerShell's `Legacy` argument passing, in a script block, so the session keeps its own setting.
+  PowerShell 7 alike. A value holding a double quote (`Alder "best" card`, `3.5" x 2" cards`), an empty value, or one
+  with a space that ends in a backslash reaches the script as it is: the line gives it quoted for the Windows C runtime
+  and runs that one command with PowerShell's `Legacy` argument passing, in a script block, so the session keeps its
+  own setting.
 - **print-proof-to-3d**: the answers API 1.1.0 describes each have a plain message: `job_has_link` (exit 11, publish
   named another link than the job's own; the answer carries that link as `proof` and its `--proof-id`), `bad_json`
   and `password_needs_reserved_link` (exit 13). A password never goes with the upload: it goes with the publish, or

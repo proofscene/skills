@@ -1,6 +1,7 @@
 """proofscene_proof.py against the local mock API (tests/mock_api.py, shapes from tests/fixtures/openapi.json)."""
 import base64
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -259,7 +260,8 @@ SHELL_LINE_CASES = [['Alder "best" card'], ['Two ""double"" quotes'], ["it's \"b
                     ["a | b", 'a|b"', '"|"'], ["(parens)", '("x")'],
                     ["Caf\u00e9 M\u00fcller \u2603 \u4e2d \U0001F600", '\u00e9"\u4e2d'],
                     ["O'Neil \u2018North\u2019", '\u201ccurly\u201d "x"', '3.5\u201d "card"'], ["", "after an empty one"],
-                    ["tab\there\\"], ['line\nbreak "q"'], ["plain", "words", "only"]]
+                    ["tab\there\\"], ['line\nbreak "q"'], ['3.5" x 2" cards', 'x"y z"', 'one " then a space'],
+                    ['a\\"b c', '\\" ', 'new folder\\"x" y\\', '\\\\" \\" "\\ \\'], ["plain", "words", "only"]]
 
 
 @pytest.fixture(scope="module")
@@ -304,6 +306,33 @@ def test_the_powershell_line_passes_every_argument_as_it_is(shell, spaced_paths,
         pytest.fail("\n".join("%s\n  wanted %s\n  got    %s" % (ascii(a), ascii(b), ascii(c)) for a, b, c in wrong)
                     or p.stderr.decode("utf-8", "replace"))
     assert got[-1] != ["Legacy"], "the line changed how the session passes arguments"
+
+
+@pytest.mark.parametrize("shell", POWERSHELLS)
+def test_every_short_mix_of_quote_backslash_and_space_reaches_the_program(shell, spaced_paths, monkeypatch, tmp_path):
+    """PowerShell's Legacy passing puts its own quotes round an argument with a space outside quotes, and finds the
+    quotes by counting them: Windows PowerShell 5.1 counts every double quote, PowerShell 7 leaves out one after a
+    backslash. (3.5" x 2" cards, written with a backslash before each quote, reached Python from 5.1 as two arguments.)
+    Every value of up to four characters out of a letter, a space, a double quote and a backslash arrives as it is, in
+    both; only a backslash right before a double quote makes the line carry the command twice."""
+    exe = powershell(shell)
+    from conftest import load
+
+    pp = load("proofscene_proof")
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    values = ["".join(mix) for size in range(5) for mix in itertools.product('a "\\', repeat=size)]
+    chunks = [values[i:i + 60] for i in range(0, len(values), 60)]
+    script = tmp_path / "lines.ps1"
+    script.write_text("\n".join(pp.shell_line([sys.executable, spaced_paths[1], "publish", *chunk]) for chunk in chunks),
+                      encoding="utf-8-sig")
+    p = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                       capture_output=True, timeout=300)
+    got = [json.loads(x) for x in p.stdout.decode("ascii").splitlines() if x.strip()]
+    assert got == [["publish", *chunk] for chunk in chunks], p.stderr.decode("utf-8", "replace")
+    once = pp.shell_line([sys.executable, spaced_paths[1], "publish", '3.5" x 2" cards'])
+    twice = pp.shell_line([sys.executable, spaced_paths[1], "publish", 'a\\"b c'])
+    assert once.count(" publish ") == 1 and "PSVersionTable" not in once
+    assert twice.count(" publish ") == 2 and "PSVersionTable" in twice
 
 
 def test_reading_failure_explained(run, api, PDF):

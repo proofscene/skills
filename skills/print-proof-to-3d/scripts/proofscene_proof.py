@@ -741,15 +741,25 @@ def _ps_quote(arg):
     return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", arg) + "'"
 
 
-def _crt_quote(arg):
-    """One argument in double quotes, as the Windows C runtime reads it back (Python's own sys.argv): a double quote in
-    it written \\", and the backslashes before a double quote, or before the closing one, doubled."""
+def _crt_quote(arg, every_quote_counts):
+    """One argument in double quotes, as the Windows C runtime reads it back (Python's own sys.argv), written so that
+    PowerShell's Legacy argument passing hands it on as it is. That passing puts its own quotes round an argument when
+    it finds a space outside quotes, and it finds the quotes by counting them: Windows PowerShell 5.1 counts every
+    double quote (every_quote_counts), PowerShell 7 leaves out one that follows a backslash. So a double quote in the
+    value is written twice (two more for both counts), and one that follows a backslash is written twice after its
+    backslashes doubled for 5.1, and once after its backslashes doubled and one more for 7 (none more for its count).
+    The backslashes before the closing quote are doubled."""
     out, slashes = [], 0
     for ch in arg:
         if ch == "\\":
             slashes += 1
             continue
-        out.append("\\" * (2 * slashes + 1) + '"' if ch == '"' else "\\" * slashes + ch)
+        if ch != '"':
+            out.append("\\" * slashes + ch)
+        elif slashes and not every_quote_counts:
+            out.append("\\" * (2 * slashes + 1) + '"')
+        else:
+            out.append("\\" * (2 * slashes) + '""')
         slashes = 0
     return '"' + "".join(out) + "\\" * (2 * slashes) + '"'
 
@@ -768,14 +778,24 @@ def shell_line(argv, keep=()):
     For PowerShell the line is right in Windows PowerShell 5.1 and in PowerShell 7 alike. A value they would pass
     differently (a double quote in it, empty, or a space in it and a backslash at its end) is given already quoted for
     the Windows C runtime, and the program runs with PowerShell's Legacy argument passing, which passes such a value on
-    as it is: set in a script block, for that one command, so the session keeps its own. (The --% token does not do
-    it: PowerShell 7 splits the text after it at every space.)"""
+    as it is: set in a script block, for that one command, so the session keeps its own. A value with a backslash
+    right before a double quote has no one spelling both read alike (see _crt_quote), so the line then carries the
+    command twice and runs the one for the PowerShell it is in. (The --% token does not do it: PowerShell 7 splits the
+    text after it at every space.)"""
     if os.name == "nt" and not os.environ.get("MSYSTEM"):
         if all(a in keep or _ps_passes_as_is(a) for a in argv[2:]):
             return "& " + " ".join(a if a in keep else _ps_quote(a) for a in argv)
-        words = [a if a in keep else _ps_quote(a if n < 2 or _ps_passes_as_is(a) else _crt_quote(a))
-                 for n, a in enumerate(argv)]
-        return "& { $PSNativeCommandArgumentPassing = 'Legacy'; & " + " ".join(words) + " }"
+
+        def words(every_quote_counts):
+            return " ".join(a if a in keep else _ps_quote(a if n < 2 or _ps_passes_as_is(a)
+                                                          else _crt_quote(a, every_quote_counts))
+                            for n, a in enumerate(argv))
+
+        old, new = words(True), words(False)
+        legacy = "$PSNativeCommandArgumentPassing = 'Legacy'; & "
+        if old == new:
+            return "& { " + legacy + new + " }"
+        return "& { if ($PSVersionTable.PSVersion.Major -lt 6) { & " + old + " } else { " + legacy + new + " } }"
     return " ".join(a if a in keep else shlex.quote(a) for a in argv)
 
 
