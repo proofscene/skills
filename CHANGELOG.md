@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.9 (2026-12-21)
+
+- **company-logo-finder**: a title or a description is kept as its text alone. A page's HTML parser reads what
+  stands inside `<title>` and `<desc>` as HTML, so a `<style>` there was an HTML style element whose text the
+  browser applied as written: a sheet the cleaner had read as one custom property (`--x:&position:fixed`) was
+  `position: fixed` and a `z-index` for the page, the logo over all of it in Chromium, Firefox and WebKit. Every
+  element inside a title or a description is left out with all it holds.
+- **company-logo-finder**: a hidden sprite sheet's root is held with `overflow-clip-margin: 0px` too. Chromium
+  reaches what a box of no size holds through its clip margin, so a sheet that set one took the page's clicks. A
+  file that 1.0.8 cleaned comes out with the one new set of the cleaner's declarations.
+- **company-logo-finder**: a style attribute is read in one pass, as a browser's tokenizer goes. A comment outside a
+  string is a space (`fi/**/ll` is no `fill`), `/*` inside a string is text, a string left open at the end ends
+  there, a string broken by a line break makes only its own declaration void, and a `;` inside `( )`, `[ ]`, `{ }`
+  or a string ends no declaration. Declarations after `font-family:"a/*b"` are kept; 1.0.8 had thrown them away.
+  The reading looks at the clock as it goes: megabytes of declarations stop at the time limit, where they had run
+  many seconds past it.
+- **print-proof-to-3d**: the error for arguments the script refuses is made from the arguments without any word
+  that may be the link's password, so none is in it, however it was written: onto the option's name
+  (`--passwordVALUE`, `--pasword=VALUE`), after an option the script does not have (`--secret VALUE`, also when the
+  value is a command's name or looks like an id), or as a word of its own. Such a word reads `[not-repeated]`, the
+  password's own value `[password-removed]`, and a mistyped option is named by the option it is written like
+  ("Did you mean --password?"). The message's own words are whole (1.0.8 cut a password out of `arguments`), and
+  the value of one of the script's own options is shown when the error is about it (`--limit 10.5`).
+
 ## 1.0.8 (2026-12-21)
 
 - **company-logo-finder**: a style element is cleaned as the one sheet a browser applies: all the text directly

@@ -43,7 +43,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 API_BASE = "https://proofscene.com"
 REF = "skill-print-proof"
 USER_AGENT = "proofscene-skills/%s (+https://github.com/proofscene/skills)" % VERSION
@@ -1285,24 +1285,34 @@ def seconds(limit):
     return parse
 
 
-PASSWORD_REMOVED = "[password removed]"
-WORD_REMOVED = "[not repeated]"
-NOT_REPEATED = " (%s: a word of the command that this script does not know, left out as it may be the link's password)"
+PASSWORD_REMOVED = "[password-removed]"
+WORD_REMOVED = "[not-repeated]"
+NOT_REPEATED = " (%s stands for a word of the command that is not repeated here, as it may be the link's password)"
+DID_YOU_MEAN = " Did you mean %s?"
+NOT_READ = ("the arguments could not be read as they are written (no word of them is repeated here, as one may be the "
+            "link's password): see --help for each option and its value")
 _HIDDEN = []  # what this run's arguments give as the link's password: never in an argument error
-_UNKNOWN = []  # every other word of this run's arguments that this script does not know by name: never in one either
+_HINTS = []  # the options of this script that a left-out option of this run's arguments is written like
 MIN_PASSWORD_CHARS = 4  # a link's password is 4 characters or more: a shorter word is none
 ID_RE = re.compile(r"(?:stj|prf)_[A-Za-z0-9_-]{1,40}")
 
 
 def option_strings(parser):
     """Every option of the parser and of its commands' parsers (--slug, --publish, -h, ...)."""
-    names = set()
+    return set().union(*option_kinds(parser))
+
+
+def option_kinds(parser):
+    """(the options that take a value, the options that take none) of the parser and of its commands' parsers."""
+    valued, flags = set(), set()
     for action in parser._actions:
-        names.update(action.option_strings)
+        (flags if action.nargs == 0 else valued).update(action.option_strings)
         if isinstance(action, argparse._SubParsersAction):
             for command in action.choices.values():
-                names |= option_strings(command)
-    return names
+                more = option_kinds(command)
+                valued |= more[0]
+                flags |= more[1]
+    return valued, flags
 
 
 def password_values(argv, options=()):
@@ -1342,28 +1352,93 @@ def password_values(argv, options=()):
     return [v for v in found if v]
 
 
-def unknown_words(argv, options, commands):
-    """Every part of the arguments that an argument error does not repeat, because this script does not know it by
-    name and it may be the link's password, however the option before it was mistyped (--pasword VALUE, --secret
-    VALUE, a long dash for the two hyphens, password VALUE, --password:VALUE): every word of 4 characters or more,
-    and the value written onto an option after = or :. What is known by name is repeated, so the error still says
-    which argument it is about: a command (send, publish), an option of this script or the start of one (--slug,
-    --pub), an option a letter or two off one (--pasword: the typing mistake shows), one letter after one hyphen
-    (-p), and a job or link id (stj_..., prf_...)."""
-    found = []
+NEGATIVE_NUMBER_RE = re.compile(r"-[0-9]+|-[0-9]*[.][0-9]+")
+
+
+def arguments_to_show(argv, valued, flags, commands):
+    """(the arguments as an argument error may repeat them, the options a left-out option is written like). The
+    error for arguments argparse refuses is made from this list and never from the arguments themselves, so no word
+    is in it that may be the link's password, however the option before it was mistyped (--pasword VALUE, --secret
+    VALUE, --passwordVALUE, --password:VALUE, a long dash for the two hyphens, password VALUE) and wherever argparse
+    would have put it in its message. What the list keeps is what this script knows by name or by place: a command
+    (send, publish) and a job or link id (stj_..., prf_...), unless it follows an option this script does not have;
+    an option of this script or the start of one (--slug, --pub); one letter after one hyphen (-p); the value of an
+    option of this script that takes one, after it or written onto it (--limit 10.5, --file=order.pdf: the option's
+    own value, which the error is about); and a word of fewer than 4 characters, which is no password. The
+    password's own value (password_values, and the word after --password) is PASSWORD_REMOVED wherever it stands,
+    also inside another word; every other word is WORD_REMOVED. A left-out word that argparse reads as an option
+    keeps its hyphens, so argparse reads the list as it read the arguments."""
+    options = valued | flags
+    secrets = sorted(set(_HIDDEN), key=len, reverse=True)
+    out, hints, value_of, stray, positional = [], [], None, False, False
+
+    def without_password(word):
+        for secret in secrets:
+            word = word.replace(secret, PASSWORD_REMOVED)
+        return word
+
+    def resolve(name):
+        """The option a name stands for (itself, or the one option it starts), "" for the start of several, None for
+        no option of this script."""
+        if name in options:
+            return name
+        starts = [o for o in options if o.startswith(name)] if name.startswith("--") and len(name) > 2 else []
+        return starts[0] if len(starts) == 1 else "" if starts else None
+
+    def as_option(word):
+        # (as argparse reads a word it does not know: an option, unless it is a negative number or holds a space)
+        return (word.startswith("-") and len(word) > 1 and " " not in word
+                and not NEGATIVE_NUMBER_RE.fullmatch(word))
+
+    def left_out(word, short_is_none=True, plain=False):
+        hyphens = "-" * min(len(word) - len(word.lstrip("-")), 2) if as_option(word) and not plain else ""
+        if without_password(word) != word:
+            return hyphens + PASSWORD_REMOVED
+        if short_is_none and len(word) < MIN_PASSWORD_CHARS and not hyphens:
+            return word
+        return hyphens + WORD_REMOVED
+
     for arg in argv:
-        if arg in commands or ID_RE.fullmatch(arg) or re.fullmatch(r"-[A-Za-z]", arg):
+        owner, after_stray, value_of, stray = value_of, stray, None, False
+        if positional:
+            out.append(left_out(arg, plain=True))
             continue
-        parts = [arg]
-        if arg.startswith("-"):
-            name, value = re.match(r"([^=:]*)[=:]?(.*)", arg, re.S).groups()
-            if (name in options or (len(name) > 2 and any(o.startswith(name) for o in options))
-                    or difflib.get_close_matches(name.lower(), sorted(options), 1, 0.75)):
-                parts = [value]
+        if arg == "--":
+            positional = True
+            out.append(arg)
+            continue
+        name, eq, value = arg.partition("=")
+        option = resolve(name) if arg.startswith("-") else None
+        if option is not None:
+            if not eq:
+                value_of = option if option in valued else None
+                out.append(arg)
+            elif option == "--password":
+                out.append(name + eq + (PASSWORD_REMOVED if value else ""))
+            elif option in valued:
+                out.append(name + eq + without_password(value))
             else:
-                parts.append(value)
-        found.extend(part for part in parts if len(part) >= MIN_PASSWORD_CHARS)
-    return found
+                out.append(name + eq + left_out(value) if value else arg)
+        elif owner == "--password" and not as_option(arg):
+            out.append(PASSWORD_REMOVED)
+        elif owner and not as_option(arg):
+            out.append(without_password(arg))
+        elif re.fullmatch(r"-[A-Za-z]", arg):
+            out.append(arg)
+        elif as_option(arg):
+            # an option this script does not have: its name may hold a value written onto it (--passwordVALUE)
+            stray = True
+            written = name.partition(":")[0].lower()
+            like = max((o for o in options if len(o) > 3 and written.startswith(o)), key=len, default=None)
+            like = like or (difflib.get_close_matches(written, sorted(options), 1, 0.75) or [None])[0]
+            if like and like not in hints and without_password(arg) == arg:
+                hints.append(like)
+            out.append(left_out(arg))
+        elif not after_stray and (arg in commands or ID_RE.fullmatch(arg)):
+            out.append(arg)
+        else:
+            out.append(left_out(arg, short_is_none=not after_stray))
+    return out, hints
 
 
 def whole_password_option(argv, options):
@@ -1382,35 +1457,46 @@ def whole_password_option(argv, options):
     return out
 
 
+class ArgumentsRefused(Exception):
+    """argparse refused the arguments. Its own message repeats words of them and is never shown."""
+
+
 class Parser(argparse.ArgumentParser):
     """argparse's parser, with no password in its error messages. argparse repeats an argument it refuses: as written
     (an option a command does not take, an abbreviation it cannot place, with the value after it), through repr() (an
-    invalid choice, a number it cannot read: a backslash, a tab or a quote comes out escaped), or after the = of a flag
-    that takes no value; each of those forms is removed, the longest first, in one pass. What the arguments give as
-    the password (password_values) is removed wherever it stands in the message; every other word this script does
-    not know (unknown_words) where it stands as a word of its own, so the message's own words are left whole."""
+    invalid choice, a number it cannot read), or after the = of a flag that takes no value. So its message for the
+    arguments as written is never shown (quiet: the error is raised as ArgumentsRefused); the arguments are read a
+    second time as arguments_to_show() gives them, with every word left out that may be the password, and that
+    reading's message is the one printed. No password is in it to remove, and its own words are whole."""
 
-    @staticmethod
-    def forms(values):
-        return {form for value in values
-                for form in (value, repr(value), repr(value)[1:-1], ascii(value), ascii(value)[1:-1])} - {""}
+    quiet = False
 
     def error(self, message):
-        hidden, unknown = self.forms(_HIDDEN), self.forms(_UNKNOWN)
-        # (one pass, the longest form first, so a word is removed whole before a part of it is)
-        wanted = [re.escape(f) if f in hidden else r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(f)
-                  for f in sorted(hidden | unknown, key=len, reverse=True)]
-        if wanted:
-            removed = set()
-
-            def stand_in(m):
-                removed.add(PASSWORD_REMOVED if m.group() in hidden else WORD_REMOVED)
-                return PASSWORD_REMOVED if m.group() in hidden else WORD_REMOVED
-
-            message = re.sub("|".join(wanted), stand_in, message)
-            if WORD_REMOVED in removed:
-                message += NOT_REPEATED % WORD_REMOVED
+        if Parser.quiet:
+            raise ArgumentsRefused()
+        if WORD_REMOVED in message:
+            message += NOT_REPEATED % WORD_REMOVED
+        for like in _HINTS:
+            message += DID_YOU_MEAN % like
         super().error(message)
+
+
+def read_arguments(parser, argv):
+    """The parsed arguments; for arguments argparse refuses, usage and an error that repeats none of their words
+    that may be the link's password (exit 2, as argparse does)."""
+    _HINTS[:] = []
+    Parser.quiet = True
+    try:
+        return parser.parse_args(argv)
+    except ArgumentsRefused:
+        pass
+    finally:
+        Parser.quiet = False
+    valued, flags = option_kinds(parser)
+    shown, _HINTS[:] = arguments_to_show(argv, valued, flags, set(COMMANDS))
+    parser.parse_args(shown)
+    # (read without the left-out word the arguments pass: the word itself was what argparse refused)
+    parser.error(NOT_READ)
 
 
 def take_link_password(args):
@@ -1526,8 +1612,7 @@ def main(argv=None):
     argv = whole_password_option(list(sys.argv[1:] if argv is None else argv), options)
     RUN_ARGV[:] = argv
     _HIDDEN[:] = password_values(argv, options)
-    _UNKNOWN[:] = unknown_words(argv, options, set(COMMANDS))
-    args = parser.parse_args(argv)
+    args = read_arguments(parser, argv)
     refused = take_link_password(args)
     if refused is not None:
         return refused

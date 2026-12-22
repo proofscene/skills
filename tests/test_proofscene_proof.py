@@ -1733,7 +1733,12 @@ def refused_argument_lists(p):
                   [command, *job, "password", p], [command, *job, "/password", p], [command, *job, "--secret", p],
                   [command, *job, "--pin", p], [command, *job, "--pasword-from-env", p],
                   [command, *job, "--password-from-env", "--pasword", p], ["--pasword", p, command, *job],
-                  ["--secret=" + p, command, *job], [command, *job, "--key", p, "--token=" + p, p]]
+                  ["--secret=" + p, command, *job], [command, *job, "--key", p, "--token=" + p, p],
+                  # (written onto the option's name, with no space or = between them)
+                  [command, *job, "--password" + p], [command, *job, "--pasword" + p],
+                  [command, *job, "--password-from-env" + p], [command, *job, "--password." + p],
+                  [command, *job, "--secret", p, "--bogus"],
+                  [command, *job, "--", "--password", p, "--bogus"]]
     lists += [["send", "--password", p, "--wait-timeout", p], ["send", "--password", p, "--interval", p],
               ["wait", "--password", p, "--wait-timeout", p, "stj_1"], ["publish", "--password", p],
               ["list", "--password", p, "--limit", p], ["get", "--password", p]]
@@ -1751,8 +1756,9 @@ def test_no_form_of_the_password_is_in_an_argument_error(password, monkeypatch, 
     programs' short form, which this script refuses, and for a password option this script does not have (--passwd,
     --PASSWORD, --pwd, --link-password). Code reviews of 1.0.8: also for the word after --p (--p VALUE) and for -P;
     and for the word after an option whose name is mistyped (--pasword VALUE, --password:VALUE, a long dash for the
-    hyphens) or is no option of this script (--secret VALUE, password VALUE): an argument error repeats no word of
-    the command that this script does not know by name."""
+    hyphens) or is no option of this script (--secret VALUE, password VALUE), and for a password written onto an
+    option's name (--passwordVALUE): the error is made from the arguments without any word that may be the password
+    (arguments_to_show), so none is in it."""
     from conftest import load
 
     pp = load("proofscene_proof")
@@ -1765,6 +1771,125 @@ def test_no_form_of_the_password_is_in_an_argument_error(password, monkeypatch, 
         out, err = capsys.readouterr()
         assert stop.value.code == 2 and "error:" in err, (argv, out, err)
         assert "Qz7" not in out + err and "Wv9k" not in out + err, (argv, err)
+
+
+def argument_error(pp, capsys, argv):
+    """What an argument list that argparse refuses prints: exit 2, usage, and the error's own line."""
+    with pytest.raises(SystemExit) as stop:
+        pp.main(argv)
+    out, err = capsys.readouterr()
+    assert stop.value.code == 2 and out == "" and "usage:" in err, (argv, out, err)
+    return [line for line in err.splitlines() if "error:" in line][-1]
+
+
+def test_an_argument_error_is_made_from_what_the_script_knows(monkeypatch, capsys, tmp_path):
+    """Review of 1.0.8: the password was taken out of argparse's finished message, so a password written onto an
+    option's name was printed whole (--passwordSecret, --paswordab12, --password-from-envHunter12: the name passed as
+    one a letter or two off --password), a password that was part of one of the message's own words was cut out of
+    that word (--password ment: "unrecognized argu[password removed]s", which shows it), and so was the name of an
+    option (--slug interval --interval 0: "argument --[not repeated]"). The message is now argparse's own for the
+    arguments as arguments_to_show() gives them: no word is in them but what the script knows by name or by place,
+    and the value an error is about is shown when it is the value of one of the script's own options."""
+    from conftest import load
+
+    pp = load("proofscene_proof")
+    for name in [n for n in os.environ if n.startswith("PROOFSCENE_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.chdir(tmp_path)
+    gone, word = pp.WORD_REMOVED, "Hunter2Mark"
+    # written onto an option's name, or after an option the script does not have: never repeated, whatever it is
+    for argv in (["send", "--file", "x.pdf", "--password" + word], ["send", "--file", "x.pdf", "--pasword" + word],
+                 ["publish", "stj_abc", "--password" + word], ["send", "--password-from-env" + word, "--file", "x.pdf"],
+                 ["send", "--password." + word], ["send", "--password," + word], ["send", "--password\u00a0" + word],
+                 ["send", "--passwordharbor"], ["send", "--slug", "--password" + word],
+                 ["send", "--secret", "publish"], ["send", "--secret", "prf_hunter2"], ["send", "--secret", "stj_Mark24"],
+                 ["send", "--bogus", "abc"], ["send", "--file", "x.pdf", "--", "--password", word],
+                 ["send", "C:/proofs/" + word + ".pdf"], ["send", "--yes=" + word], ["--" + word, "send"]):
+        line = argument_error(pp, capsys, argv)
+        for part in (word, "Hunter", "Mark", "harbor", "hunter2", "prf_", "stj_M", "abc"):
+            assert part not in line, (argv, line)
+        if argv[1:2] == ["--secret"]:
+            assert "unrecognized arguments: --%s %s " % (gone, gone) in line, (argv, line)
+    # (-hVALUE: argparse of Python 3.12 and later prints the help for it, exit 0; before that it is an argument error)
+    with pytest.raises(SystemExit):
+        pp.main(["send", "-h" + word])
+    assert word not in "".join(capsys.readouterr())
+    # the message's own words are whole, whatever the password is
+    line = argument_error(pp, capsys, ["send", "--password", "ment", "--bogus"])
+    assert "unrecognized arguments: --%s" % gone in line and "argu[" not in line, line
+    line = argument_error(pp, capsys, ["send", "--file", "x.pdf", "--password-from-env=xray"])
+    assert "ignored explicit argument '%s'" % pp.PASSWORD_REMOVED in line, line
+    line = argument_error(pp, capsys, ["send", "--file", "x.pdf", "--slug", "interval", "--interval", "0"])
+    assert "argument --interval: give a number of seconds" in line and gone not in line, line
+    line = argument_error(pp, capsys, ["send", "--password", "error", "--timeout"])
+    assert line.count("error") == 1 and pp.PASSWORD_REMOVED not in line, line
+    # the value of one of the script's own options is what the error is about, and is shown
+    assert "invalid int value: '10.5'" in argument_error(pp, capsys, ["list", "--limit", "10.5"])
+    assert "'10min' is not a number of seconds" in argument_error(pp, capsys, ["send", "--wait-timeout", "10min"])
+    assert "'10min' is not a number of seconds" in argument_error(pp, capsys, ["send", "--wait-timeout=10min"])
+    assert "at most 3,600" in argument_error(pp, capsys, ["--timeout", "-5", "me"])
+    # ...unless it is the password, given as one elsewhere in the same command
+    line = argument_error(pp, capsys, ["--timeout", word, "me", "--password", word])
+    assert "'%s' is not a number of seconds" % pp.PASSWORD_REMOVED in line and word not in line, line
+    # a mistyped option is named by the option it is written like, and by nothing of its own
+    line = argument_error(pp, capsys, ["send", "--file", "x.pdf", "--pasword", word])
+    assert line.endswith("Did you mean --password?") and "--%s %s" % (gone, gone) in line, line
+    assert "not repeated here" in line and line.count("stands for") == 1, line
+    line = argument_error(pp, capsys, ["send", "--file", "x.pdf", "--slugg", "CG1"])
+    assert line.endswith("Did you mean --slug?") and "slugg" not in line, line
+    line = argument_error(pp, capsys, ["send", "--password-from-envHunter12"])
+    assert line.endswith("Did you mean --password-from-env?"), line
+    assert "Did you mean" not in argument_error(pp, capsys, ["send", "--secret", word])
+    # what the script knows by name is repeated as before
+    assert "unrecognized arguments: --slug CG1042" in argument_error(pp, capsys, ["me", "--slug", "CG1042"])
+    assert "the following arguments are required: job" in argument_error(pp, capsys, ["publish"])
+    assert "invalid choice: '%s'" % gone in argument_error(pp, capsys, ["sendd", "--file", "x.pdf"])
+    line = argument_error(pp, capsys, ["get", "prf_abc123", "stj_abc123", "-x", "ab"])
+    assert "unrecognized arguments: stj_abc123 -x ab" in line, line
+    # arguments that pass once the word is left out: the word was what argparse refused, and nothing is repeated
+    line = argument_error(pp, capsys, ["send", "--file", "x.pdf", "--title", "-" + word])
+    assert word not in line and ("expected one argument" in line or "could not be read" in line), line
+
+
+def test_the_arguments_an_error_shows(tmp_path):
+    """arguments_to_show(): word by word, what an argument error may repeat."""
+    from conftest import load
+
+    pp = load("proofscene_proof")
+    valued, flags = pp.option_kinds(pp.build_parser())
+    assert {"--slug", "--password", "--file", "--timeout", "--limit"} <= valued
+    assert {"--publish", "--password-from-env", "--yes", "-h"} <= flags and not valued & flags
+    gone, secret = pp.WORD_REMOVED, pp.PASSWORD_REMOVED
+
+    def shown(*argv, hidden=()):
+        pp._HIDDEN[:] = list(hidden)
+        try:
+            return pp.arguments_to_show(list(argv), valued, flags, set(pp.COMMANDS))
+        finally:
+            pp._HIDDEN[:] = []
+
+    assert shown("send", "--file", "a b.pdf", "--slug", "CG1", "--publish") == (
+        ["send", "--file", "a b.pdf", "--slug", "CG1", "--publish"], [])
+    assert shown("send", "--password", "Hunter2", "--pub")[0] == ["send", "--password", secret, "--pub"]
+    assert shown("send", "--password=Hunter2", "--password=")[0] == ["send", "--password=" + secret, "--password="]
+    assert shown("send", "--password", "-Hunter2", hidden=["-Hunter2"])[0] == ["send", "--password", "-" + secret]
+    assert shown("send", "--password", "--Hunter2", hidden=["--Hunter2"])[0] == ["send", "--password", "--" + secret]
+    assert shown("send", "x" + "Hunter2" + "y", "Hunter2", hidden=["Hunter2"])[0] == ["send", secret, secret]
+    assert shown("--timeout", "Hunter2", "me", hidden=["Hunter2"])[0] == ["--timeout", secret, "me"]
+    assert shown("send", "--passwordHunter2") == (["send", "--" + gone], ["--password"])
+    assert shown("send", "--password-from-envHunter2") == (["send", "--" + gone], ["--password-from-env"])
+    assert shown("send", "--pasword", "Hunter2", "ab") == (["send", "--" + gone, gone, "ab"], ["--password"])
+    assert shown("send", "--secret", "abc", "abc") == (["send", "--" + gone, gone, "abc"], [])
+    assert shown("send", "--secret", "publish", "publish")[0] == ["send", "--" + gone, gone, "publish"]
+    assert shown("send", "-publish", "-x", "-xy") == (["send", "-" + gone, "-x", "-" + gone], ["--publish"])
+    assert shown("send", "--slug", "--passwordHunter2")[0] == ["send", "--slug", "--" + gone]
+    assert shown("send", "--title", "-my title", "--title", "-5")[0] == ["send", "--title", "-my title", "--title", "-5"]
+    assert shown("send", "-my title", "Hunter2")[0] == ["send", gone, gone]
+    assert shown("send", "--yes=Hunter2", "--yes=ab", "--p=Hunter2")[0] == [
+        "send", "--yes=" + gone, "--yes=ab", "--p=" + gone]
+    assert shown("send", "--", "--password", "Hunter2", "ab")[0] == ["send", "--", gone, gone, "ab"]
+    assert shown("send", "\u2014password", "Hunter2", "password:Hunter2")[0] == ["send", gone, gone, gone]
+    assert shown("get", "prf_abc", "stj_abc", "prf_", "stj_" + "a" * 41)[0] == ["get", "prf_abc", "stj_abc", gone, gone]
 
 
 @pytest.mark.parametrize("password", AWKWARD_PASSWORDS, ids=ascii)

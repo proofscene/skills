@@ -7,8 +7,9 @@ WebP pictures embedded as data: in <image>), CSS @import, url() to anything but 
 that load a picture, CSS escapes (a backslash, in a style sheet, a style attribute or any other value, as an escape can
 spell any of them), expression(), javascript: and behaviors, and animation that rewrites a link or a handler are all
 removed, in style attributes and presentation attributes as in <style>. A DTD or entities make the file refused. Text
-inside the file is kept as drawing data only. Custom properties (--brand: #e11d48) are kept, their values checked as
-any other value is.
+inside the file is kept as drawing data only; a title or a description is kept as its text alone, with no element
+inside it (a page reads what stands there as HTML). Custom properties (--brand: #e11d48) are kept, their values
+checked as any other value is.
 
 The file's own style sheet styles the file's own drawing, also inlined in a page beside other logos: every class and
 id of the file is renamed with a suffix from a hash of the clean file (.st0 is .st0-ps-<10 hex digits>, in its
@@ -38,7 +39,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 SVG_NS = "http://www.w3.org/2000/svg"
 XLINK_NS = "http://www.w3.org/1999/xlink"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
@@ -330,24 +331,93 @@ class _Absolute:
         self.kept = 0
 
 
-def sanitize_declarations(text, absolute=None):
+_DECLARATION_MARK_RE = re.compile(r"\\.|/\*|[\"'()\[\]{};]", re.S)
+_STRING_MARK_RE = {'"': re.compile(r'''\\.|["\n\r\f]''', re.S), "'": re.compile(r"""\\.|['\n\r\f]""", re.S)}
+_CLOSERS = {")": "(", "]": "[", "}": "{"}
+
+
+def _declarations(text, deadline=None):
+    """(the declarations of a style attribute or a rule's body as a browser reads them, how many it throws away as
+    read). One pass, as a browser's tokenizer goes: a comment is no part of the text and stands for a space (a quote
+    inside one opens no string, and a name with one in it is two names), but inside a string /* is text; nothing is
+    read after a comment left open; a string ends at its quote, and one left open at the end ends there; a string
+    broken by a line break makes its whole declaration void, and the next one starts after the following ";"; a
+    backslash takes the character after it with it; and a ";" inside ( ), [ ], { } or a string ends no declaration.
+    Read as written, a quote inside a comment held the declarations after it inside one value, and a browser applied
+    them (position:fixed, z-index). SvgTimeLimit past the deadline."""
+    found, piece, open_blocks, void, thrown, pos, marks = [], [], [], False, 0, 0, 0
+
+    def end():
+        nonlocal piece, void, thrown
+        if void:
+            thrown += 1
+        else:
+            found.append("".join(piece))
+        piece, void = [], False
+
+    while True:
+        m = _DECLARATION_MARK_RE.search(text, pos)
+        if m is None:
+            piece.append(text[pos:])
+            break
+        marks += 1
+        if marks % TIME_CHECK_EVERY == 0:
+            _in_time(deadline)
+        piece.append(text[pos:m.start()])
+        mark, pos = m.group(), m.end()
+        if mark == "/*":
+            close = text.find("*/", pos)
+            if close < 0:
+                thrown += 1
+                break
+            piece.append(" ")
+            pos = close + 2
+        elif mark in "\"'":
+            start = m.start()
+            while True:
+                marks += 1
+                if marks % TIME_CHECK_EVERY == 0:
+                    _in_time(deadline)
+                s = _STRING_MARK_RE[mark].search(text, pos)
+                if s is None:
+                    # left open at the end: it ends there
+                    piece.append(text[start:] + mark)
+                    pos = len(text)
+                    break
+                pos = s.end()
+                if s.group() == mark:
+                    piece.append(text[start:pos])
+                    break
+                if s.group()[0] != "\\":
+                    void = True
+                    break
+        elif mark == ";" and not open_blocks:
+            end()
+        elif mark in "([{":
+            open_blocks.append(mark)
+            piece.append(mark)
+        elif mark in _CLOSERS:
+            if open_blocks and open_blocks[-1] == _CLOSERS[mark]:
+                open_blocks.pop()
+            piece.append(mark)
+        else:
+            piece.append(mark)
+    end()
+    return found, thrown
+
+
+def sanitize_declarations(text, absolute=None, deadline=None):
     """Return (clean declarations, number removed) for a style attribute or a rule's body; absolute (an _Absolute)
-    keeps position:absolute. The text is read as a browser reads it: comments are no part of it (a quote inside one
-    opens no string), nothing is read after a comment left open, and a string broken by a line break or left open
-    ends the list where its declaration starts (_string_cut): read as written, such a string held the declarations
-    after it inside one value, and a browser applied them (position:fixed, z-index)."""
-    kept, removed = [], 0
-    text = _strip_comments(text or "")
-    cut = text.find("/*")
-    if cut >= 0:
-        text, removed = text[:cut], removed + 1
-    cut = _string_cut(text) if '"' in text or "'" in text else None
-    if cut is not None:
-        text, removed = text[:cut], removed + 1
-    for decl in _split_top(text, ";"):
+    keeps position:absolute. The text is read as a browser reads it (_declarations); what is kept is written without
+    its comments, each declaration whole. SvgTimeLimit past the deadline."""
+    kept = []
+    found, removed = _declarations(text or "", deadline)
+    for n, decl in enumerate(found):
+        if n % TIME_CHECK_EVERY == TIME_CHECK_EVERY - 1:
+            _in_time(deadline)
         if not decl.strip():
             continue
-        if ":" not in decl:
+        if ":" not in decl or "/*" in decl:
             removed += 1
             continue
         prop, value = decl.split(":", 1)
@@ -1517,8 +1587,13 @@ _OVERFLOW_SIDES = ("-x", "-y", "-inline", "-block")
 # opacity), whatever the file's style sheet says and however it says it: nothing of the sheet has to be read to know
 # it. Asking the sheet instead (which rule may apply to the root, and what it sets) was review after review of ways
 # to write a size the reading missed: a comment inside a name, a class in another case, a logical width.
+# No clip margin either: a browser that reaches what a box of no size holds through its clip margin (Chromium) gave a
+# hidden sheet's shapes the page's clicks. It is written 0px: Chromium takes no 0 without a unit for it, and the
+# declaration it throws away holds nothing. (_EARLIER_PINS: what 1.0.8 wrote, read as the pin in a file cleaned again.)
 SPRITE_PIN = ("width:0!important;height:0!important;min-width:0!important;min-height:0!important;padding:0!important;"
-              "border:0!important;overflow:hidden!important;opacity:0!important")
+              "border:0!important;overflow:hidden!important;overflow-clip-margin:0px!important;opacity:0!important")
+_EARLIER_PINS = ("width:0!important;height:0!important;min-width:0!important;min-height:0!important;"
+                 "padding:0!important;border:0!important;overflow:hidden!important;opacity:0!important",)
 
 
 def style_sheet(el):
@@ -1556,9 +1631,12 @@ def _own_values(style, name):
 def _unpinned(style):
     """A root's style attribute without the cleaner's own SPRITE_PIN at its end: what the file says of itself."""
     style = style or ""
-    if style == SPRITE_PIN:
-        return ""
-    return style[:-len(SPRITE_PIN) - 1] if style.endswith(";" + SPRITE_PIN) else style
+    for pin in (SPRITE_PIN,) + _EARLIER_PINS:
+        if style == pin:
+            return ""
+        if style.endswith(";" + pin):
+            return style[:-len(pin) - 1]
+    return style
 
 
 def _of_no_size(root):
@@ -1649,7 +1727,7 @@ def _copy(el, count):
             count.other += 1
             continue
         if canonical == "style":
-            clean, gone = sanitize_declarations(value, count.absolute)
+            clean, gone = sanitize_declarations(value, count.absolute, count.deadline)
             count.unsafe += gone
             if clean:
                 new.set("style", clean)
@@ -1671,6 +1749,17 @@ def _copy(el, count):
         count.unsafe += gone
         count.other += len(el)
         new.text = clean
+        return new
+    if name in ("title", "desc"):
+        # a name or a description is text. A page's HTML parser reads what stands inside <title> and <desc> as HTML,
+        # not as SVG: a <style> there is an HTML style element, whose text is applied as written, &amp; and all, so
+        # a sheet cleaned as SVG was another sheet for the page (position:fixed over all of it), and other elements
+        # there took the page's own content into them. The element's own text is kept; every element inside it is
+        # left out with all it holds.
+        new.text = style_sheet(el)
+        for child in el:
+            risky = any(_split(d.tag)[1].lower() in UNSAFE_ELEMENTS | {"style"} for d in child.iter())
+            count.unsafe, count.other = count.unsafe + risky, count.other + (not risky)
         return new
     new.text = el.text
     last = None
@@ -2782,10 +2871,10 @@ def serialize(root):
     return ET.tostring(root, encoding="unicode")
 
 
-def _sprite_sheet(root):
+def _sprite_sheet(root, deadline=None):
     """Whether a source's root <svg> says of itself that it is a hidden sprite sheet (_of_no_size), by its own
     attributes as the clean file writes them: known before the file is cleaned, and the same for the clean file."""
-    own = _copy(ET.Element(root.tag, dict(root.attrib)), _Counter(absolute=_Absolute()))
+    own = _copy(ET.Element(root.tag, dict(root.attrib)), _Counter(deadline, absolute=_Absolute()))
     return own is not None and _of_no_size(own)
 
 
@@ -2794,7 +2883,7 @@ def sanitize_tree(root, deadline=None):
     # position:absolute stays only in a hidden sprite sheet, and its root is then held to no size (SPRITE_PIN, last
     # in its style attribute and written once, also for a file cleaned again), wherever the file says absolute: in
     # the root's own style or in a rule
-    count = _Counter(deadline, absolute=_Absolute() if _sprite_sheet(root) else None)
+    count = _Counter(deadline, absolute=_Absolute() if _sprite_sheet(root, deadline) else None)
     clean = _copy(root, count)
     if count.absolute is not None and count.absolute.kept:
         clean.set("style", ";".join(part for part in (_unpinned(clean.get("style")), SPRITE_PIN) if part))

@@ -1417,13 +1417,14 @@ def test_a_width_of_zero_is_one_a_browser_takes(style):
 
 @pytest.mark.parametrize("style, kept", [
     ('x:/*"*/;position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;y:"',
-     "inset:0;width:100vw;height:100vh"),
-    ('x:"a&#10;;position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;y:"', ""),
-    ('x:"a&#13;;position:sticky;top:0;z-index:9;y:"', ""),
+     'inset:0;width:100vw;height:100vh;y:""'),
+    ('x:"a&#10;;position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;y:"',
+     'inset:0;width:100vw;height:100vh;y:""'),
+    ('x:"a&#13;;position:sticky;top:0;z-index:9;y:"', 'top:0;y:""'),
     ("fill:#123456;/*;position:fixed;z-index:9", "fill:#123456"),
-    ("fill:#123456;stroke:red//**/*;position:fixed;*/;z-index:5", "fill:#123456;stroke:red"),
+    ("fill:#123456;stroke:red//**/*;position:fixed;*/;z-index:5", "fill:#123456;stroke:red/ *"),
     ("fill:#123456/* a quote \" in a comment */;stroke:#654321", "fill:#123456;stroke:#654321"),
-    ("fi/**/ll:#123456;position:fi/**/xed;z-/**/index:4", "fill:#123456"),
+    ("fi/**/ll:#123456;position:fi/**/xed;z-/**/index:4", ""),
     ('fill:#123456;font-family:"A;B";stroke:#654321', 'fill:#123456;font-family:"A;B";stroke:#654321'),
 ], ids=["quote-in-a-comment", "line-break-in-a-string", "carriage-return-in-a-string", "comment-left-open",
         "comment-made-by-a-comment", "honest-comment", "comment-inside-a-name", "honest-string"])
@@ -1431,9 +1432,10 @@ def test_a_style_attribute_is_read_as_a_browser_reads_it(style, kept):
     """Review of 1.0.8 (in 1.0.7 too): a style attribute was split at its semicolons with quotes read as written, so a
     quote inside a comment (x:/*"*/;position:fixed;...;y:") or a string broken by a line break held every declaration
     after it inside one value, which was kept as written; a browser, to which a comment is nothing and a broken
-    string ends at the break, applied them: position:fixed and z-index over the whole page. Comments are taken out
-    first, nothing is read after one left open, and a broken or open string ends the list where its declaration
-    starts; a string and a comment written properly are kept as they were."""
+    string ends at the break, applied them: position:fixed and z-index over the whole page. A comment is a space
+    (a name with one in it is two names, as for a browser), nothing is read after one left open, a broken string
+    makes its own declaration void, and one left open at the end ends there; each declaration after that is checked
+    as any other, so fixed, sticky and z-index go and the rest stays."""
     svg = ("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\" width=\"10\" height=\"10\" style='%s'>"
            '<rect width="5000" height="5000" fill="#e00"/></svg>' % style)
     text = fl.svg_sanitize.sanitize(svg.encode())[0].decode()
@@ -1445,6 +1447,101 @@ def test_a_style_attribute_is_read_as_a_browser_reads_it(style, kept):
 
 
 SPRITE_ROOT = '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute">'
+
+
+@pytest.mark.parametrize("inside, text", [
+    ("<style>.a{--x:&amp;position:fixed;inset:0;width:100vw;height:100vh;--y:&amp;z-index:2147483647}</style>", ""),
+    ("<style>.a{--x:&gt;position:fixed;inset:0;width:100vw;height:100vh;--y:&gt;z-index:2147483647}</style>", ""),
+    ("Acme <g><style>svg{fill:red}</style><a href=\"#x\"><rect width=\"9000\" height=\"9000\"/></a></g>logo", "Acme logo"),
+    ("Acme<image href=\"#i\"/><svg width=\"9000\" height=\"9000\"><rect width=\"9\" height=\"9\"/></svg> mark", "Acme mark"),
+    ("<title><desc><style>svg{fill:red}</style></desc></title>plain", "plain"),
+    ("Acme &amp; Sons &lt;logo&gt;", "Acme & Sons <logo>"),
+], ids=["style-with-amp", "style-with-gt", "elements-and-a-style", "image-and-svg", "title-in-a-title", "plain-text"])
+@pytest.mark.parametrize("name", ["title", "desc", "TITLE"])
+def test_a_title_or_a_description_is_kept_as_text_alone(name, inside, text):
+    """Review of 1.0.8 (in 1.0.7 too): a page's HTML parser reads what stands inside <title> and <desc> as HTML, not as
+    SVG. A <style> there became an HTML style element, whose text a browser applies as written: the cleaner had read
+    --x:&position:fixed as one custom property and written the & as &amp;, and the page read --x:&amp then
+    position:fixed and z-index, the logo over the whole page in Chromium, Firefox and WebKit. Other elements there
+    took what followed the logo in the page into them. A title or a description is its text; every element inside
+    it is left out with all it holds."""
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" class="a" viewBox="0 0 100 100" width="100" height="100"><%s>%s</%s>'
+           '<rect width="100" height="100" fill="#e00"/></svg>' % (name, inside, name))
+    clean, info = fl.svg_sanitize.sanitize(svg.encode())
+    root = fl.svg_sanitize.parse_svg(clean)
+    kept = [el for el in root.iter() if el.tag.rsplit("}", 1)[-1] in ("title", "desc")]
+    assert len(kept) == 1 and len(kept[0]) == 0 and (kept[0].text or "") == text, clean
+    assert [el.tag.rsplit("}", 1)[-1] for el in root.iter()] == ["svg", name.lower(), "rect"], clean
+    for word in (b"position", b"z-index", b"9000", b"<style", b"<a ", b"<image"):
+        assert word not in clean, clean
+    assert bool(info["removed_unsafe"]) == ("<style" in inside), info
+    assert fl.svg_sanitize.sanitize(clean)[0] == clean
+
+
+def test_a_sprite_sheet_s_root_is_held_with_no_clip_margin():
+    """Review of 1.0.8: Chromium reaches what a box of no size holds through its overflow-clip-margin, so a hidden
+    sprite sheet whose sheet said svg{overflow:clip;overflow-clip-margin:5000px} took the page's clicks (nothing was
+    painted: the root's opacity is 0). The cleaner's declarations hold the margin to 0px (Chromium takes no 0 without
+    a unit there), and a file that 1.0.8 cleaned comes out of 1.0.9 with the one new set of them."""
+    pin = fl.svg_sanitize.SPRITE_PIN
+    assert "overflow-clip-margin:0px!important" in pin and pin.endswith("opacity:0!important")
+    sheet = NO_SIZE % ("", "<style>svg{overflow:clip;overflow-clip-margin:5000px;%s}rect{pointer-events:all}</style>" % PINNED)
+    text = fl.svg_sanitize.sanitize(sheet.encode())[0].decode()
+    assert lays_nothing_over_the_page(text) is True
+    for earlier in fl.svg_sanitize._EARLIER_PINS:
+        assert "clip-margin" not in earlier
+        old = SPRITE_ROOT.replace("position:absolute", "position:absolute;" + earlier) + "<symbol id=\"s\"/></svg>"
+        again = fl.svg_sanitize.sanitize(old.encode())[0].decode()
+        assert lays_nothing_over_the_page(again) is True and earlier not in again, again
+        assert fl.svg_sanitize.parse_svg(again.encode()).get("style") == "position:absolute;" + pin
+
+
+@pytest.mark.parametrize("style, kept", [
+    ('fill:#123456;font-family:"a/*b";stroke:#654321', "fill:#123456;stroke:#654321"),
+    ('fill:#123456;font-family:"Arial', 'fill:#123456;font-family:"Arial"'),
+    ("fill:#123456;font-family:&apos;Arial", "fill:#123456;font-family:'Arial'"),
+    ('fill:#123456;y:"a&#10;;stroke:#654321;font-family:"A B"', 'fill:#123456;stroke:#654321;font-family:"A B"'),
+    ('fill:#123456;y:"a&#10;b";stroke:#654321;font-family:"A B"', "fill:#123456"),
+    ("fill:#123456;--a:{;position:fixed;z-index:3};stroke:#654321", "fill:#123456;stroke:#654321"),
+    ("fill:#123456;--a:(;position:fixed;z-index:3;stroke:#654321", "fill:#123456"),
+    ("fill:#123456;--a:[;fill:red;];stroke:#654321", "fill:#123456;--a:[;fill:red;];stroke:#654321"),
+    ("fill:#123456;&amp;{position:fixed;inset:0};stroke:#654321", "fill:#123456;stroke:#654321"),
+    ("fill:r/**/ed;stroke:#654321", "fill:r ed;stroke:#654321"),
+], ids=["comment-mark-in-a-string", "string-open-at-the-end", "single-quote-open-at-the-end", "broken-string-then-more",
+        "broken-string-then-a-string-over-the-rest",
+        "braces-hold-semicolons", "bracket-left-open", "square-brackets-hold-semicolons", "nested-rule",
+        "comment-is-a-space"])
+def test_a_style_attribute_s_strings_and_blocks_are_a_browser_s(style, kept):
+    """Review of 1.0.8: taking the comments out before the strings were read threw away every declaration after a
+    string that held /* (font-family:"a/*b"), and a string left open at the end, which a browser ends there, took its
+    declaration with it. The attribute is read in one pass as a browser's tokenizer goes: a comment outside a string
+    is a space, a string broken by a line break makes its own declaration void and the next is read, and a ";"
+    inside ( ), [ ], { } or a string ends no declaration. What is kept holds no /* and no block left open, so the
+    clean attribute reads the same for the cleaner and for a browser, and nothing written after it (the cleaner's own
+    declarations on a sprite sheet's root) is taken into a value."""
+    svg = ("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\" width=\"10\" height=\"10\" style='%s'>"
+           '<rect width="5000" height="5000" fill="#e00"/></svg>' % style)
+    text = fl.svg_sanitize.sanitize(svg.encode())[0].decode()
+    assert lays_nothing_over_the_page(text) is False
+    assert (fl.svg_sanitize.parse_svg(text.encode()).get("style") or "") == kept, text
+    zero = svg.replace('width="10" height="10"', 'width="0" height="0"').replace("style='", "style='" + PINNED + ";")
+    held = fl.svg_sanitize.sanitize(zero.encode())[0].decode()
+    assert lays_nothing_over_the_page(held) is True
+    assert fl.svg_sanitize.parse_svg(held.encode()).get("style").endswith(";" + fl.svg_sanitize.SPRITE_PIN)
+
+
+@pytest.mark.parametrize("unit", ["a:b;", "/**/a:b;", '"a";', "\\a;", "(a);"])
+def test_a_long_style_attribute_stops_at_the_time_limit(unit):
+    """Review of 1.0.8: a style attribute was read to its end whatever the time limit (megabytes of a:b; took 14 s past
+    a limit of 1 s in 1.0.7 and, read twice for the sprite sheet rule, 27 s in 1.0.8). The reading looks at the clock
+    as it goes, in each of its loops."""
+    unit = unit.replace('"', "&quot;")
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" style="%s"><rect width="9" height="9"/></svg>'
+           % (unit * (3_000_000 // len(unit)))).encode()
+    began = time.monotonic()
+    with pytest.raises(fl.svg_sanitize.SvgTimeLimit):
+        fl.svg_sanitize.sanitize(svg, deadline=time.monotonic() + 0.2)
+    assert time.monotonic() - began < 5.0
 
 
 @pytest.mark.parametrize("sprite", [

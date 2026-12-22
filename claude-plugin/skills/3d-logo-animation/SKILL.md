@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Needs network access to the Proofscene website. Calls the Proofscene MCP server that this plugin connects, which needs no sign-in."
 metadata:
   author: Proofscene
-  version: "1.0.8"
+  version: "1.0.9"
 ---
 
 # 3D Logo Animation
