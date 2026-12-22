@@ -262,8 +262,10 @@ def class_tokens(value):
 def _plain_urls(value):
     """Every url( in the value, as written, is a quoted string or a plain address up to its ")": a quote, a bracket or
     a brace inside an unquoted url(), or a space before more of it, makes a browser read the rest of the sheet another
-    way than this cleaner does, so such a value is not kept."""
-    low, at = value.lower(), 0
+    way than this cleaner does, so such a value is not kept. (Found in the value's ASCII lower case, which is as long
+    as the value: lower() writes a capital dotted I as two characters, and every url( after one was then looked at a
+    character late, its "#" passed over and the quote behind it taken for the start of a string.)"""
+    low, at = value.translate(_ASCII_LOWER), 0
     while True:
         at = low.find("url(", at)
         if at < 0:

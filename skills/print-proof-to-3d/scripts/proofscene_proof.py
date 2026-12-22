@@ -468,8 +468,13 @@ def ignored_password_notice(obj):
     link went live, and publish stops at its warnings without it). The same send run again is no way to do it: it
     uploads the PDF again, or is refused on a link that is live."""
     proof = obj.get("proof") if isinstance(obj.get("proof"), dict) else {}
-    if obj.get("published") is True and isinstance(proof.get("id"), str):
-        if isinstance(obj.get("job"), str):
+
+    def is_id(value):
+        # (an id goes into a command to run only when it is written as one: prf_... or stj_..., nothing a shell reads)
+        return isinstance(value, str) and ID_RE.fullmatch(value) is not None
+
+    if obj.get("published") is True and is_id(proof.get("id")):
+        if is_id(obj.get("job")):
             return (MESSAGES["password_env_ignored"]
                     + MESSAGES["password_env_ignored_live"] % (obj["job"], proof["id"]))
         return MESSAGES["password_env_ignored"] + MESSAGES["password_env_ignored_live_no_job"] % proof["id"]
@@ -1363,10 +1368,11 @@ def arguments_to_show(argv, valued, flags, commands):
     is in it that may be the link's password, however the option before it was mistyped (--pasword VALUE, --secret
     VALUE, --passwordVALUE, --password:VALUE, a long dash for the two hyphens, password VALUE) and wherever argparse
     would have put it in its message. What the list keeps is what this script knows by name or by place: the command
-    (send, publish), where it is the first word that belongs to no option, and the one job or link id (stj_...,
+    (send, publish), where it is the first word that belongs to no option of this script (also after an option the
+    script does not have: --json send is refused for --json, not for send), and the one job or link id (stj_...,
     prf_...) of a command that takes one, unless it is the password's own value (a password may be written like an
     id) or follows an option or a word this script does not know (-x prf_..., pw send), after which the place of an
-    id is no longer known;
+    id is no longer known, and after a word that is no command the command's place is taken;
     an option of this script or the start of one (--slug, --pub); one letter after one hyphen (-p); the value of an
     option of this script that takes one, after it or written onto it (--limit 10.5, --file=order.pdf: the option's
     own value, which the error is about); and a word of fewer than 4 characters, which is no password. The
@@ -1441,13 +1447,14 @@ def arguments_to_show(argv, valued, flags, commands):
             if like and like not in hints and without_password(arg) == arg:
                 hints.append(like)
             out.append(left_out(arg))
-        elif (not after_stray and without_password(arg) == arg
-              and (arg in commands if command is None else ids and ID_RE.fullmatch(arg))):
+        elif (without_password(arg) == arg
+              and (arg in commands if command is None else not after_stray and ids and ID_RE.fullmatch(arg))):
             command, ids = (arg, int(arg in TAKES_AN_ID)) if command is None else (command, ids - 1)
             out.append(arg)
         else:
-            # (a word this script has no place for: the word after it may be what it was meant to carry)
-            stray, ids = True, 0
+            # (a word this script has no place for: the word after it may be what it was meant to carry, and where no
+            # command stood before it, it stands in the command's place)
+            stray, ids, command = True, 0, command or ""
             out.append(left_out(arg, short_is_none=not after_stray))
     return out, hints
 

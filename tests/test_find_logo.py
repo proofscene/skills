@@ -11,6 +11,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 import zlib
+from xml.sax.saxutils import escape, quoteattr
 
 import pytest
 
@@ -1528,6 +1529,32 @@ def test_a_style_attribute_s_strings_and_blocks_are_a_browser_s(style, kept):
     held = fl.svg_sanitize.sanitize(zero.encode())[0].decode()
     assert lays_nothing_over_the_page(held) is True
     assert fl.svg_sanitize.parse_svg(held.encode()).get("style").endswith(";" + fl.svg_sanitize.SPRITE_PIN)
+
+
+@pytest.mark.parametrize("before", ["\u0130", "\u0130\u0130\u0130\u0130", "\u0130 x \u0130", "'\u0130' ",
+                                    "\u1e9e \u0130"])
+def test_a_url_is_read_where_it_stands_in_the_value(before):
+    """Code review of 1.0.9 (the fault was in every version before it): the place of each url( was found in the value's
+    lower case and read in the value itself. lower() writes a capital dotted I as two characters, so after one every
+    url( was read a character late: the "#" of an unquoted url(#"b) was passed over, the quote behind it was taken
+    for the start of a string, and the declarations a browser reads after the ")" (position:fixed, a z-index) were
+    kept as that string's text. The place is found in the value's ASCII lower case, which is as long as the value."""
+    for rest in ('url(#"b);position:fixed;inset:0;z-index:2147483647;y:"z)', "url(#'b);position:fixed;inset:0;y:'z)",
+                 'URL(#"b);position:fixed;z-index:9;y:"z)', 'url( #"b);position:sticky;y:"z)'):
+        style = "fill:%s %s" % (before, rest)
+        for svg in ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" style=%s><path d="M0 0h9v9z"/></svg>'
+                    % quoteattr(style),
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style>.a{%s}</style>'
+                    '<path class="a" d="M0 0h9v9z"/></svg>' % escape(style)):
+            text = fl.svg_sanitize.sanitize(svg.encode())[0].decode()
+            assert lays_nothing_over_the_page(text) is False
+            assert "position" not in text and "inset" not in text and "url(" not in text, text
+    # a url(#id) written whole is kept after the same letters
+    kept = "font-family:'%s';fill:url(#g)" % before.replace("'", "")
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><linearGradient id="g"><stop offset="0"/>'
+           '</linearGradient><path style=%s d="M0 0h9v9z"/></svg>' % quoteattr(kept))
+    text = fl.svg_sanitize.sanitize(svg.encode())[0].decode()
+    assert re.search(r"fill:url\(#g-ps-[0-9a-f]+\)", text) and before.replace("'", "") in text, text
 
 
 @pytest.mark.parametrize("unit", ["a:b;", "/**/a:b;", '"a";', "\\a;", "(a);"])

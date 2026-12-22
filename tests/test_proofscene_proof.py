@@ -1844,6 +1844,12 @@ def test_an_argument_error_is_made_from_what_the_script_knows(monkeypatch, capsy
     assert "unrecognized arguments: --slug CG1042" in argument_error(pp, capsys, ["me", "--slug", "CG1042"])
     assert "the following arguments are required: job" in argument_error(pp, capsys, ["publish"])
     assert "invalid choice: '%s'" % gone in argument_error(pp, capsys, ["sendd", "--file", "x.pdf"])
+    # an option the script does not have is what the error is about, wherever it stands: not the command after it
+    for argv in (["-v", "send", "--file", "a.pdf"], ["--json", "send", "--file", "a.pdf"], ["--verbose", "list"],
+                 ["--timeout", "30", "--json", "wait", "stj_abc123"]):
+        line = argument_error(pp, capsys, argv)
+        assert "unrecognized arguments: " + ("-v" if argv[0] == "-v" else "--" + gone) in line, line
+        assert "invalid choice" not in line, line
     line = argument_error(pp, capsys, ["get", "prf_abc123", "stj_abc123", "-x", "ab"])
     assert "unrecognized arguments: %s -x %s" % (gone, gone) in line, line
     # arguments that pass once the word is left out: the word was what argparse refused, and nothing is repeated
@@ -1922,6 +1928,15 @@ def test_the_arguments_an_error_shows(tmp_path):
     assert shown("--yes", "wait", "--publish", "stj_abc", "--interval", "5")[0] == [
         "--yes", "wait", "--publish", "stj_abc", "--interval", "5"]
     assert shown("send", "--yes", "send")[0] == ["send", "--yes", gone]
+    # an option the script does not have, written before the command: the command is still the command (the error is
+    # about the option), unless a word that is no command stood in its place first
+    assert shown("-v", "send", "--file", "a.pdf")[0] == ["-v", "send", "--file", "a.pdf"]
+    assert shown("--json", "send", "--file", "a.pdf")[0] == ["--" + gone, "send", "--file", "a.pdf"]
+    assert shown("--timeout", "30", "--json", "wait", "stj_abc")[0] == [
+        "--timeout", "30", "--" + gone, "wait", "stj_abc"]
+    assert shown("--secret", "Hunter2Mark", "send")[0] == ["--" + gone, gone, gone]
+    assert shown("pw", "send")[0] == ["pw", gone]
+    assert shown("-p", "send", "list", hidden=["send"])[0] == ["-p", secret, gone]
     # after a word the script does not know, the place of an id is not known either
     assert shown("get", "--pasword", "--slug", "x", "prf_abc", "prf_abd")[0] == [
         "get", "--" + gone, "--slug", "x", gone, gone]
@@ -2140,6 +2155,26 @@ def test_the_variable_is_read_only_with_password_from_env(run, api, PDF, tmp_pat
 
 def uploads(api):
     return len([1 for m, p, _, _ in api.state.requests if m == "POST" and p == "/api/v1/jobs"])
+
+
+def test_the_unread_variable_s_notice_takes_an_id_only_as_an_id_is_written():
+    """Code review of 1.0.9: the notice wrote the link's id and the job's from the answer into a command to run, as
+    they came. An id goes into that command only when it is written as an id is (prf_... or stj_..., letters, digits,
+    _ and -); for any other the notice names the command with the id's place left open."""
+    from conftest import load
+
+    pp = load("proofscene_proof")
+    live = {"published": True, "job": "stj_abc123", "proof": {"id": "prf_abc123"}}
+    assert "publish stj_abc123 --proof-id prf_abc123 %s --yes" % FROM_ENV in pp.ignored_password_notice(live)
+    for link in ("prf_x; echo hi", "prf_x $(id)", "prf_x\nrm -r .", "`id`", "prf_x|id", "prf_", "prf_" + "a" * 41, 7,
+                 None):
+        notice = pp.ignored_password_notice(dict(live, proof={"id": link}))
+        assert "publish <job> --proof-id <prf_...> %s --yes" % FROM_ENV in notice, notice
+        assert not isinstance(link, str) or len(link) < 6 or link not in notice, notice
+    for job in ("stj_x; echo hi", "stj_x && id", "$(id)", "stj_x\nid", 7, None):
+        notice = pp.ignored_password_notice(dict(live, job=job))
+        assert "publish <job> --proof-id prf_abc123 %s --yes" % FROM_ENV in notice, notice
+        assert not isinstance(job, str) or job not in notice, notice
 
 
 def test_the_unread_variable_s_notice_names_the_command_for_this_link(run, api, PDF, tmp_path):

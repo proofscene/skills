@@ -16,6 +16,11 @@
   or a string ends no declaration. Declarations after `font-family:"a/*b"` are kept; 1.0.8 had thrown them away.
   The reading looks at the clock as it goes: megabytes of declarations stop at the time limit, where they had run
   many seconds past it.
+- **company-logo-finder**: each `url(` in a style value is read where it stands. Its place was found in the
+  value's lower case, which writes a capital dotted I (`İ`) as two characters, so after one every `url(` was read a
+  character late: an unquoted `url(#"b)` passed for a quoted one, and the `position:fixed` and `z-index` a browser
+  reads after its `)` were kept as text of a string (in every version before this one). The logo covered the page
+  in Chromium, Firefox and WebKit; such a value is now left out.
 - **print-proof-to-3d**: the error for arguments the script refuses is made from the arguments without any word
   that may be the link's password, so none is in it, however it was written: onto the option's name
   (`--passwordVALUE`, `--pasword=VALUE`), after an option the script does not have (`--secret VALUE`, `-x VALUE`),
@@ -24,8 +29,12 @@
   command, an id only as the one id of `wait`, `publish` or `get`, and the password's own value nowhere. Such a
   word reads `[not-repeated]`, the password's own value `[password-removed]`, and a mistyped option is named by
   the option it is written like ("Did you mean --password?"). The message's own words are whole (1.0.8 cut a
-  password out of `arguments`), and the value of one of the script's own options is shown when the error is about
-  it (`--limit 10.5`).
+  password out of `arguments`), the value of one of the script's own options is shown when the error is about it
+  (`--limit 10.5`), and an option the script does not have is what the error names, also before the command
+  (`--json send`).
+- **print-proof-to-3d**: the notice for a password variable that was not read writes a link's id and a job's id
+  into the command it names only when they are written as ids are (`prf_...`, `stj_...`); for any other answer it
+  names the command with the id's place left open.
 
 ## 1.0.8 (2026-12-21)
 
