@@ -1663,13 +1663,31 @@ def test_a_logo_takes_nothing_from_the_element_it_is_placed_in_by_all(name, valu
     fixed header."""
     decl = "%s:%s" % (name, value)
     svg = (SVG_HEAD.replace("<svg ", "<svg style=\"%s;fill:#123456\" ", 1)
-           + "<style>svg{%s;stroke:#654321}g{%s}</style><g style=\"%s\"><path d=\"M0 0h9v9H0z\" style=\"%s;opacity:.5\"/>"
-           "</g></svg>") % (decl, decl, decl, decl, decl)
+           + "<style>svg{%s;stroke:#654321}g{%s}</style><g style=\"%s\">"
+           "<path d=\"M0 0h9v9H0z\" style=\"%s;opacity:.5\"/></g></svg>") % (decl, decl, decl, decl, decl)
     clean, info = fl.clean_svg(svg.encode())
     text = clean.decode()
     assert not re.search(r"(?<![\w-])all\s*:", text, re.I), text
     assert "fill:#123456" in text and "stroke:#654321" in text and "opacity:.5" in text, text
     assert info["removed_unsafe"] == 5 and info["draws"], info
+
+
+@pytest.mark.parametrize("value", ["list-item", "LIST-ITEM", "inline list-item", "block flow list-item", "var(--d)",
+                                   "l\\69st-item", "list-item !important", "list-item/**/"])
+def test_a_logo_is_no_item_of_the_page_s_numbered_list(value):
+    """Review of 1.0.9: display:list-item on a logo's root counted in the page's own numbered list (inside the second
+    item of an <ol>, Firefox numbered the third one 4). display keeps plain keywords, none of them list-item, as a
+    declaration and as an attribute; var() or an escape could spell the same word, so neither is a value of it."""
+    root = "<svg display=\"%s\" style=\"--d:list-item;display:%s;fill:#123456\" " % (value, value)
+    svg = (SVG_HEAD.replace("<svg ", root, 1)
+           + "<style>svg{display:%s;stroke:#654321}</style><g display=\"none\" style=\"display:inline-block\">"
+           "<path d=\"M0 0h9v9H0z\"/></g><path d=\"M0 0h9v9H0z\" display=\"INLINE\"/></svg>" % value)
+    clean, info = fl.clean_svg(svg.encode())
+    text = clean.decode()
+    assert re.findall(r"display[=:]\"?([^;\"}]*)", text) == ["none", "inline-block", "INLINE"], text
+    # (a sheet with a backslash in it is not kept at all)
+    assert "fill:#123456" in text and ("stroke:#654321" in text) == ("\\" not in value), text
+    assert info["removed_unsafe"] == 3 and info["draws"], info
 
 
 def test_a_rule_a_browser_drops_for_an_empty_selector_stays_dropped():

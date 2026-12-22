@@ -1294,9 +1294,11 @@ PASSWORD_REMOVED = "[password-removed]"
 WORD_REMOVED = "[not-repeated]"
 NOT_REPEATED = " (%s stands for a word of the command that is not repeated here, as it may be the link's password)"
 DID_YOU_MEAN = " Did you mean %s?"
-# (the command's place holds a word that is not repeated: an option of a command written before the command, as in
-# --password-from-env publish ..., or a word this script has no place for. Written first, the command is read)
-COMMAND_FIRST = " Write the command first, then its options."
+# (an option of a command, or one this script does not have, stands before the command: argparse reads the word after
+# it as the command, as in --password-from-env publish ... and --file order.pdf send, or refuses the option, as in
+# --yes publish .... Written first, the command is read)
+COMMAND_FIRST = " (write the command first, then its options)"
+_LATE = []  # (that option as an error shows it, whether it is an option of this script) when this run has one
 NOT_READ = ("the arguments could not be read as they are written (no word of them is repeated here, as one may be the "
             "link's password): see --help for each option and its value")
 _HIDDEN = []  # what this run's arguments give as the link's password: never in an argument error
@@ -1365,7 +1367,7 @@ def password_values(argv, options=()):
 NEGATIVE_NUMBER_RE = re.compile(r"-[0-9]+|-[0-9]*[.][0-9]+")
 
 
-def arguments_to_show(argv, valued, flags, commands):
+def arguments_to_show(argv, valued, flags, commands, main=()):
     """(the arguments as an argument error may repeat them, the options a left-out option is written like). The
     error for arguments argparse refuses is made from this list and never from the arguments themselves, so no word
     is in it that may be the link's password, however the option before it was mistyped (--pasword VALUE, --secret
@@ -1398,6 +1400,10 @@ def arguments_to_show(argv, valued, flags, commands):
         if name in options:
             return name
         starts = [o for o in options if o.startswith(name)] if name.startswith("--") and len(name) > 2 else []
+        if len(starts) > 1 and command is None:
+            # (before the command argparse knows the main parser's options alone: --ti is --timeout there, whatever
+            # option of a command starts the same)
+            starts = [o for o in starts if o in main] if sum(o in main for o in starts) == 1 else starts
         return starts[0] if len(starts) == 1 else "" if starts else None
 
     def as_option(word):
@@ -1478,6 +1484,31 @@ def whole_password_option(argv, options):
     return out
 
 
+def main_options(parser):
+    """The main parser's own options by name (-h, --timeout, --version): what argparse knows before the command."""
+    return {name: action for action in parser._actions for name in action.option_strings}
+
+
+def option_before_the_command(shown, parser):
+    """The first option that is not the main parser's own (nor the start of one) and stands before the first word
+    that is no option: an option of a command, or one this script does not have; "" when there is none. Read from
+    the arguments as an error shows them (arguments_to_show), so it tells nothing they do not."""
+    own = main_options(parser)
+    words = iter(shown)
+    for word in words:
+        if word == "--" or not (word.startswith("-") and len(word) > 1 and " " not in word
+                                and not NEGATIVE_NUMBER_RE.fullmatch(word)):
+            return ""
+        name, eq, _ = word.partition("=")
+        starts = [o for o in own if o.startswith(name)] if name.startswith("--") and len(name) > 2 else []
+        action = own.get(name) or (own[starts[0]] if len(starts) == 1 else None)
+        if action is None:
+            return name
+        if action.nargs != 0 and not eq:
+            next(words, None)
+    return ""
+
+
 class ArgumentsRefused(Exception):
     """argparse refused the arguments. Its own message repeats words of them and is never shown."""
 
@@ -1495,11 +1526,11 @@ class Parser(argparse.ArgumentParser):
     def error(self, message):
         if Parser.quiet:
             raise ArgumentsRefused()
-        command_not_read = message.startswith(tuple("argument command: invalid choice: %r" % word
-                                                    for word in (PASSWORD_REMOVED, WORD_REMOVED)))
+        late = bool(_LATE) and (message.startswith("argument command: invalid choice:")
+                                or _LATE[1] and message.startswith("unrecognized arguments: %s" % _LATE[0]))
         if WORD_REMOVED in message:
             message += NOT_REPEATED % WORD_REMOVED
-        if command_not_read:
+        if late:
             message += COMMAND_FIRST
         for like in _HINTS:
             message = message.rstrip()
@@ -1519,7 +1550,9 @@ def read_arguments(parser, argv):
     finally:
         Parser.quiet = False
     valued, flags = option_kinds(parser)
-    shown, _HINTS[:] = arguments_to_show(argv, valued, flags, set(COMMANDS))
+    shown, _HINTS[:] = arguments_to_show(argv, valued, flags, set(COMMANDS), set(main_options(parser)))
+    late = option_before_the_command(shown, parser)
+    _LATE[:] = [late, late in valued | flags] if late else []
     parser.parse_args(shown)
     # (read without the left-out word the arguments pass: the word itself was what argparse refused)
     parser.error(NOT_READ)

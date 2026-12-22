@@ -25,6 +25,10 @@
   `all:inherit` gave a logo's root all that the element of the page around it had: inside a fixed header, its
   `position: fixed`, its `z-index` and its view-transition and counter names (in every version before this one, in
   Chromium, Firefox and WebKit). A hidden sprite sheet that wrote `all` stays the hidden sprite sheet it is.
+- **company-logo-finder**: `display` keeps plain keywords, none of them `list-item`, as a declaration and as an
+  attribute. A logo drawn as a list item counted in the page's own numbered list: inside an `<ol>`, Firefox numbered
+  the next item one higher (in every version before this one). `var()` or an escape could spell the same word, so
+  neither is a value of `display`.
 - **print-proof-to-3d**: the error for arguments the script refuses is made from the arguments without any word
   that may be the link's password, so none is in it, however it was written: onto the option's name
   (`--passwordVALUE`, `--pasword=VALUE`), after an option the script does not have (`--secret VALUE`, `-x VALUE`),
@@ -35,9 +39,10 @@
   the option it is written like ("Did you mean --password?"). The message's own words are whole (1.0.8 cut a
   password out of `arguments`), the value of one of the script's own options is shown when the error is about it
   (`--limit 10.5`), and an option the script does not have is what the error names, also before the command
-  (`--json send`). Where the command itself was not read, as an option of the command stood before it
-  (`--password-from-env publish ...`: the word after it may be the password), the error ends "Write the command
-  first, then its options."
+  (`--json send`). Where an option of a command, or one the script does not have, stands before the command
+  (`--password-from-env publish ...`, `--file order.pdf send`, `--yes publish ...`), the error ends "(write the
+  command first, then its options)"; a mistyped command that is first gets no such advice. Before the command the
+  start of an option is read as argparse reads it (`--ti 30 list` is `--timeout 30`).
 - **print-proof-to-3d**: the notice for a password variable that was not read writes a link's id and a job's id
   into the command it names only when they are written as ids are (`prf_...`, `stj_...`); for any other answer it
   names the command with the id's place left open.

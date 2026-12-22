@@ -138,6 +138,9 @@ PAGE_LAYOUT = {"z-index", "counter-reset", "counter-increment", "counter-set", "
                "view-transition-name", "view-transition-class", "scroll-timeline", "scroll-timeline-name",
                "view-timeline", "view-timeline-name", "timeline-scope", "all"}
 KEPT_POSITIONS = ("relative", "static")
+# display takes plain keywords and never list-item: a logo drawn as a list item counts in the page's own numbered
+# list (Firefox numbers the next item one higher), and var() or an escape could spell the same word
+_PLAIN_DISPLAY_RE = re.compile(r"[a-z-]+(?: +[a-z-]+)*", re.I | re.A)
 _INVISIBLE_RE = re.compile("[\\x00-\\x20\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u2028\\u2029\\u2060\\ufeff]+")
 _SCRIPTY_RE = re.compile(r"(?:java|vb|live)script:|data:(?!image/(?:png|jpe?g|gif|webp)[;,])|expression\(|@import|"
                          r"-moz-binding|behavior:|binding:")
@@ -340,6 +343,12 @@ _STRING_MARK_RE = {'"': re.compile(r'''\\.|["\n\r\f]''', re.S), "'": re.compile(
 _CLOSERS = {")": "(", "]": "[", "}": "{"}
 
 
+def _plain_display(value):
+    """Whether a value of display is plain keywords with no list-item among them."""
+    value = value.strip()
+    return bool(_PLAIN_DISPLAY_RE.fullmatch(value)) and "list-item" not in value.lower()
+
+
 def _declarations(text, deadline=None):
     """(the declarations of a style attribute or a rule's body as a browser reads them, how many it throws away as
     read). One pass, as a browser's tokenizer goes: a comment is no part of the text and stands for a space (a quote
@@ -435,6 +444,7 @@ def sanitize_declarations(text, absolute=None, deadline=None):
         if (not (custom or re.fullmatch(r"-?[a-z][a-z0-9-]*", prop))
                 or prop in ("behavior", "-moz-binding", "binding", "src") or prop in PAGE_LAYOUT
                 or not value or not _safe_css_value(value)
+                or (prop == "display" and not _plain_display(_important(value)[0]))
                 or (prop == "position" and place not in KEPT_POSITIONS
                     and not (place == "absolute" and isinstance(absolute, _Absolute)))):
             removed += 1
@@ -1736,7 +1746,7 @@ def _copy(el, count):
             if clean:
                 new.set("style", clean)
             continue
-        if not safe_value(value):
+        if not safe_value(value) or (canonical == "display" and not _plain_display(value)):
             count.unsafe += 1
             continue
         new.set(canonical, value)

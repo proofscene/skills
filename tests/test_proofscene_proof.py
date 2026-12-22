@@ -1888,18 +1888,34 @@ def test_a_password_written_like_an_id_or_a_command_is_not_repeated(password, mo
                 assert stop.value.code == 2 and out == "" and not [w for w in words if password in w], (argv, line)
 
 
-@pytest.mark.parametrize("argv, first", [
-    (["--password-from-env", "publish", "stj_abc123", "--yes"], True),
-    (["--password-from-env", "send", "--file", "a.pdf", "--publish"], True),
-    (["--ti", "30", "list", "--bogus"], True), (["--t", "30", "send", "--file", "a.pdf", "--bogus"], True),
-    (["password", "send", "--file", "a.pdf"], True), (["--secret", "hunter12", "list"], True),
-    (["--bogus", "list"], False), (["list", "--bogus"], False), (["--json", "send", "--file", "a.pdf"], False),
-    (["publish", "stj_abc123", "--password-from-env", "--bogus"], False), (["sned", "--file", "a.pdf"], True)])
-def test_a_command_that_was_not_read_is_asked_for_first(argv, first, monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize("argv, first, command", [
+    (["--password-from-env", "publish", "stj_abc123", "--yes"], True, True),
+    (["--password-from-env", "send", "--file", "a.pdf", "--publish"], True, True),
+    (["--secret", "hunter12", "list"], True, True), (["--file", "order.pdf", "send"], True, True),
+    (["--limit", "10", "list"], True, True), (["--title", "SpringMenu", "send", "--file", "a.pdf"], True, True),
+    (["--interval", "5", "wait", "stj_abc123"], True, True),
+    # (argparse reads the command and refuses the option that stood before it: the same advice)
+    (["--publish", "send", "--file", "a.pdf"], True, False), (["--yes", "publish", "stj_abc123"], True, False),
+    (["--timeout", "30", "--yes", "publish", "stj_abc123"], True, False),
+    # (before the command --ti is the main parser's --timeout, as argparse reads it: the error is about --bogus)
+    (["--ti", "30", "list", "--bogus"], False, False),
+    (["--t", "30", "send", "--file", "a.pdf", "--bogus"], False, False),
+    # (a command that is first, or after the main parser's own options, and is no command: where it goes is not the
+    # matter)
+    (["sned", "--file", "a.pdf"], False, True), (["Send", "--file", "a.pdf"], False, True),
+    (["publsh", "stj_abc123"], False, True), (["--timeout", "30", "sned", "--file", "a.pdf"], False, True),
+    (["--time", "30", "sned"], False, True), (["--timeout=30", "password", "send"], False, True),
+    (["password", "send", "--file", "a.pdf"], False, True), (["pw", "send"], False, True),
+    # (an error about another word)
+    (["--bogus", "list"], False, False), (["list", "--bogus"], False, False),
+    (["--json", "send", "--file", "a.pdf"], False, False),
+    (["publish", "stj_abc123", "--password-from-env", "--bogus"], False, False)])
+def test_a_command_written_after_its_option_is_asked_for_first(argv, first, command, monkeypatch, capsys, tmp_path):
     """Review of 1.0.9: --password-from-env publish stj_... --yes was refused as "argument command: invalid choice:
-    '[password-removed]'", with nothing to say what to write: the word after an option of a command written before
-    the command is not repeated (it may be the password), so the command was not read. The error now says where the
-    command goes; an error that is about another word does not."""
+    '[password-removed]'", with nothing to say what to write: argparse reads the word after an option it does not
+    know there as the command (and that word is not repeated: it may be the password). Where an option of a command,
+    or one the script does not have, stands before the command, the error says where the command goes, whether the
+    word it names is shown (--file order.pdf send) or not; a mistyped command that is first gets no such advice."""
     from conftest import load
 
     pp = load("proofscene_proof")
@@ -1908,7 +1924,8 @@ def test_a_command_that_was_not_read_is_asked_for_first(argv, first, monkeypatch
     monkeypatch.chdir(tmp_path)
     line = argument_error(pp, capsys, argv)
     assert line.count(pp.COMMAND_FIRST.strip()) == int(first), (argv, line)
-    assert ("argument command: invalid choice:" in line) == first, (argv, line)
+    assert ("argument command: invalid choice:" in line) == command, (argv, line)
+    assert ("unrecognized arguments:" in line) != command, (argv, line)
     assert "hunter12" not in line and "stj_abc123" not in line.replace("(choose from", ""), (argv, line)
 
 
