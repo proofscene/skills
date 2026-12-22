@@ -1294,6 +1294,9 @@ PASSWORD_REMOVED = "[password-removed]"
 WORD_REMOVED = "[not-repeated]"
 NOT_REPEATED = " (%s stands for a word of the command that is not repeated here, as it may be the link's password)"
 DID_YOU_MEAN = " Did you mean %s?"
+# (the command's place holds a word that is not repeated: an option of a command written before the command, as in
+# --password-from-env publish ..., or a word this script has no place for. Written first, the command is read)
+COMMAND_FIRST = " Write the command first, then its options."
 NOT_READ = ("the arguments could not be read as they are written (no word of them is repeated here, as one may be the "
             "link's password): see --help for each option and its value")
 _HIDDEN = []  # what this run's arguments give as the link's password: never in an argument error
@@ -1492,8 +1495,12 @@ class Parser(argparse.ArgumentParser):
     def error(self, message):
         if Parser.quiet:
             raise ArgumentsRefused()
+        command_not_read = message.startswith(tuple("argument command: invalid choice: %r" % word
+                                                    for word in (PASSWORD_REMOVED, WORD_REMOVED)))
         if WORD_REMOVED in message:
             message += NOT_REPEATED % WORD_REMOVED
+        if command_not_read:
+            message += COMMAND_FIRST
         for like in _HINTS:
             message = message.rstrip()
             message += ("" if message.endswith((".", "?", ")")) else ".") + DID_YOU_MEAN % like

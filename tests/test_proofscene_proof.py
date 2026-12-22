@@ -1888,6 +1888,30 @@ def test_a_password_written_like_an_id_or_a_command_is_not_repeated(password, mo
                 assert stop.value.code == 2 and out == "" and not [w for w in words if password in w], (argv, line)
 
 
+@pytest.mark.parametrize("argv, first", [
+    (["--password-from-env", "publish", "stj_abc123", "--yes"], True),
+    (["--password-from-env", "send", "--file", "a.pdf", "--publish"], True),
+    (["--ti", "30", "list", "--bogus"], True), (["--t", "30", "send", "--file", "a.pdf", "--bogus"], True),
+    (["password", "send", "--file", "a.pdf"], True), (["--secret", "hunter12", "list"], True),
+    (["--bogus", "list"], False), (["list", "--bogus"], False), (["--json", "send", "--file", "a.pdf"], False),
+    (["publish", "stj_abc123", "--password-from-env", "--bogus"], False), (["sned", "--file", "a.pdf"], True)])
+def test_a_command_that_was_not_read_is_asked_for_first(argv, first, monkeypatch, capsys, tmp_path):
+    """Review of 1.0.9: --password-from-env publish stj_... --yes was refused as "argument command: invalid choice:
+    '[password-removed]'", with nothing to say what to write: the word after an option of a command written before
+    the command is not repeated (it may be the password), so the command was not read. The error now says where the
+    command goes; an error that is about another word does not."""
+    from conftest import load
+
+    pp = load("proofscene_proof")
+    for name in [n for n in os.environ if n.startswith("PROOFSCENE_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.chdir(tmp_path)
+    line = argument_error(pp, capsys, argv)
+    assert line.count(pp.COMMAND_FIRST.strip()) == int(first), (argv, line)
+    assert ("argument command: invalid choice:" in line) == first, (argv, line)
+    assert "hunter12" not in line and "stj_abc123" not in line.replace("(choose from", ""), (argv, line)
+
+
 def test_the_arguments_an_error_shows(tmp_path):
     """arguments_to_show(): word by word, what an argument error may repeat."""
     from conftest import load

@@ -1380,17 +1380,24 @@ def test_a_sprite_sheet_s_root_is_held_whatever_its_sheet_says(attributes, insid
     (' style="overflow:visible;overflow:hidden hidden hidden;%s"' % PINNED, ""),
     (' style="overflow-y:visible;overflow-y:hidden hidden;%s"' % PINNED, ""),
     (' style="overflow:clip;overflow-clip-margin:5000px;%s"' % PINNED, ""),
-    (' style="all:unset;%s"' % PINNED, ""),
 ], ids=["overflow-second-place", "overflow-attribute-second-place", "outline", "prefixed-shadow", "filter",
         "filter-attribute", "keyframes-by-own-style", "overflow-of-three-words", "overflow-side-of-two-words",
-        "clip-margin", "all"])
+        "clip-margin"])
 def test_a_root_that_says_it_is_to_be_seen_loses_its_place(attributes, inside):
     """A root of no size whose own style or attributes give it something to show (an overflow that does not clip in
     every place of its value, or one a browser throws away after a visible one; a clip margin; an outline, a shadow,
-    a filter, an animation, all) is a drawing to be seen, not a hidden sprite sheet: it loses position:absolute as
+    a filter, an animation) is a drawing to be seen, not a hidden sprite sheet: it loses position:absolute as
     any other root does, and stands in the page's flow."""
     text = fl.svg_sanitize.sanitize((NO_SIZE % (attributes, inside)).encode())[0].decode()
     assert lays_nothing_over_the_page(text) is False and "position" not in text, text
+
+
+@pytest.mark.parametrize("value", ["unset", "inherit", "revert !important"])
+def test_all_goes_from_a_hidden_sprite_sheet_which_stays_hidden(value):
+    """all is kept nowhere (it would give a root its parent's place in the page), so a root of no size that wrote it
+    is the hidden sprite sheet it is without it: held to no size and no paint by the cleaner."""
+    text = fl.svg_sanitize.sanitize((NO_SIZE % (' style="all:%s;%s"' % (value, PINNED), "")).encode())[0].decode()
+    assert lays_nothing_over_the_page(text) is True and not re.search(r"(?<![\w-])all\s*:", text), text
 
 
 @pytest.mark.parametrize("style", [
@@ -1645,6 +1652,24 @@ def test_a_logo_never_joins_the_page_s_counters_anchors_or_view_transitions():
     for name in names:
         assert name.split(":")[0] not in text, (name, text)
     assert "fill:#123456" in text and info["removed_unsafe"] == 2 * len(names) and info["draws"]
+
+
+@pytest.mark.parametrize("value", ["inherit", "INHERIT", "inherit !important", "inherit!important", "unset", "initial",
+                                   "revert", "revert-layer", "var(--x)"])
+@pytest.mark.parametrize("name", ["all", "ALL", "All", " all "])
+def test_a_logo_takes_nothing_from_the_element_it_is_placed_in_by_all(name, value):
+    """Review of 1.0.9: all:inherit was kept, on a style attribute and in a sheet, so a logo's root took the position,
+    the stacking order and the page-wide names of its parent: fixed, z-index 2147483647 and view-transition-name in a
+    fixed header."""
+    decl = "%s:%s" % (name, value)
+    svg = (SVG_HEAD.replace("<svg ", "<svg style=\"%s;fill:#123456\" ", 1)
+           + "<style>svg{%s;stroke:#654321}g{%s}</style><g style=\"%s\"><path d=\"M0 0h9v9H0z\" style=\"%s;opacity:.5\"/>"
+           "</g></svg>") % (decl, decl, decl, decl, decl)
+    clean, info = fl.clean_svg(svg.encode())
+    text = clean.decode()
+    assert not re.search(r"(?<![\w-])all\s*:", text, re.I), text
+    assert "fill:#123456" in text and "stroke:#654321" in text and "opacity:.5" in text, text
+    assert info["removed_unsafe"] == 5 and info["draws"], info
 
 
 def test_a_rule_a_browser_drops_for_an_empty_selector_stays_dropped():

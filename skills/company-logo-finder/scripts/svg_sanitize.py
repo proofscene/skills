@@ -131,10 +131,12 @@ CSS_KEYFRAMES = {"keyframes", "-webkit-keyframes"}
 # numbered headings and lists), anchors, view transitions and scroll and view timelines. No SVG shape is drawn by any
 # of them. position keeps relative and static (offsets with them, as the logo draws on its own); absolute only in a
 # file whose root gives itself no size (a hidden sprite sheet, _of_no_size), and that root is then held to no size
-# and no paint by the cleaner (SPRITE_PIN): nothing to lay over the page; fixed and sticky never.
+# and no paint by the cleaner (SPRITE_PIN): nothing to lay over the page; fixed and sticky never. `all` is every one
+# of them in one word: all:inherit gives the root the position, the stacking order and the names of the element of the
+# page it was placed in (a fixed header, say), so it goes too, whatever its value.
 PAGE_LAYOUT = {"z-index", "counter-reset", "counter-increment", "counter-set", "anchor-name", "anchor-scope",
                "view-transition-name", "view-transition-class", "scroll-timeline", "scroll-timeline-name",
-               "view-timeline", "view-timeline-name", "timeline-scope"}
+               "view-timeline", "view-timeline-name", "timeline-scope", "all"}
 KEPT_POSITIONS = ("relative", "static")
 _INVISIBLE_RE = re.compile("[\\x00-\\x20\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u2028\\u2029\\u2060\\ufeff]+")
 _SCRIPTY_RE = re.compile(r"(?:java|vb|live)script:|data:(?!image/(?:png|jpe?g|gif|webp)[;,])|expression\(|@import|"
