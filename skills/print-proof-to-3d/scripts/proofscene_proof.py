@@ -1295,6 +1295,8 @@ _HIDDEN = []  # what this run's arguments give as the link's password: never in 
 _HINTS = []  # the options of this script that a left-out option of this run's arguments is written like
 MIN_PASSWORD_CHARS = 4  # a link's password is 4 characters or more: a shorter word is none
 ID_RE = re.compile(r"(?:stj|prf)_[A-Za-z0-9_-]{1,40}")
+# (the commands that take a job or link id as their one word)
+TAKES_AN_ID = ("wait", "publish", "get")
 
 
 def option_strings(parser):
@@ -1360,8 +1362,11 @@ def arguments_to_show(argv, valued, flags, commands):
     error for arguments argparse refuses is made from this list and never from the arguments themselves, so no word
     is in it that may be the link's password, however the option before it was mistyped (--pasword VALUE, --secret
     VALUE, --passwordVALUE, --password:VALUE, a long dash for the two hyphens, password VALUE) and wherever argparse
-    would have put it in its message. What the list keeps is what this script knows by name or by place: a command
-    (send, publish) and a job or link id (stj_..., prf_...), unless it follows an option this script does not have;
+    would have put it in its message. What the list keeps is what this script knows by name or by place: the command
+    (send, publish), where it is the first word that belongs to no option, and the one job or link id (stj_...,
+    prf_...) of a command that takes one, unless it is the password's own value (a password may be written like an
+    id) or follows an option or a word this script does not know (-x prf_..., pw send), after which the place of an
+    id is no longer known;
     an option of this script or the start of one (--slug, --pub); one letter after one hyphen (-p); the value of an
     option of this script that takes one, after it or written onto it (--limit 10.5, --file=order.pdf: the option's
     own value, which the error is about); and a word of fewer than 4 characters, which is no password. The
@@ -1371,6 +1376,7 @@ def arguments_to_show(argv, valued, flags, commands):
     options = valued | flags
     secrets = sorted(set(_HIDDEN), key=len, reverse=True)
     out, hints, value_of, stray, positional = [], [], None, False, False
+    command, ids = None, 0
 
     def without_password(word):
         for secret in secrets:
@@ -1424,19 +1430,24 @@ def arguments_to_show(argv, valued, flags, commands):
         elif owner and not as_option(arg):
             out.append(without_password(arg))
         elif re.fullmatch(r"-[A-Za-z]", arg):
+            stray, ids = True, 0
             out.append(arg)
         elif as_option(arg):
             # an option this script does not have: its name may hold a value written onto it (--passwordVALUE)
-            stray = True
+            stray, ids = True, 0
             written = name.partition(":")[0].lower()
             like = max((o for o in options if len(o) > 3 and written.startswith(o)), key=len, default=None)
             like = like or (difflib.get_close_matches(written, sorted(options), 1, 0.75) or [None])[0]
             if like and like not in hints and without_password(arg) == arg:
                 hints.append(like)
             out.append(left_out(arg))
-        elif not after_stray and (arg in commands or ID_RE.fullmatch(arg)):
+        elif (not after_stray and without_password(arg) == arg
+              and (arg in commands if command is None else ids and ID_RE.fullmatch(arg))):
+            command, ids = (arg, int(arg in TAKES_AN_ID)) if command is None else (command, ids - 1)
             out.append(arg)
         else:
+            # (a word this script has no place for: the word after it may be what it was meant to carry)
+            stray, ids = True, 0
             out.append(left_out(arg, short_is_none=not after_stray))
     return out, hints
 
@@ -1477,7 +1488,8 @@ class Parser(argparse.ArgumentParser):
         if WORD_REMOVED in message:
             message += NOT_REPEATED % WORD_REMOVED
         for like in _HINTS:
-            message += DID_YOU_MEAN % like
+            message = message.rstrip()
+            message += ("" if message.endswith((".", "?", ")")) else ".") + DID_YOU_MEAN % like
         super().error(message)
 
 

@@ -1845,10 +1845,41 @@ def test_an_argument_error_is_made_from_what_the_script_knows(monkeypatch, capsy
     assert "the following arguments are required: job" in argument_error(pp, capsys, ["publish"])
     assert "invalid choice: '%s'" % gone in argument_error(pp, capsys, ["sendd", "--file", "x.pdf"])
     line = argument_error(pp, capsys, ["get", "prf_abc123", "stj_abc123", "-x", "ab"])
-    assert "unrecognized arguments: stj_abc123 -x ab" in line, line
+    assert "unrecognized arguments: %s -x %s" % (gone, gone) in line, line
     # arguments that pass once the word is left out: the word was what argparse refused, and nothing is repeated
     line = argument_error(pp, capsys, ["send", "--file", "x.pdf", "--title", "-" + word])
     assert word not in line and ("expected one argument" in line or "could not be read" in line), line
+
+
+@pytest.mark.parametrize("password", ["prf_abc123", "stj_abc123", "prf_a1", "publish", "wait", "list", "send"])
+def test_a_password_written_like_an_id_or_a_command_is_not_repeated(password, monkeypatch, capsys, tmp_path):
+    """Review of 1.0.9 before its release: a job or link id and a command's name were repeated wherever they stood, so
+    a password written like one (prf_..., stj_..., or the word send) came out in the error when it stood after -p,
+    after --password-from-env, or after a word this script has no place for (pw VALUE, password VALUE, a long dash
+    before password). The password's own value is never repeated, and neither is the word after an option or a word
+    the script does not know."""
+    from conftest import load
+
+    pp = load("proofscene_proof")
+    for name in [n for n in os.environ if n.startswith("PROOFSCENE_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.chdir(tmp_path)
+    own = set().union(*pp.option_kinds(pp.build_parser()))
+    for command in ([c for c in ("me", "get") if c != password] + ["reserve"]):
+        for before in (["-p"], ["-P"], ["-x"], ["--p"], ["--password-from-env"], ["pw"], ["password"], ["pass", "word"],
+                       ["\u2014password"], ["--pasword"], ["--secret"], ["--password-from-env", "pw"], ["--", "pw"],
+                       ["--publish"], ["--yes"], ["--publish", "--yes"]):
+            for argv in ([command, *before, password], [*before, password, command],
+                         [command, *before, password, "--bogus"]):
+                with pytest.raises(SystemExit) as stop:
+                    pp.main(argv)
+                out, err = capsys.readouterr()
+                line = [text for text in err.splitlines() if "error:" in text][-1].split("error:", 1)[1]
+                # (argparse's own list of the commands, in its message for a word that is none of them)
+                line = re.sub(r"\(choose from [^)]*\)", "", line)
+                # (and the script's own options, which it names as they are: --publish holds the word publish)
+                words = [word for word in line.split() if word not in own]
+                assert stop.value.code == 2 and out == "" and not [w for w in words if password in w], (argv, line)
 
 
 def test_the_arguments_an_error_shows(tmp_path):
@@ -1878,9 +1909,31 @@ def test_the_arguments_an_error_shows(tmp_path):
     assert shown("--timeout", "Hunter2", "me", hidden=["Hunter2"])[0] == ["--timeout", secret, "me"]
     assert shown("send", "--passwordHunter2") == (["send", "--" + gone], ["--password"])
     assert shown("send", "--password-from-envHunter2") == (["send", "--" + gone], ["--password-from-env"])
-    assert shown("send", "--pasword", "Hunter2", "ab") == (["send", "--" + gone, gone, "ab"], ["--password"])
-    assert shown("send", "--secret", "abc", "abc") == (["send", "--" + gone, gone, "abc"], [])
-    assert shown("send", "--secret", "publish", "publish")[0] == ["send", "--" + gone, gone, "publish"]
+    assert shown("send", "--pasword", "Hunter2", "ab") == (["send", "--" + gone, gone, gone], ["--password"])
+    assert shown("send", "--secret", "abc", "abc") == (["send", "--" + gone, gone, gone], [])
+    assert shown("send", "--secret", "publish", "publish")[0] == ["send", "--" + gone, gone, gone]
+    # a word this script has no place for, or one letter after a hyphen: the word after it is not repeated either,
+    # until an option of this script stands between them
+    assert shown("publish", "stj_abc", "pw", "send", "list")[0] == ["publish", "stj_abc", "pw", gone, gone]
+    assert shown("get", "-x", "prf_abc", "--yes", "prf_abc")[0] == ["get", "-x", gone, "--yes", gone]
+    # a command is the first word that belongs to no option, and an id the one word of a command that takes one
+    assert shown("send", "--publish", "prf_abc", "list")[0] == ["send", "--publish", gone, gone]
+    assert shown("--publish", "prf_abc", "send")[0] == ["--publish", gone, gone]
+    assert shown("--yes", "wait", "--publish", "stj_abc", "--interval", "5")[0] == [
+        "--yes", "wait", "--publish", "stj_abc", "--interval", "5"]
+    assert shown("send", "--yes", "send")[0] == ["send", "--yes", gone]
+    # after a word the script does not know, the place of an id is not known either
+    assert shown("get", "--pasword", "--slug", "x", "prf_abc", "prf_abd")[0] == [
+        "get", "--" + gone, "--slug", "x", gone, gone]
+    assert shown("get", "prf_abc", "--bogus")[0] == ["get", "prf_abc", "--" + gone]
+    takes = {name for name, sub in pp.build_parser()._subparsers._group_actions[0].choices.items()
+             if any(not a.option_strings for a in sub._actions)}
+    assert takes == set(pp.TAKES_AN_ID)
+    assert shown("send", "word", "ab", "--yes", "ab")[0] == ["send", gone, gone, "--yes", "ab"]
+    # the password's own value is never repeated, whatever it is written like and wherever it stands
+    assert shown("send", "prf_Zq7", "--password-from-env", "prf_Zq7", hidden=["prf_Zq7"])[0] == [
+        "send", secret, "--password-from-env", secret]
+    assert shown("list", "-p", "list", "list", hidden=["list"])[0] == [secret, "-p", secret, secret]
     assert shown("send", "-publish", "-x", "-xy") == (["send", "-" + gone, "-x", "-" + gone], ["--publish"])
     assert shown("send", "--slug", "--passwordHunter2")[0] == ["send", "--slug", "--" + gone]
     assert shown("send", "--title", "-my title", "--title", "-5")[0] == ["send", "--title", "-my title", "--title", "-5"]
@@ -1889,7 +1942,7 @@ def test_the_arguments_an_error_shows(tmp_path):
         "send", "--yes=" + gone, "--yes=ab", "--p=" + gone]
     assert shown("send", "--", "--password", "Hunter2", "ab")[0] == ["send", "--", gone, gone, "ab"]
     assert shown("send", "\u2014password", "Hunter2", "password:Hunter2")[0] == ["send", gone, gone, gone]
-    assert shown("get", "prf_abc", "stj_abc", "prf_", "stj_" + "a" * 41)[0] == ["get", "prf_abc", "stj_abc", gone, gone]
+    assert shown("get", "prf_abc", "stj_abc", "prf_", "stj_" + "a" * 41)[0] == ["get", "prf_abc", gone, gone, gone]
 
 
 @pytest.mark.parametrize("password", AWKWARD_PASSWORDS, ids=ascii)

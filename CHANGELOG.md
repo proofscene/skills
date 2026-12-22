@@ -18,11 +18,14 @@
   many seconds past it.
 - **print-proof-to-3d**: the error for arguments the script refuses is made from the arguments without any word
   that may be the link's password, so none is in it, however it was written: onto the option's name
-  (`--passwordVALUE`, `--pasword=VALUE`), after an option the script does not have (`--secret VALUE`, also when the
-  value is a command's name or looks like an id), or as a word of its own. Such a word reads `[not-repeated]`, the
-  password's own value `[password-removed]`, and a mistyped option is named by the option it is written like
-  ("Did you mean --password?"). The message's own words are whole (1.0.8 cut a password out of `arguments`), and
-  the value of one of the script's own options is shown when the error is about it (`--limit 10.5`).
+  (`--passwordVALUE`, `--pasword=VALUE`), after an option the script does not have (`--secret VALUE`, `-x VALUE`),
+  after a word it has no place for (`pw VALUE`), or as a word of its own. A password written like a link id
+  (`prf_...`) or like a command (`send`) is left out the same way: a command is repeated only where it is the
+  command, an id only as the one id of `wait`, `publish` or `get`, and the password's own value nowhere. Such a
+  word reads `[not-repeated]`, the password's own value `[password-removed]`, and a mistyped option is named by
+  the option it is written like ("Did you mean --password?"). The message's own words are whole (1.0.8 cut a
+  password out of `arguments`), and the value of one of the script's own options is shown when the error is about
+  it (`--limit 10.5`).
 
 ## 1.0.8 (2026-12-21)
 
