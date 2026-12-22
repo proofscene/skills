@@ -1897,6 +1897,10 @@ def test_a_password_written_like_an_id_or_a_command_is_not_repeated(password, mo
     # (argparse reads the command and refuses the option that stood before it: the same advice)
     (["--publish", "send", "--file", "a.pdf"], True, False), (["--yes", "publish", "stj_abc123"], True, False),
     (["--timeout", "30", "--yes", "publish", "stj_abc123"], True, False),
+    (["--pub", "send", "--file", "a.pdf"], True, False),
+    # (an option the command does not take is refused wherever it stands: no advice)
+    (["--yes", "send", "--file", "a.pdf"], False, False),
+    (["--timeout", "30", "--yes", "send", "--file", "a.pdf"], False, False),
     # (before the command --ti is the main parser's --timeout, as argparse reads it: the error is about --bogus)
     (["--ti", "30", "list", "--bogus"], False, False),
     (["--t", "30", "send", "--file", "a.pdf", "--bogus"], False, False),

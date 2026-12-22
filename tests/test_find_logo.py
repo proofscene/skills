@@ -1673,7 +1673,8 @@ def test_a_logo_takes_nothing_from_the_element_it_is_placed_in_by_all(name, valu
 
 
 @pytest.mark.parametrize("value", ["list-item", "LIST-ITEM", "inline list-item", "block flow list-item", "var(--d)",
-                                   "l\\69st-item", "list-item !important", "list-item/**/"])
+                                   "l\\69st-item", "list-item !important", "list-item/**/", "inherit", "INHERIT",
+                                   "inherit/* as the page has it */", "inherit !important"])
 def test_a_logo_is_no_item_of_the_page_s_numbered_list(value):
     """Review of 1.0.9: display:list-item on a logo's root counted in the page's own numbered list (inside the second
     item of an <ol>, Firefox numbered the third one 4). display keeps plain keywords, none of them list-item, as a
@@ -1688,6 +1689,15 @@ def test_a_logo_is_no_item_of_the_page_s_numbered_list(value):
     # (a sheet with a backslash in it is not kept at all)
     assert "fill:#123456" in text and ("stroke:#654321" in text) == ("\\" not in value), text
     assert info["removed_unsafe"] == 3 and info["draws"], info
+
+
+@pytest.mark.parametrize("value", ["none /* hidden layer */", "/* off */none", "none/* left open", "NONE", " none "])
+def test_a_hidden_layer_stays_hidden_with_a_comment_in_its_display(value):
+    """A comment in a value of display stands for a space, as a browser reads it: the layer an attribute hides
+    (display="none /* hidden layer */") stays hidden."""
+    svg = SVG_HEAD + "<g display=\"%s\"><path d=\"M0 0h9v9H0z\"/></g><path d=\"M0 0h9v9H0z\"/></svg>" % value
+    clean, info = fl.clean_svg(svg.encode())
+    assert "<g display=\"%s\">" % value in clean.decode() and info["removed_unsafe"] == 0, (clean.decode(), info)
 
 
 def test_a_rule_a_browser_drops_for_an_empty_selector_stays_dropped():

@@ -140,7 +140,7 @@ PAGE_LAYOUT = {"z-index", "counter-reset", "counter-increment", "counter-set", "
 KEPT_POSITIONS = ("relative", "static")
 # display takes plain keywords and never list-item: a logo drawn as a list item counts in the page's own numbered
 # list (Firefox numbers the next item one higher), and var() or an escape could spell the same word
-_PLAIN_DISPLAY_RE = re.compile(r"[a-z-]+(?: +[a-z-]+)*", re.I | re.A)
+_PLAIN_DISPLAY_RE = re.compile(r"[a-z-]+", re.A)
 _INVISIBLE_RE = re.compile("[\\x00-\\x20\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u2028\\u2029\\u2060\\ufeff]+")
 _SCRIPTY_RE = re.compile(r"(?:java|vb|live)script:|data:(?!image/(?:png|jpe?g|gif|webp)[;,])|expression\(|@import|"
                          r"-moz-binding|behavior:|binding:")
@@ -344,9 +344,16 @@ _CLOSERS = {")": "(", "]": "[", "}": "{"}
 
 
 def _plain_display(value):
-    """Whether a value of display is plain keywords with no list-item among them."""
-    value = value.strip()
-    return bool(_PLAIN_DISPLAY_RE.fullmatch(value)) and "list-item" not in value.lower()
+    """Whether a value of display is plain keywords, none of them list-item or inherit (inside a page's list item,
+    inherit is list-item). A comment stands for a space, and one left open runs to the end, as a browser reads it."""
+    words, at = [], 0
+    while at < len(value):
+        start = value.find("/*", at)
+        end = value.find("*/", start + 2) if start >= 0 else -1
+        words += value[at:start if start >= 0 else len(value)].lower().split()
+        at = end + 2 if end >= 0 else len(value)
+    return bool(words) and all(_PLAIN_DISPLAY_RE.fullmatch(word) and word != "inherit" and "list-item" not in word
+                               for word in words)
 
 
 def _declarations(text, deadline=None):

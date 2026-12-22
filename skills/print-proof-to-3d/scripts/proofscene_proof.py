@@ -1298,7 +1298,7 @@ DID_YOU_MEAN = " Did you mean %s?"
 # it as the command, as in --password-from-env publish ... and --file order.pdf send, or refuses the option, as in
 # --yes publish .... Written first, the command is read)
 COMMAND_FIRST = " (write the command first, then its options)"
-_LATE = []  # (that option as an error shows it, whether it is an option of this script) when this run has one
+_LATE = []  # (that option as an error shows it, whether the command after it takes it) when this run has one
 NOT_READ = ("the arguments could not be read as they are written (no word of them is repeated here, as one may be the "
             "link's password): see --help for each option and its value")
 _HIDDEN = []  # what this run's arguments give as the link's password: never in an argument error
@@ -1509,6 +1509,16 @@ def option_before_the_command(shown, parser):
     return ""
 
 
+def taken_by_the_command(option, shown, parser):
+    """Whether the first command among the arguments as an error shows them takes this option (its name, or the
+    start of one name): written after that command, argparse reads it."""
+    commands = next(action.choices for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+    command = next((word for word in shown if word in commands), None)
+    own = commands[command]._option_string_actions if command else {}
+    starts = [o for o in own if o.startswith(option)] if option.startswith("--") and len(option) > 2 else []
+    return option in own or len(starts) == 1
+
+
 class ArgumentsRefused(Exception):
     """argparse refused the arguments. Its own message repeats words of them and is never shown."""
 
@@ -1552,7 +1562,7 @@ def read_arguments(parser, argv):
     valued, flags = option_kinds(parser)
     shown, _HINTS[:] = arguments_to_show(argv, valued, flags, set(COMMANDS), set(main_options(parser)))
     late = option_before_the_command(shown, parser)
-    _LATE[:] = [late, late in valued | flags] if late else []
+    _LATE[:] = [late, taken_by_the_command(late, shown, parser)] if late else []
     parser.parse_args(shown)
     # (read without the left-out word the arguments pass: the word itself was what argparse refused)
     parser.error(NOT_READ)
