@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.10 (2026-12-26)
+
+- **3d-logo-animation**: the skill knows the four camera moves, Push in, Macro reveal, Orbit and Crane shot,
+  twelve motions in all.
+
 ## 1.0.9 (2026-12-21)
 
 - **company-logo-finder**: a title or a description is kept as its text alone. A page's HTML parser reads what
