@@ -75,11 +75,11 @@ jobs:
           npm install -g @anthropic-ai/claude-code@2.1.332
           claude plugin validate --strict .
           claude plugin validate --strict .claude-plugin/plugin.json
-      - name: the skills CLI finds exactly 3 skills
+      - name: the skills CLI finds exactly 4 skills
         run: |
           npx --yes skills@1.9.1 add . --list | tee list.txt
           # the CLI colours the count on CI (FORCE_COLOR), so its escape codes are taken out before the match
-          sed 's/\x1b\[[0-9;]*m//g' list.txt | grep -q "Found 3 skills"
+          sed 's/\x1b\[[0-9;]*m//g' list.txt | grep -q "Found 4 skills"
       - name: well-known discovery bundle builds
         run: python tools/build_wellknown.py --out dist/site
 

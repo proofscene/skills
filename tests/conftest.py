@@ -18,6 +18,7 @@ SCRIPTS = {
     "stl_info": "3d-logo-animation/scripts/stl_info.py",
     "tool_link": "3d-logo-animation/scripts/tool_link.py",
     "embed_snippet": "3d-logo-animation/scripts/embed_snippet.py",
+    "maker_link": "product-mockup-maker/scripts/maker_link.py",
     "proofscene_proof": "print-proof-to-3d/scripts/proofscene_proof.py",
     "proof_preflight": "print-proof-to-3d/scripts/proof_preflight.py",
 }

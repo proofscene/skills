@@ -19,7 +19,7 @@ def load(rel):
 
 def test_claude_plugin():
     p = load(".claude-plugin/plugin.json")
-    assert p["name"] == "proofscene" and p["displayName"] == "Proofscene" and p["version"] == "1.0.10"
+    assert p["name"] == "proofscene" and p["displayName"] == "Proofscene" and p["version"] == "1.1.0"
     assert p["license"] == "MIT" and p["repository"] == "https://github.com/proofscene/skills"
     assert p["homepage"] == p["documentationUrl"] == "https://proofscene.com/apps/"
     assert p["supportUrl"] == "https://proofscene.com/contact/"
@@ -67,7 +67,7 @@ def test_codex_shows_the_brand_from_the_agent_plugin_manifest():
     """Codex shows an Agent Plugins plugin by its lowercase manifest name unless the `com.openai` extension gives an
     interface, which then replaces the one Codex builds from the manifest (openai/codex 4a7cc49,
     agent_plugin_manifest.rs). Codex 0.167.0's app-server plugin/list and plugin/read return displayName "Proofscene"
-    with this, and still 3 skills and 1 MCP server."""
+    with this, and still its skills and 1 MCP server."""
     a = load("plugin.json")
     assert set(a["extensions"]) == {"com.openai"} and set(a["extensions"]["com.openai"]) == {"interface"}
     c = load(".claude-plugin/plugin.json")
@@ -152,7 +152,7 @@ def test_cursor_plugin():
     assert re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", c["name"]) and c["name"] == "proofscene"
     assert c["mcpServers"] == {"proofscene": {"url": MCP_URL}}
     assert c["skills"] == "skills" and os.path.isfile(os.path.join(ROOT, c["logo"]))
-    assert c["version"] == "1.0.10" and c["license"] == "MIT"
+    assert c["version"] == "1.1.0" and c["license"] == "MIT"
 
 
 def test_codex_marketplace():
@@ -165,7 +165,7 @@ def test_codex_marketplace():
 
 def test_gemini_extension():
     g = load("gemini-extension.json")
-    assert g["name"] == "proofscene" and g["version"] == "1.0.10"
+    assert g["name"] == "proofscene" and g["version"] == "1.1.0"
     assert g["mcpServers"] == {"proofscene": {"httpUrl": MCP_URL}}
     assert g["contextFileName"] == "GEMINI.md" and os.path.isfile(os.path.join(ROOT, "GEMINI.md"))
 
@@ -176,8 +176,8 @@ def test_server_json_for_the_mcp_registry():
     assert s["name"] == "com.proofscene/proofscene"
     assert re.fullmatch(r"[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+", s["name"]) and 3 <= len(s["name"]) <= 200
     assert 1 <= len(s["title"]) <= 100 and 1 <= len(s["description"]) <= 100
-    assert s["description"] == "Any company's logo turning in 3D, its Logo Finder page, and 3D proofs for print clients."
-    assert s["version"] == "1.0.10" and s["websiteUrl"] == "https://proofscene.com/apps/"
+    assert s["description"] == "Names and logos on real products in 3D, any company's Logo Finder page, 3D proofs for print clients."
+    assert s["version"] == "1.1.0" and s["websiteUrl"] == "https://proofscene.com/apps/"
     assert s["repository"] == {"url": "https://github.com/proofscene/skills", "source": "github"}
     assert s["remotes"] == [{"type": "streamable-http", "url": MCP_URL}]
     assert len(json.dumps(s).encode()) < 128 * 1024
@@ -210,8 +210,8 @@ def test_the_claude_directory_plugin_ships_no_images():
 def test_versions_agree():
     versions = {load(f)["version"] for f in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json",
                                              "gemini-extension.json", "server.json", "plugin.json")}
-    assert versions == {"1.0.10"}
-    assert "## 1.0.10" in open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()
+    assert versions == {"1.1.0"}
+    assert "## 1.1.0" in open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()
 
 
 @pytest.mark.parametrize("schema", ["Error", "Me", "Proof", "Job", "Published", "LinkLimit", "Quota", "LogoResult",
@@ -225,16 +225,17 @@ def test_openapi_fixture_has_the_shapes_the_mock_uses(schema):
 def test_eval_suite_shape():
     evals = os.path.join(ROOT, "evals")
     cases = [d for d in os.listdir(evals) if os.path.isfile(os.path.join(evals, d, "prompt.md"))]
-    for skill in ("company-logo-finder", "3d-logo-animation", "print-proof-to-3d"):
+    for skill in ("company-logo-finder", "3d-logo-animation", "print-proof-to-3d", "product-mockup-maker"):
         positives = [c for c in cases if "positive, %s" % skill in open(os.path.join(evals, c, "prompt.md"), encoding="utf-8").read()]
         assert len(positives) >= 3, skill
     negatives = [c for c in cases if c.startswith("negative-")]
     assert len(negatives) >= 2
     mocks = os.path.join(evals, "mocks", "proofscene")
-    for tool in ("show_logo_in_3d", "find_company_logo", "explain_3d_proofs"):
+    for tool in ("show_logo_in_3d", "find_company_logo", "find_tool_for_job", "explain_3d_proofs"):
         assert os.path.isfile(os.path.join(mocks, tool + ".md"))
     listed = json.load(open(os.path.join(mocks, "_tools.json"), encoding="utf-8"))["tools"]
-    assert sorted(t["name"] for t in listed) == ["explain_3d_proofs", "find_company_logo", "show_logo_in_3d"]
+    assert sorted(t["name"] for t in listed) == ["explain_3d_proofs", "find_company_logo", "find_tool_for_job",
+                                                     "show_logo_in_3d"]
     for c in cases:
         graders = os.listdir(os.path.join(evals, c, "graders"))
         assert graders and all(g.endswith(".md") for g in graders)
@@ -257,7 +258,8 @@ def test_every_github_action_is_pinned_to_a_full_commit_sha():
 
 @pytest.mark.parametrize("rel", ["assets/icon.svg", "skills/company-logo-finder/assets/icon-small.svg",
                                  "skills/3d-logo-animation/assets/icon-small.svg",
-                                 "skills/print-proof-to-3d/assets/icon-small.svg"])
+                                 "skills/print-proof-to-3d/assets/icon-small.svg",
+                                 "skills/product-mockup-maker/assets/icon-small.svg"])
 def test_icons_are_exactly_square(rel):
     """OpenAI rejects a non-square SVG icon (svg_dimensions_not_square)."""
     head = open(os.path.join(ROOT, rel), encoding="utf-8").read().split(">", 1)[0]

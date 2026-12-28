@@ -1,6 +1,7 @@
 # Proofscene Agent Skills
 
-Give your coding agent a company's real logo, a 3D logo animation and 3D print proofs, straight from your terminal.
+Give your coding agent a company's real logo, a 3D logo animation, your name on real products and 3D print proofs,
+straight from your terminal.
 
 [![skills.sh](https://skills.sh/b/proofscene/skills)](https://skills.sh/proofscene/skills)
 
@@ -8,16 +9,18 @@ Give your coding agent a company's real logo, a 3D logo animation and 3D print p
 
 ![The nike.com logo turning in 3D in gold, live in the Proofscene 3D Logo Studio](assets/hero.png)
 
-Three agent skills and one MCP server, for Claude Code, Codex, GitHub Copilot, VS Code, Cursor, Gemini CLI and any
+Four agent skills and one MCP server, for Claude Code, Codex, GitHub Copilot, VS Code, Cursor, Gemini CLI and any
 agent that reads `SKILL.md`. They do the work inside your project: they write the logo files, size the logo wall, add the embed code
-for a 3D logo video, check an STL before it prints, and publish a 3D proof link your client opens in any browser.
+for a 3D logo video, check an STL before it prints, open a sticker, a seal or a box with your words
+already on it, and publish a 3D proof link your client opens in any browser.
 
-## The three skills
+## The four skills
 
 | Skill | What it makes | Try |
 |---|---|---|
 | [Company Logo Finder](skills/company-logo-finder/SKILL.md) | A company's official logo as SVG or transparent PNG, saved and checked in your project; white, black or `currentColor` versions for dark mode; equal-weight "trusted by" logo walls in HTML, CSS or React | "Find the stripe.com logo as an SVG and add it to the header." |
 | [3D Logo Animation](skills/3d-logo-animation/SKILL.md) | A 3D logo animation for Reels, TikTok, Shorts or YouTube, a spinning GIF, a logo intro, STL and 3MF files for 3D printing, GLB and USDZ for the web and AR, with the right export settings and embed code | "Make a spinning GIF of the nike.com logo in gold for my email signature." |
+| [Product Mockup Maker](skills/product-mockup-maker/SKILL.md) | A name, initials or a company's logo on a die-cut sticker, a wax seal, a rubber stamp, a challenge coin, an enamel pin, a keychain, a business card or a box in its own size, in 3D, with the file that makes it real: a Cricut file, an STL, artwork for a pin shop, a dieline | "Make a wax seal with the initials E & J for our wedding invitations." |
 | [Print Proof to 3D](skills/print-proof-to-3d/SKILL.md) | An interactive 3D proof link from a print proof PDF, for cards and hotel key cards, packaging, wristbands, key fobs, SIM cards and carriers, with a title, client name and password | "Turn proof.pdf into a 3D proof link for Harbor Hotel with the password harbor." |
 
 ## Install
@@ -26,18 +29,18 @@ for a 3D logo video, check an STL before it prints, and publish a 3D proof link 
 npx skills add proofscene/skills
 ```
 
-That one line installs all three skills for the agents on your machine. Other ways:
+That one line installs all four skills for the agents on your machine. Other ways:
 
 - **Claude Code:** `/plugin marketplace add proofscene/skills`, then `/plugin install proofscene@proofscene`
-  (the three skills plus the MCP server).
+  (the four skills plus the MCP server).
 - **claude.ai and Cowork:** add Proofscene from the Claude plugin directory.
 - **ChatGPT and Codex:** add Proofscene from the plugin directory, or in Codex run
   `codex plugin marketplace add proofscene/skills`, then `codex plugin add proofscene@proofscene`.
 - **Codex, one skill:** `$skill-installer install https://github.com/proofscene/skills/tree/main/skills/company-logo-finder`
 - **GitHub Copilot CLI:** `copilot plugin marketplace add proofscene/skills`, then
-  `copilot plugin install proofscene@proofscene` (the three skills plus the MCP server).
+  `copilot plugin install proofscene@proofscene` (the four skills plus the MCP server).
 - **VS Code:** run **Chat: Install Plugin from Source** from the Command Palette and enter
-  `https://github.com/proofscene/skills` (the three skills plus the MCP server).
+  `https://github.com/proofscene/skills` (the four skills plus the MCP server).
 - **Gemini CLI:** `gemini extensions install https://github.com/proofscene/skills`
 - **Any agent, one skill:** `npx skills add proofscene/skills --skill company-logo-finder -a codex`
 - **By hand:** copy a folder from `skills/` into your agent's skills folder (`.claude/skills/` for Claude Code,
@@ -45,10 +48,11 @@ That one line installs all three skills for the agents on your machine. Other wa
 
 ## MCP server
 
-One address, no sign-in: `https://proofscene.com/api/mcp`. Its three read-only tools show any company's logo turning
+One address, no sign-in: `https://proofscene.com/api/mcp`. Its four read-only tools show any company's logo turning
 in 3D right in the chat (`show_logo_in_3d`), find a company's logo and open its Logo Finder page, where it downloads
-as SVG, PNG, PDF and EPS (`find_company_logo`), and explain 3D proofs to print shops (`explain_3d_proofs`). The
-skills' scripts write the files themselves.
+as SVG, PNG, PDF and EPS (`find_company_logo`), take a job in plain words and open the maker that does it with the
+words, the logo or the size already on the thing (`find_tool_for_job`), and explain 3D proofs to print shops
+(`explain_3d_proofs`). The skills' scripts write the files themselves.
 
 | Client | Setup |
 |---|---|
@@ -108,6 +112,11 @@ The skill opens the company's logo in Logo to STL and gives you the width to pic
 3MF you download and gives the slicer steps for one color or several:
 https://proofscene.com/tools/logo-to-stl/?ref=skill-3d-logo
 
+**How do I put my name or my logo on a sticker, a seal or a box?**
+Say what goes on what: "our logo on a holographic sticker", "a stamp with my address", "a mailer box, 10 x 5 x 3 inches".
+The Product Mockup Maker opens the right maker with it already there, in 3D, and names the file to take, from the
+WhatsApp sticker to the printer's dieline: https://proofscene.com/tools/?ref=skill-product-mockup
+
 **How do I send a client a 3D print proof?**
 Hand your agent the proof PDF. Print Proof to 3D sends it to Proofscene, shows you what was read, and publishes a link
 on your own address that the client turns, zooms and approves in any browser:
@@ -126,6 +135,8 @@ https://proofscene.com/developers/?ref=skill-print-proof
 The skills call the Proofscene API at proofscene.com over HTTPS:
 
 - the company website you ask about (its host name), to find its logo;
+- the words, the website or the size you want on a product, inside the link that opens its maker, and only there: the page
+  takes them off its address as soon as it has read them;
 - the proof PDF you send, or its address, to build the 3D proof;
 - the proof link's password, when you set one (in `PROOFSCENE_LINK_PASSWORD` with `--password-from-env`, which keeps
   it out of the command line): with the request that publishes the link, and to the link's own password form when a
@@ -135,7 +146,7 @@ The skills call the Proofscene API at proofscene.com over HTTPS:
 
 The logo files download from the addresses the API returns: the company's own website or the public source it names.
 Without a key, the logo finder reads the company's own homepage directly. The 3D tools open in your browser on
-proofscene.com. The MCP server needs no sign-in and receives only the website or product named in the request.
+proofscene.com. The MCP server needs no sign-in and receives only the website, the product or the job named in the request.
 Privacy: https://proofscene.com/privacy/?ref=github-skills
 Terms: https://proofscene.com/terms/?ref=github-skills
 

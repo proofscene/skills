@@ -1,6 +1,6 @@
 {
   "name": "proofscene",
-  "description": "Proofscene agent skills: company logos as SVG or PNG, 3D logo animation, and 3D print proofs, with the Proofscene MCP server.",
+  "description": "Proofscene agent skills: company logos as SVG or PNG, 3D logo animation, a name or a logo on real products in 3D, and 3D print proofs, with the Proofscene MCP server.",
   "owner": {
     "name": "Proofscene",
     "email": "hello@proofscene.com"

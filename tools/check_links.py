@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 URL_RE = re.compile(r"https?://[^\s)\"'<>`\]|]+")
 REF_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 SKILL_REF = {"company-logo-finder": "skill-logo-finder", "3d-logo-animation": "skill-3d-logo",
-             "print-proof-to-3d": "skill-print-proof"}
+             "print-proof-to-3d": "skill-print-proof", "product-mockup-maker": "skill-product-mockup"}
 README_REFS = set(SKILL_REF.values()) | {"github-skills"}
 # addresses that are not pages for people: API endpoints, the MCP server, the OpenAPI file, script and schema URLs,
 # and the example and placeholder hosts used in code samples

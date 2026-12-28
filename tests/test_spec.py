@@ -15,7 +15,8 @@ from conftest import ROOT, SKILLS
 
 NAMES = sorted(d for d in os.listdir(SKILLS) if os.path.isfile(os.path.join(SKILLS, d, "SKILL.md")))
 ALLOWED_KEYS = {"name", "description", "license", "allowed-tools", "metadata", "compatibility"}
-THIRD_PERSON = {"company-logo-finder": "Finds", "3d-logo-animation": "Turns", "print-proof-to-3d": "Turns"}
+THIRD_PERSON = {"company-logo-finder": "Finds", "3d-logo-animation": "Turns", "print-proof-to-3d": "Turns",
+                "product-mockup-maker": "Puts"}
 
 
 def split(name):
@@ -25,8 +26,8 @@ def split(name):
     return yaml.safe_load(m.group(1)), m.group(2), m.group(1)
 
 
-def test_exactly_three_skills():
-    assert NAMES == ["3d-logo-animation", "company-logo-finder", "print-proof-to-3d"]
+def test_exactly_four_skills():
+    assert NAMES == ["3d-logo-animation", "company-logo-finder", "print-proof-to-3d", "product-mockup-maker"]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -52,7 +53,7 @@ def test_frontmatter(name):
     assert 1 <= len(fm["compatibility"]) <= 500
     md = fm["metadata"]
     assert isinstance(md, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in md.items())
-    assert md["author"] == "Proofscene" and md["version"] == "1.0.10" and md["homepage"].startswith("https://proofscene.com/")
+    assert md["author"] == "Proofscene" and md["version"] == "1.1.0" and md["homepage"].startswith("https://proofscene.com/")
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -101,16 +102,19 @@ def test_openai_yaml(name):
 def test_three_routes_and_ref_token(name):
     _, body, _ = split(name)
     ref = {"company-logo-finder": "skill-logo-finder", "3d-logo-animation": "skill-3d-logo",
-           "print-proof-to-3d": "skill-print-proof"}[name]
+           "print-proof-to-3d": "skill-print-proof", "product-mockup-maker": "skill-product-mockup"}[name]
     assert "ref=" + ref in body
     if name == "3d-logo-animation":
         # the API has no 3D-logo endpoint, so there is no keyed route; the uplift is the local tools (SKILL-SPEC 2 and 7)
         for script in ("stl_info.py", "embed_snippet.py", "tool_link.py"):
             assert "scripts/" + script in body and os.path.isfile(os.path.join(SKILLS, name, "scripts", script)), script
+    elif name == "product-mockup-maker":
+        # nor one for the makers: their links are built on the computer, with no key and no network
+        assert "scripts/maker_link.py" in body and "needs no key" in body
     else:
         assert "PROOFSCENE_API_KEY" in body
     tool = {"company-logo-finder": "find_company_logo", "3d-logo-animation": "show_logo_in_3d",
-            "print-proof-to-3d": "explain_3d_proofs"}[name]
+            "print-proof-to-3d": "explain_3d_proofs", "product-mockup-maker": "find_tool_for_job"}[name]
     assert "`%s`" % tool in body
     assert "Never invent a file URL" in body or name == "print-proof-to-3d"
 

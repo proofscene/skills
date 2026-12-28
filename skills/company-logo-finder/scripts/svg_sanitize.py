@@ -39,7 +39,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
-VERSION = "1.0.10"
+VERSION = "1.1.0"
 SVG_NS = "http://www.w3.org/2000/svg"
 XLINK_NS = "http://www.w3.org/1999/xlink"
 XML_NS = "http://www.w3.org/XML/1998/namespace"

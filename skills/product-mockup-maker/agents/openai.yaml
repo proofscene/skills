@@ -1,0 +1,16 @@
+interface:
+  display_name: "Product Mockup Maker"
+  short_description: "A name or a logo on a sticker, seal, stamp, coin, pin, box"
+  icon_small: "./assets/icon-small.svg"
+  icon_large: "./assets/icon-large.png"
+  brand_color: "#2E6BE6"
+  default_prompt: "Make a wax seal with the initials E & J."
+policy:
+  allow_implicit_invocation: true
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "proofscene"
+      description: "Proofscene MCP server (no sign-in)"
+      transport: "streamable_http"
+      url: "https://proofscene.com/api/mcp"

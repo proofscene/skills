@@ -99,12 +99,14 @@ def printed_links(run):
     for goal in ("video", "gif", "intro", "print3d", "card", "files", "studio"):
         out = run("tool_link", "--site", "nike.com", "--goal", goal).json
         links += [out["link"]] + list(out.get("more", {}).values())
+    for thing in ("sticker", "seal", "stamp", "coin", "pin", "keychain", "card", "box", "logo"):
+        links.append(run("maker_link", "--thing", thing, "--name", "E & J").json["link"])
     links += list(run("proofscene_proof", "me").json["links"].values())
     return sorted(set(links))
 
 
 def test_every_link_the_scripts_print_opens_and_carries_its_ref(run):
-    refs = {"skill-logo-finder", "skill-3d-logo", "skill-print-proof"}
+    refs = {"skill-logo-finder", "skill-3d-logo", "skill-print-proof", "skill-product-mockup"}
     for url in printed_links(run):
         q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
         assert q.get("ref", [None])[0] in refs, url

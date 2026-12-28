@@ -1,8 +1,8 @@
 {
   "name": "proofscene",
   "displayName": "Proofscene",
-  "version": "1.0.10",
-  "description": "Skills for Proofscene: find a company's official logo for a project, turn a logo into a 3D animation, a spinning GIF, an intro or a 3D-print model, and turn print proof sheets into interactive 3D proofs for client approval.",
+  "version": "1.1.0",
+  "description": "Skills for Proofscene: find a company's official logo for a project, turn a logo into a 3D animation, a spinning GIF, an intro or a 3D-print model, put a name or a logo on a sticker, wax seal, stamp, coin, pin, keychain, business card or box, and turn print proof sheets into interactive 3D proofs for client approval.",
   "author": {
     "name": "Proofscene",
     "url": "https://proofscene.com/"
@@ -23,7 +23,12 @@
     "3d proof",
     "print proof",
     "packaging mockup",
-    "3d mockup"
+    "3d mockup",
+    "product mockup",
+    "sticker maker",
+    "wax seal",
+    "business card mockup",
+    "box mockup"
   ],
   "documentationUrl": "https://proofscene.com/apps/",
   "supportUrl": "https://proofscene.com/contact/",

@@ -221,7 +221,7 @@ def test_readme_install_routes_and_data_note():
     # VS Code: "run Chat: Install Plugin from Source from the Command Palette" and enter a Git repository URL
     # (code.visualstudio.com/docs/agent-customization/agent-plugins, DateApproved 12/2/2026)
     assert "**Chat: Install Plugin from Source**" in readme and "`https://github.com/proofscene/skills`" in readme
-    intro = readme.split("## The three skills")[0]
+    intro = readme.split("## The four skills")[0]
     assert "GitHub Copilot" in intro and "VS Code" in intro
     assert "Cursor Marketplace" not in readme  # not listed yet
     note = readme.split("## What this sends where")[1].split("## Development")[0]

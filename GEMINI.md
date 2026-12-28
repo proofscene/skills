@@ -1,6 +1,6 @@
 # Proofscene
 
-This extension adds three skills and the Proofscene MCP server (`https://proofscene.com/api/mcp`, no sign-in). Each
+This extension adds four skills and the Proofscene MCP server (`https://proofscene.com/api/mcp`, no sign-in). Each
 skill's own `SKILL.md` has the full steps; the routes below are the same. Activate a skill with `activate_skill` before
 using it: that gives you its folder, and each script below is run from the project with Python as
 `python3 <skill folder>/scripts/<name>.py` (on Windows `python` or `py`), where `<skill folder>` is the folder the
@@ -19,6 +19,13 @@ activated skill gives you.
   gives the tool link and export settings. Once the exported file is in the project,
   `python3 <skill folder>/scripts/embed_snippet.py <file>` writes its embed code from the file and
   `python3 <skill folder>/scripts/stl_info.py <file> --expect-width <mm>` checks a print file.
+- **product-mockup-maker**: when someone wants a name, initials or a logo on a real thing: a sticker, a wax seal, a
+  rubber stamp, a challenge coin, an enamel pin, a keychain, a business card or a box in a size. Call
+  `find_tool_for_job` with the `job` in their own words, the `tool` by its name when it is plain, and the `words`,
+  `website` or `size` they gave; it knows every other Proofscene tool too, and says so when none does the job. Without
+  the MCP server, `python3 <skill folder>/scripts/maker_link.py --thing <thing> --name "<words>"` (or `--site <host>`,
+  `--size 10x5x3in`) gives the link with it already on the thing. Copy the words letter for letter and give the link
+  as it is.
 - **print-proof-to-3d**: when a print shop, card maker or packaging supplier wants a 3D proof link from a proof PDF, or
   proofs automated from an order system. Whenever there is a PDF, check it on the computer first, no key needed:
   `python3 <skill folder>/scripts/proof_preflight.py <file.pdf>` (sizes, bleed, format, fonts, job number, the sheet's

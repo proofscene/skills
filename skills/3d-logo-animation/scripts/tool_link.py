@@ -14,7 +14,7 @@ import re
 import sys
 import urllib.parse
 
-VERSION = "1.0.10"
+VERSION = "1.1.0"
 REF = "skill-3d-logo"
 BASE = "https://proofscene.com/tools/"
 

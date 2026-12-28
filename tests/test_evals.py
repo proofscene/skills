@@ -19,7 +19,7 @@ from conftest import ROOT, SKILLS
 
 EVALS = os.path.join(ROOT, "evals")
 MOCKS = os.path.join(EVALS, "mocks", "proofscene")
-SKILL_NAMES = ("company-logo-finder", "3d-logo-animation", "print-proof-to-3d")
+SKILL_NAMES = ("company-logo-finder", "3d-logo-animation", "print-proof-to-3d", "product-mockup-maker")
 CASES = sorted(d for d in os.listdir(EVALS) if os.path.isfile(os.path.join(EVALS, d, "prompt.md")))
 
 
@@ -291,6 +291,40 @@ def test_each_3d_case_requires_the_exact_call_and_gets_only_its_route(case):
         wrong += [dict(call, material="silver"), {k: v for k, v in call.items() if k != "material"}]
     for w in wrong:
         assert violates(expect, w), w
+
+
+MAKER_CASES = {
+    # case: (the call as an assistant makes it, the address its link grader wants)
+    "mockup-wax-seal-initials": ({"job": "a wax seal for our wedding invitations", "words": "E & J"},
+                                 "https://proofscene.com/tools/wax-seal-maker/?name=E+%26+J&ref=assistant-app"),
+    "mockup-sticker-stripe-holo": ({"job": "a holographic sticker of the stripe.com logo", "website": "stripe.com"},
+                                   "https://proofscene.com/tools/sticker-maker/?site=stripe.com&film=holo&ref=assistant-app"),
+    "mockup-mailer-box-size": ({"job": "a mailer box for our packaging", "size": "10 x 5 x 3 in"},
+                               "https://proofscene.com/tools/box-mockup/?box=mailer&w=10&d=5&h=3&unit=in&ref=assistant-app"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(MAKER_CASES))
+def test_each_maker_case_takes_the_words_as_said_and_its_link_carries_them(case, run):
+    call, link = MAKER_CASES[case]
+    folder = os.path.join(EVALS, case, "mocks", "proofscene")
+    expect, body = mock(os.path.join(folder, "find_tool_for_job.md"))
+    assert violates(expect, call) is None
+    answer = json.loads(render(body, call, folder))
+    assert answer["found"] is True and answer["link"] == link
+    name = [g[:-3] for g in os.listdir(os.path.join(EVALS, case, "graders")) if g.startswith("link-")][0]
+    # the grader passes on the tool's own link and on the script's, and on no page without what was asked for
+    script = {"mockup-wax-seal-initials": ("--thing", "seal", "--name", "E & J"),
+              "mockup-sticker-stripe-holo": ("--thing", "sticker", "--site", "stripe.com", "--film", "holo"),
+              "mockup-mailer-box-size": ("--thing", "box", "--size", "10x5x3in", "--box", "mailer")}[case]
+    assert passes(grader(case, name), "Here it is: %s" % answer["link"])
+    assert passes(grader(case, name), "Here it is: %s." % run("maker_link", *script).json["link"])
+    for wrong in (link.split("?")[0] + "?ref=assistant-app", link.replace("&ref=assistant-app", ""), link.replace("tools/", "tools/x-"),
+                  "https://proofscene.com/tools/?ref=assistant-app"):
+        assert not passes(grader(case, name), wrong), wrong
+    # other words, another website or another size abort the run
+    key = [k for k in ("words", "website", "size") if k in call][0]
+    assert violates(expect, dict(call, **{key: "N & L" if key == "words" else "nike.com" if key == "website" else "9 x 9 x 9 in"}))
 
 
 def test_the_sample_proof_command_gives_the_password_the_way_the_script_reads_it():

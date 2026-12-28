@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 (2026-12-28)
+
+- **product-mockup-maker** is new: a name, initials or a company's logo on a die-cut sticker, a wax seal, a rubber stamp,
+  a challenge coin, an enamel pin, a keychain, a business card or a box in its own size, in 3D. `maker_link.py` builds the
+  link that opens the maker with it already on the thing: the words letter for letter, a word too many refused with the
+  length the field takes, a size promised only where a box folds to it. No key, no network.
+- The Proofscene MCP server has a fourth read-only tool, `find_tool_for_job`: a job in plain words brings the tool that
+  does it, opened with the words, the logo or the size. `show_logo_in_3d` puts a logo on these things too.
+
 ## 1.0.10 (2026-12-26)
 
 - **3d-logo-animation**: the skill knows the four camera moves, Push in, Macro reveal, Orbit and Crane shot,

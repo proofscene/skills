@@ -25,7 +25,7 @@ import sys
 import xml.etree.ElementTree as ET
 import zlib
 
-VERSION = "1.0.10"
+VERSION = "1.1.0"
 
 EPILOG = """exit codes:
   0  the wall was printed
