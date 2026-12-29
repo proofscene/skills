@@ -7,7 +7,7 @@ The key the request carries picks the scenario, so one server covers every error
   k_quota     429 quota (logo)          k_rate      429 rate_limited       k_empty    200, no logo found
   k_down      502 site_unreachable      k_402q      402 quota_exceeded     k_402l     402 link_limit
   k_413       413 too_large             k_415       415 not_pdf            k_422      422 url_unreachable
-  k_502       502 engine_unreachable    k_warn      the reading has warnings
+  k_502       503 engine_unreachable    k_warn      the reading has warnings
   k_fail      the reading fails         k_slow      the reading never finishes
   k_notready  publish says job_not_ready              k_studio   publish says publish_in_studio
   k_flaky     the connection drops twice while the reading is followed, then works again
@@ -390,7 +390,7 @@ def make_server():
                                        "resets_at": "2026-12-01T00:00:00Z"}),
                       "k_402l": (402, {"error": "link_limit", "limit": 5, "live": 5}),
                       "k_413": (413, {"error": "too_large"}), "k_415": (415, {"error": "not_pdf"}),
-                      "k_422": (422, {"error": "url_unreachable"}), "k_502": (502, {"error": "engine_unreachable"}),
+                      "k_422": (422, {"error": "url_unreachable"}), "k_502": (503, {"error": "engine_unreachable"}),
                       "k_rate": (429, {"error": "rate_limited", "limit": 60, "window_seconds": 600})}
             if key in errors:
                 return self.send_json(*errors[key])
