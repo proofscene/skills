@@ -36,10 +36,11 @@ def status(url):
 
 def test_mcp_tools_list():
     tools = rpc("tools/list")["result"]["tools"]
-    assert sorted(t["name"] for t in tools) == ["explain_3d_proofs", "find_company_logo", "show_logo_in_3d"]
+    assert sorted(t["name"] for t in tools) == ["explain_3d_proofs", "find_company_logo", "find_tool_for_job", "show_logo_in_3d"]
     show = next(t for t in tools if t["name"] == "show_logo_in_3d")
     props = show["inputSchema"]["properties"]
-    assert props["goal"]["enum"] == ["video", "gif", "intro", "print3d", "card", "files"]
+    assert props["goal"]["enum"] == ["video", "gif", "intro", "print3d", "card", "files", "logo3d", "coin", "pin", "stamp",
+                                          "wax_seal", "keychain", "business_card", "sticker", "box"]
     assert props["material"]["enum"] == ["gloss", "satin", "matte", "metallic", "gold", "silver", "chrome", "rose", "glass"]
 
 
@@ -68,6 +69,13 @@ def test_mcp_explain_proofs_call():
     res = rpc("tools/call", {"name": "explain_3d_proofs", "arguments": {"product": "hotel key cards"}})["result"]
     text = res["content"][0]["text"]
     assert "/how-it-works/" in text and "ref=" in text and not res.get("isError")
+
+
+def test_mcp_finds_the_tool_for_a_job_with_the_words_on_it():
+    res = rpc("tools/call", {"name": "find_tool_for_job", "arguments": {"job": "a wax seal for our wedding invitations",
+                                                                       "words": "E & J"}})["result"]
+    text = res["content"][0]["text"]
+    assert "/tools/wax-seal-maker/?name=E+%26+J" in text and "ref=" in text and not res.get("isError")
 
 
 def test_mcp_refuses_a_local_address():
