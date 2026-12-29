@@ -825,7 +825,7 @@
               }
             }
           },
-          "502": {
+          "503": {
             "description": "Reading could not start. Send the proof again in a minute.",
             "content": {
               "application/json": {
@@ -1164,7 +1164,7 @@
             "name": "site",
             "in": "query",
             "required": true,
-            "description": "A website address or host name, such as `harborhotel.com`.",
+            "description": "A website address or host name, such as `github.com`.",
             "schema": {
               "type": "string"
             }
@@ -1506,7 +1506,7 @@
           "title": {
             "type": "string",
             "maxLength": 120,
-            "description": "The title your customer sees on the link."
+            "description": "The title of the link, as your customer sees it in the preview of the link and in the browser tab."
           },
           "client_name": {
             "type": "string",

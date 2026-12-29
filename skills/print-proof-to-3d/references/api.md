@@ -105,5 +105,4 @@ Every error is JSON with a stable `error` code.
 | 415 | `not_pdf`, `pdf_or_json_required` |
 | 422 | `url_unreachable`, `url_timeout` |
 | 429 | `rate_limited`: over 60 proofs sent in 10 minutes by one workspace (with `limit`, `window_seconds`) |
-| 502 | `engine_unreachable`: reading could not start; send again in a minute |
-| 503 | `viewer_unavailable`: publishing could not finish; try again in a minute |
+| 503 | `engine_unreachable`: reading could not start; `viewer_unavailable`: publishing could not finish. Send again in a minute |
